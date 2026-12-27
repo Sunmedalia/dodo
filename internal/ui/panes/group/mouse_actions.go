@@ -11,6 +11,9 @@ import (
 )
 
 func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd {
+	btns := ev.Buttons()
+	prev := m.lastMouseBtns
+	m.lastMouseBtns = btns
 	if m.activeModal != modalNone {
 		switch m.activeModal {
 		case modalContextMenu:
@@ -47,9 +50,6 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		return nil
 	}
 
-	btns := ev.Buttons()
-	prev := m.lastMouseBtns
-	m.lastMouseBtns = btns
 	primaryPressed := btns&tcell.ButtonPrimary != 0 && prev&tcell.ButtonPrimary == 0
 	secondaryPressed := btns&tcell.ButtonSecondary != 0 && prev&tcell.ButtonSecondary == 0
 	x, y := ev.Position()
@@ -91,6 +91,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		newW := m.membersRect.X + m.membersRect.W - x - 1
 		if newW <= 10 {
 			m.membersPref = -1
+			m.railFilterFocus = false
 			m.draggingRail = false
 		} else {
 			m.railWidth = max(railMinWidth, min(railMaxWidth, newW))
@@ -170,6 +171,12 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		switch target.ID {
 		case m.btnID("switch"):
 			m.openSwitchGroupPicker()
+		case m.btnID("more"):
+			m.openGroupActionsMenu(x, y+1)
+		case m.btnID("mode_menu"):
+			m.openDispatchModeMenu(x, y)
+		case m.btnID("topic"):
+			m.openEditTopicModal()
 		case m.btnID("new"):
 			m.openCreateGroupModal("")
 		case m.btnID("add_member"):
@@ -205,18 +212,21 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			m.focusedRoundRef = ""
 			m.focusedRound = nil
 			m.rebuildFiltered()
+		case m.btnID("clear_scope"):
+			m.scope = scopeAll
+			m.rebuildFiltered()
+		case m.btnID("clear_filter"):
+			m.filterSender = ""
+			m.rebuildFiltered()
+		case m.btnID("clear_search"):
+			m.searchQuery = ""
+			m.rebuildFiltered()
+		case m.btnID("reply_cancel"):
+			m.replyToCode = ""
+		case m.btnID("jump_latest"):
+			m.followBottom = true
+			m.timelineScroll = m.lastTimelineMaxOff
 		case m.btnID("scope_round"):
-			if m.focusedRoundRef != "" {
-				m.focusedRoundRef = ""
-				m.focusedRound = nil
-				m.rebuildFiltered()
-				return nil
-			}
-			if m.latestRound != nil && len(m.latestRound.Messages) > 0 {
-				ref := m.latestRound.Messages[0].Code
-				m.focusedRoundRef = ref
-				return m.loadRoundCmd(m.activeGroupID, ref)
-			}
 			return m.openRoundsPickerModalCmd()
 		case m.btnID("welcome_add"):
 			return m.openAddMemberPickerCmd(ctx)
@@ -230,7 +240,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			m.searchQuery = ""
 			m.rebuildFiltered()
 		case m.btnID("rail_more"):
-			return m.openManageMembersTab(ctx)
+			m.openManageMembersModal(ctx)
 		case m.btnID("continue"):
 			roundRef := m.focusedRoundRef
 			if roundRef == "" && len(m.activeGroup.LoopGuard.Pending) == 1 {
@@ -239,30 +249,56 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			return m.continueRoundCmd(m.activeGroupID, roundRef, 3)
 		case m.btnID("paused_rounds"):
 			m.openPausedRoundsPicker()
-		case m.btnID("rail_members"):
-			m.railTab = railTabMembers
-			m.railFilterFocus = false
-			m.memberList.SetCount(len(m.filteredRailMembers()))
-		case m.btnID("rail_manage"):
-			m.railTab = railTabManage
-			m.memberList.SetCount(len(m.filteredRailMembers()))
+		case m.btnID("rail_filter_toggle"):
+			if m.railFilterOpen || m.railFilter != "" {
+				m.railFilter = ""
+				m.railFilterOpen = false
+				m.railFilterFocus = false
+				m.memberList.SetCount(len(m.filteredRailMembers()))
+			} else {
+				m.railFilterOpen = true
+				m.railFilterFocus = true
+				m.focus = focusMembers
+				m.composer.Focused = false
+			}
 		case m.btnID("rail_filter"):
 			m.focus = focusMembers
 			m.composer.Focused = false
+			m.railFilterOpen = true
 			m.railFilterFocus = true
 		case m.btnID("rail_filter_clear"):
 			m.railFilter = ""
+			m.railFilterOpen = false
+			m.railFilterFocus = false
 			m.memberList.SetCount(len(m.filteredRailMembers()))
 		}
 		if idx, ok := target.Data.(int); ok && m.popupOpen && idx >= 0 && idx < len(m.popupItems) {
 			return m.acceptPopupItem(m.popupItems[idx], ctx)
 		}
+		return nil
+	}
+
+	if m.timelineRect.Contains(x, y) {
+		m.focus = focusTimeline
+		m.composer.Focused = false
+		m.railFilterFocus = false
+	} else if m.membersRect.Contains(x, y) {
+		m.focus = focusMembers
+		m.composer.Focused = false
 	}
 	return nil
 }
 
 func (m *Model) handleTimelineHit(ta timelineHitAction, x, y int, ctx pane.Context) runtime.Cmd {
 	switch ta.kind {
+	case "select_msg":
+		m.focus = focusTimeline
+		m.composer.Focused = false
+		m.railFilterFocus = false
+		if ta.msgIdx >= 0 && ta.msgIdx < len(m.filtered) {
+			m.selectedMsg = ta.msgIdx
+		}
+		return nil
 	case "load_earlier":
 		if len(m.messages) > 0 {
 			return m.loadEarlierCmd(m.activeGroupID, m.messages[0].GroupSeq, m.messages[0].Code)

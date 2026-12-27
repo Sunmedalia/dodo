@@ -9,6 +9,86 @@ import (
 	"github.com/gdamore/tcell/v3"
 )
 
+func (fm *FormModal) isFocusableField(idx int) bool {
+	if fm == nil || idx < 0 || idx >= len(fm.Fields) {
+		return false
+	}
+	return fm.Fields[idx].Kind != FieldSection
+}
+
+// Values returns the current string values keyed by field ID (excluding FieldSection).
+func (fm *FormModal) Values() map[string]string {
+	out := make(map[string]string, len(fm.Fields))
+	for i := range fm.Fields {
+		f := &fm.Fields[i]
+		switch f.Kind {
+		case FieldText, FieldCombo:
+			out[f.ID] = f.input.Value()
+		case FieldMultiline:
+			if f.multi != nil {
+				out[f.ID] = f.multi.FullText()
+			} else {
+				out[f.ID] = f.Value
+			}
+		case FieldSelect:
+			if f.OptionIdx >= 0 && f.OptionIdx < len(f.Options) {
+				out[f.ID] = f.Options[f.OptionIdx]
+			} else {
+				out[f.ID] = f.Value
+			}
+		case FieldToggle:
+			if f.BoolValue {
+				out[f.ID] = "true"
+			} else {
+				out[f.ID] = "false"
+			}
+		}
+	}
+	return out
+}
+
+// Bools returns the current boolean values of toggle fields keyed by field ID.
+func (fm *FormModal) Bools() map[string]bool {
+	out := make(map[string]bool)
+	for i := range fm.Fields {
+		if fm.Fields[i].Kind == FieldToggle {
+			out[fm.Fields[i].ID] = fm.Fields[i].BoolValue
+		}
+	}
+	return out
+}
+
+func (fm *FormModal) firstFocusableField() int {
+	if fm == nil {
+		return 0
+	}
+	for i := range fm.Fields {
+		if fm.Fields[i].Kind != FieldSection {
+			return i
+		}
+	}
+	return 0
+}
+
+func (fm *FormModal) stepFocus(delta int) {
+	if fm == nil || len(fm.Fields) == 0 || delta == 0 {
+		return
+	}
+	n := len(fm.Fields)
+	cur := fm.FocusIdx
+	if cur < 0 || cur >= n {
+		cur = fm.firstFocusableField()
+	}
+	for step := 1; step <= n; step++ {
+		cand := (cur + delta*step + n*step) % n
+		if fm.Fields[cand].Kind != FieldSection {
+			fm.FocusIdx = cand
+			fm.focusDirty = true
+			return
+		}
+	}
+}
+
 // Render paints all form fields, validation banner, and Submit/Cancel buttons.
 func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme) {
 	if fm == nil || fm.Modal == nil || c == nil {
@@ -16,6 +96,9 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 	}
 	if len(fm.Fields) > 0 {
 		fm.FocusIdx = max(0, min(fm.FocusIdx, len(fm.Fields)-1))
+		if !fm.isFocusableField(fm.FocusIdx) {
+			fm.FocusIdx = fm.firstFocusableField()
+		}
 	}
 
 	// Auto-size height to fit fields comfortably.
@@ -120,6 +203,16 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 				label += " *"
 			}
 			switch f.Kind {
+			case FieldSection:
+				if sy >= rect.Y && sy < limitY {
+					secSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
+					prefix := "── " + f.Label
+					pw := body.DrawTextEllipsis(x, sy, w, prefix, secSt)
+					if pw+1 < w {
+						body.DrawHLine(x+pw+1, sy, w-pw-1, '─', tcell.StyleDefault.Foreground(th.BorderSubtle).Background(bg))
+					}
+				}
+
 			case FieldToggle:
 				if sy >= rect.Y && sy < limitY {
 					check := "[ ]"
@@ -256,7 +349,7 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 
 			hitTop := max(rect.Y, sy)
 			hitBot := min(limitY, sy+fl.contentH)
-			if hm != nil && hitBot > hitTop {
+			if hm != nil && hitBot > hitTop && f.Kind != FieldSection {
 				hm.Add(render.HitTarget{
 					Rect:   layout.Rect{X: x, Y: hitTop, W: w, H: hitBot - hitTop},
 					Kind:   render.HitButton,

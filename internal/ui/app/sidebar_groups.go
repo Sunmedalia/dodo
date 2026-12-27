@@ -34,6 +34,25 @@ func bindGroupPaneInitial(pm pane.Model, groupID string) {
 	}
 }
 
+func (m *WorkbenchModel) sidebarGroupLiveCounts(groupID string) (perms, running int, hasErr bool) {
+	if groupID == "" {
+		return 0, 0, false
+	}
+	for _, p := range m.store.Snapshot.Panes {
+		if p.OwnerGroupID != groupID {
+			continue
+		}
+		perms += paneApprovalCount(p)
+		if isPaneRunning(p) {
+			running++
+		}
+		if isPaneError(p) {
+			hasErr = true
+		}
+	}
+	return perms, running, hasErr
+}
+
 func (m *WorkbenchModel) sidebarGroupsPausedCount() int {
 	n := 0
 	for _, g := range m.ops.sidebarGroups {
@@ -44,9 +63,28 @@ func (m *WorkbenchModel) sidebarGroupsPausedCount() int {
 	return n
 }
 
+func (m *WorkbenchModel) sidebarGroupsLiveCounts() (attention, running int) {
+	for _, g := range m.ops.sidebarGroups {
+		if g.Archived {
+			continue
+		}
+		p, r, _ := m.sidebarGroupLiveCounts(g.ID)
+		if g.LoopGuard.Paused {
+			p++
+		}
+		attention += p
+		running += r
+	}
+	return attention, running
+}
+
 func (m *WorkbenchModel) sidebarGroupsTabLabel() string {
-	if n := m.sidebarGroupsPausedCount(); n > 0 {
-		return fmt.Sprintf("Groups·%s%d", m.asciiGlyph("⚠", "!"), n)
+	attn, running := m.sidebarGroupsLiveCounts()
+	if attn > 0 {
+		return fmt.Sprintf("Groups·%s%d", m.asciiGlyph("⚠", "!"), attn)
+	}
+	if running > 0 {
+		return fmt.Sprintf("Groups·%s%d", m.asciiGlyph("●", "*"), running)
 	}
 	return "Groups"
 }
@@ -89,21 +127,23 @@ func (m *WorkbenchModel) buildGroupSidebarRows(rows []sidebarRow) []sidebarRow {
 		if g.MemberCount == 1 {
 			memWord = "member"
 		}
+		perms, running, hasErr := m.sidebarGroupLiveCounts(g.ID)
 		var meta []string
 		meta = append(meta, fmt.Sprintf("%d %s", g.MemberCount, memWord))
 		if g.Archived {
 			meta = append(meta, "archived")
 		} else if g.LoopGuard.Paused {
 			meta = append(meta, "paused")
+			perms++
 		}
-		if topic := strings.TrimSpace(g.Topic); topic != "" {
+		topic := strings.TrimSpace(g.Topic)
+		if strings.EqualFold(g.Name, "general") && topic == "Default agent group channel" {
+			topic = ""
+		}
+		if topic != "" {
 			meta = append(meta, topic)
 		} else if g.MsgCount > 0 {
 			meta = append(meta, fmt.Sprintf("%d msgs", g.MsgCount))
-		}
-		perms := 0
-		if !g.Archived && g.LoopGuard.Paused {
-			perms = 1
 		}
 		rows = append(rows, sidebarRow{
 			Kind:        sidebarRowGroup,
@@ -112,8 +152,9 @@ func (m *WorkbenchModel) buildGroupSidebarRows(rows []sidebarRow) []sidebarRow {
 			Sublabel:    strings.Join(meta, " · "),
 			Active:      activeGID != "" && g.ID == activeGID,
 			Permissions: perms,
+			HasError:    hasErr,
 			Hidden:      g.Archived,
-			Running:     g.MemberCount,
+			Running:     running,
 			GroupID:     g.ID,
 		})
 	}

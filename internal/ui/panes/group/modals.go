@@ -169,18 +169,21 @@ func (m *Model) openPolicyModal(ctx pane.Context) {
 	}
 	fm := kit.NewFormModal(m.paneUID+":policy", "Group Policy — #"+m.activeGroup.Name)
 	fm.Open("Group Policy", "Save Policy", []kit.FormField{
+		{ID: "sec_routing", Label: "Routing & Dispatch", Kind: kit.FieldSection},
+		{ID: "mode", Label: "Dispatch Mode", Kind: kit.FieldSelect, Value: mode, Options: []string{"parallel", "sequential", "independent"}},
 		{ID: "requireMention", Label: "Require @mention to invoke agents", Kind: kit.FieldToggle, BoolValue: pol.RequireMention},
+		{ID: "allowAgentPass", Label: "Allow agents to pass (stay silent)", Kind: kit.FieldToggle, BoolValue: pol.AllowAgentPass},
+		{ID: "sec_handoff", Label: "Handoffs & Report-Back", Kind: kit.FieldSection},
 		{ID: "allowAgentMentions", Label: "Allow agent handoffs", Kind: kit.FieldToggle, BoolValue: pol.AllowAgentMentions},
 		{ID: "autoAgentMentions", Label: "Route plain @mentions in explicit replies", Kind: kit.FieldToggle, BoolValue: pol.AutoAgentMentions},
 		{ID: "allowAgentBroadcast", Label: "Allow agent @all broadcasts", Kind: kit.FieldToggle, BoolValue: pol.AllowAgentBroadcast},
-		{ID: "allowAgentPass", Label: "Allow agents to pass (stay silent)", Kind: kit.FieldToggle, BoolValue: pol.AllowAgentPass},
 		{ID: "reportBackOnHandoff", Label: "Report back to delegating agent", Kind: kit.FieldToggle, BoolValue: pol.ReportBackOnHandoff},
 		{ID: "maxReportBackWaves", Label: "Max report-back waves (0-20)", Kind: kit.FieldText, Value: strconv.Itoa(maxWaves)},
-		{ID: "maxDispatches", Label: "Max Dispatches / Round", Kind: kit.FieldText, Value: strconv.Itoa(maxDisp), Required: true},
-		{ID: "maxParallel", Label: "Max Parallel Agents (1-16)", Kind: kit.FieldText, Value: strconv.Itoa(maxPar), Required: true},
-		{ID: "roundTimeout", Label: "Round Deadline (sec)", Kind: kit.FieldText, Value: strconv.Itoa(roundTimeout), Required: true},
 		{ID: "maxHops", Label: "Loop Guard Max Hops (0-10)", Kind: kit.FieldText, Value: strconv.Itoa(maxHops)},
-		{ID: "mode", Label: "Dispatch Mode", Kind: kit.FieldSelect, Value: mode, Options: []string{"parallel", "sequential", "independent"}},
+		{ID: "sec_limits", Label: "Budgets & Automation", Kind: kit.FieldSection},
+		{ID: "maxParallel", Label: "Max Parallel Agents (1-16)", Kind: kit.FieldText, Value: strconv.Itoa(maxPar), Required: true},
+		{ID: "maxDispatches", Label: "Max Dispatches / Round", Kind: kit.FieldText, Value: strconv.Itoa(maxDisp), Required: true},
+		{ID: "roundTimeout", Label: "Round Deadline (sec)", Kind: kit.FieldText, Value: strconv.Itoa(roundTimeout), Required: true},
 		{ID: "replyTimeout", Label: "Reply Timeout (sec)", Kind: kit.FieldText, Value: strconv.Itoa(timeout)},
 		{ID: "autoSummary", Label: "Auto Round Summary", Kind: kit.FieldToggle, BoolValue: pol.AutoRoundSummary},
 		{ID: "autoCompact", Label: "Auto Compact Members", Kind: kit.FieldToggle, BoolValue: pol.AutoCompactMembers},
@@ -579,12 +582,12 @@ func (m *Model) openHelpModal() {
 		}
 	}
 	shortcuts := []struct{ k, d string }{
-		{"Tab / i / Esc", "Toggle composer / browse timeline"},
-		{"f", "Cycle timeline filter (All → Key → Tasks)"},
-		{"/", "Search group history across all messages"},
-		{"m / ]", "Open Manage members / Toggle right rail"},
-		{"a / p / s", "Add member / Edit policy / Switch group"},
-		{"g / G / r / y", "Top / Latest / Reply to selected / Copy message"},
+		{"Tab / Shift+Tab / i / Esc", "Cycle Composer / Timeline / Members focus"},
+		{"Enter / r / R / o / y", "Message menu / Reply (@auto) / Focus round / Jump / Copy"},
+		{"f / /", "Cycle scope (All → Key → Tasks) / Search history"},
+		{"m / ] / Space", "Filter members / Toggle right rail / Member menu"},
+		{"a / p / s / n", "Add member / Edit policy / Switch group / New group"},
+		{"g / G", "Jump to top / Jump to latest"},
 		{"Ctrl+R / Ctrl+V / Alt+E", "History search / Paste clipboard / Edit folded paste"},
 	}
 	for _, sc := range shortcuts {
@@ -593,4 +596,71 @@ func (m *Model) openHelpModal() {
 	p.SetItems(items)
 	m.picker = p
 	m.activeModal = modalHelp
+}
+
+func (m *Model) openDispatchModeMenu(anchorX, anchorY int) {
+	if m.activeGroupID == "" {
+		return
+	}
+	cur := strings.TrimSpace(m.activeGroup.Policy.DispatchMode)
+	if cur == "" {
+		cur = "parallel"
+	}
+	items := []kit.MenuItem{
+		{Label: "Dispatch Mode", Header: true},
+		{ID: "mode:parallel", Label: "parallel", Detail: "Concurrent runs", Checked: cur == "parallel"},
+		{ID: "mode:sequential", Label: "sequential", Detail: "Ordered, sees prior replies", Checked: cur == "sequential"},
+		{ID: "mode:independent", Label: "independent", Detail: "Blind review (isolated)", Checked: cur == "independent"},
+		{Divider: true},
+		{ID: "mode:policy", Label: "Edit full policy…", Icon: "⚙", Shortcut: "p"},
+	}
+	m.contextMenu.MaxHeight = 18
+	m.contextMenu.Open("Mode", anchorX, anchorY, true, items)
+	m.activeModal = modalContextMenu
+}
+
+func (m *Model) openGroupActionsMenu(anchorX, anchorY int) {
+	if m.activeGroupID == "" {
+		return
+	}
+	offline, visible := m.memberVisibilityCounts()
+	decLbl := "Confirmed decisions"
+	if m.decisionsCount > 0 {
+		decLbl = fmt.Sprintf("Confirmed decisions (%d)", m.decisionsCount)
+	}
+	items := []kit.MenuItem{
+		{ID: "grp_act:add", Label: "Add member…", Icon: "+", Shortcut: "a"},
+		{ID: "grp_act:search", Label: "Search history…", Icon: "⌕", Shortcut: "/"},
+		{ID: "grp_act:rounds", Label: "Focus round…", Icon: "◎"},
+		{ID: "grp_act:decisions", Label: decLbl, Icon: "★"},
+		{Divider: true},
+		{ID: "grp_act:goal", Label: "Start /goal…", Icon: "◎"},
+		{ID: "grp_act:council", Label: "Start /council…", Icon: "◆"},
+		{ID: "grp_act:task", Label: "Launch /task…", Icon: "⚙"},
+		{Divider: true},
+		{ID: "grp_act:topic", Label: "Edit topic…", Icon: "✎"},
+		{ID: "grp_act:policy", Label: "Group policy…", Icon: "⚙", Shortcut: "p"},
+	}
+	if offline > 0 {
+		items = append(items, kit.MenuItem{ID: "grp_act:wake", Label: fmt.Sprintf("Wake offline (%d)", offline), Icon: "⚡", Shortcut: "w"})
+	}
+	if visible > 0 {
+		items = append(items, kit.MenuItem{ID: "grp_act:hide", Label: fmt.Sprintf("Hide visible panes (%d)", visible), Icon: "◌"})
+	}
+	items = append(items,
+		kit.MenuItem{ID: "grp_act:export", Label: "Export Markdown", Icon: "⤓"},
+		kit.MenuItem{ID: "grp_act:compact", Label: "Compact member sessions", Icon: "↻"},
+		kit.MenuItem{ID: "grp_act:help", Label: "Commands & shortcuts", Icon: "?"},
+		kit.MenuItem{Divider: true},
+		kit.MenuItem{ID: "grp_act:clear", Label: "Clear chat history…", Icon: "⌫", Tone: kit.ToneWarning},
+	)
+	if m.activeGroup.Archived {
+		items = append(items, kit.MenuItem{ID: "grp_act:unarchive", Label: "Unarchive group", Icon: "↺"})
+	} else {
+		items = append(items, kit.MenuItem{ID: "grp_act:archive", Label: "Archive group…", Icon: "▤", Tone: kit.ToneWarning})
+	}
+	items = append(items, kit.MenuItem{ID: "grp_act:delete", Label: "Delete group…", Icon: "×", Tone: kit.ToneError})
+	m.contextMenu.MaxHeight = 22
+	m.contextMenu.Open("#"+m.activeGroup.Name, anchorX, anchorY, false, items)
+	m.activeModal = modalContextMenu
 }

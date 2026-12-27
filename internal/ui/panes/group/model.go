@@ -17,10 +17,11 @@ import (
 
 const (
 	defaultMessagesLimit = 120
-	membersRailMinWidth  = 84
-	railMinWidth         = 22
+	membersRailMinWidth  = 104
+	railMinWidth         = 24
 	railMaxWidth         = 56
-	railMinChatWidth     = 34
+	railMinChatWidth     = 38
+	noticeTTL            = 4 * time.Second
 )
 
 var (
@@ -60,13 +61,6 @@ func (s scopeFilterKind) label() string {
 		return "All"
 	}
 }
-
-type railTabKind uint8
-
-const (
-	railTabMembers railTabKind = iota
-	railTabManage
-)
 
 type modalKind uint8
 
@@ -176,7 +170,7 @@ var groupSlashCommands = []groupSlashSpec{
 	{"/tasks", "", "review", "Open orchestration tasks dashboard", true, true},
 	// Members & Control
 	{"/add", "", "members", "Add agent or pane member to group", true, false},
-	{"/members", "", "members", "Open Manage members tab", true, false},
+	{"/members", "", "members", "Focus members rail & filter", true, false},
 	{"/wake", "[@alias...]", "members", "Wake offline member(s)", true, false},
 	{"/hide", "[@alias...]", "members", "Hide online member pane(s)", true, false},
 	{"/reopen", "[@alias...]", "members", "Reopen offline member(s)", true, true},
@@ -276,23 +270,23 @@ type Model struct {
 
 	// Right rail state.
 	membersPref       int // 0=auto, 1=shown, -1=hidden
-	railTab           railTabKind
 	railWidth         int
 	draggingRail      bool
 	railDivX          int
 	railFilter        string
+	railFilterOpen    bool
 	railFilterFocus   bool
 	railListScroll    int
 	railTotalH        int
 	railViewH         int
 	railScrollbarRect layout.Rect
 	draggingRailSB    bool
-	selectedManage    int
 
 	focus                 focusArea
 	timelineScroll        int
 	lastTimelineTotal     int
 	lastTimelineViewH     int
+	lastTimelineMaxOff    int
 	timelineScrollbarRect layout.Rect
 	draggingTimelineSB    bool
 	followBottom          bool
@@ -325,16 +319,17 @@ type Model struct {
 	autoCreatedDefault    bool
 	reopenSwitcherPending bool
 
-	noticeText    string
-	noticeTone    kit.BadgeTone
-	hits          *render.HitMap
-	lastMouseBtns tcell.ButtonMask
-	lastWidth     int
-	lastHeight    int
-	timelineRect  layout.Rect
-	membersRect   layout.Rect
-	composerRect  layout.Rect
-	lastNow       time.Time
+	noticeText      string
+	noticeTone      kit.BadgeTone
+	noticeExpiresAt time.Time
+	hits            *render.HitMap
+	lastMouseBtns   tcell.ButtonMask
+	lastWidth       int
+	lastHeight      int
+	timelineRect    layout.Rect
+	membersRect     layout.Rect
+	composerRect    layout.Rect
+	lastNow         time.Time
 }
 
 // New constructs a Group chat pane backed strictly by narrow appport interfaces.
@@ -354,8 +349,8 @@ func New(
 	ml.ShowScrollbar = true
 
 	comp := kit.NewMultilineComposer(prefix + ":composer")
-	comp.Prompt = "@ "
-	comp.Placeholder = "Message group · @alias, @file, or /help…"
+	comp.Prompt = "› "
+	comp.Placeholder = "Message @member or @all · @file · /help…"
 	comp.Focused = true
 	comp.ZIndex = 10
 
@@ -507,12 +502,13 @@ func (m *Model) AcceptsRawKeys() bool {
 	return m.focus == focusComposer || m.activeModal != modalNone || (m.focus == focusMembers && m.railFilterFocus)
 }
 
-// FooterHints returns concise key hints for the StatusBar.
+// FooterHints returns concise, focus-aware key hints for the StatusBar.
 func (m *Model) FooterHints() []pane.Hint {
 	if m == nil {
 		return nil
 	}
-	if m.focus == focusComposer {
+	switch m.focus {
+	case focusComposer:
 		return []pane.Hint{
 			{Key: "Enter", Label: "Send"},
 			{Key: "@", Label: "Mention/File"},
@@ -520,15 +516,32 @@ func (m *Model) FooterHints() []pane.Hint {
 			{Key: "Tab", Label: "Browse"},
 			{Key: "Ctrl+R", Label: "History"},
 		}
-	}
-	return []pane.Hint{
-		{Key: "i", Label: "Write"},
-		{Key: "f", Label: "Filter"},
-		{Key: "/", Label: "Search"},
-		{Key: "m", Label: "Members"},
-		{Key: "a", Label: "Add"},
-		{Key: "p", Label: "Policy"},
-		{Key: "s", Label: "Switch"},
+	case focusMembers:
+		if m.railFilterFocus {
+			return []pane.Hint{
+				{Key: "Enter", Label: "Menu"},
+				{Key: "Esc", Label: "Clear"},
+				{Key: "Tab", Label: "List"},
+			}
+		}
+		return []pane.Hint{
+			{Key: "Enter", Label: "Open"},
+			{Key: "Space", Label: "Menu"},
+			{Key: "/", Label: "Filter"},
+			{Key: "e", Label: "Edit"},
+			{Key: "a", Label: "Add"},
+			{Key: "i", Label: "Write"},
+		}
+	default:
+		return []pane.Hint{
+			{Key: "i", Label: "Write"},
+			{Key: "Enter", Label: "Menu"},
+			{Key: "r", Label: "Reply"},
+			{Key: "R", Label: "Round"},
+			{Key: "f", Label: "Filter"},
+			{Key: "/", Label: "Search"},
+			{Key: "m", Label: "Members"},
+		}
 	}
 }
 

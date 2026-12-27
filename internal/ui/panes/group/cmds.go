@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
@@ -486,6 +487,15 @@ func (m *Model) hideMembersCmd(groupRef string, aliases []string) runtime.Cmd {
 func (m *Model) setNotice(tone kit.BadgeTone, text string, ctx pane.Context) {
 	m.noticeTone = tone
 	m.noticeText = text
+	if text != "" {
+		now := m.lastNow
+		if now.IsZero() {
+			now = time.Now()
+		}
+		m.noticeExpiresAt = now.Add(noticeTTL)
+	} else {
+		m.noticeExpiresAt = time.Time{}
+	}
 	if ctx.Notify != nil && text != "" {
 		kind := "info"
 		switch tone {

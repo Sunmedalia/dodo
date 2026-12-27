@@ -1,7 +1,9 @@
 package group
 
 import (
+	"fmt"
 	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
@@ -95,6 +97,14 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 		m.focus = focusTimeline
 		m.composer.Focused = false
 		return nil
+	case "shift+tab":
+		if m.showMembersRail(ctx.Width) {
+			m.focus = focusMembers
+		} else {
+			m.focus = focusTimeline
+		}
+		m.composer.Focused = false
+		return nil
 	case "ctrl+r":
 		m.openHistoryPicker(ctx)
 		return nil
@@ -145,6 +155,10 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 		m.popupOpen = false
 		return m.submitComposerText(act.Text, ctx)
 	}
+	if act.Changed {
+		m.noticeText = ""
+		m.noticeExpiresAt = time.Time{}
+	}
 	if act.Changed || act.Handled {
 		return m.syncTriggersCmd()
 	}
@@ -175,6 +189,9 @@ func (m *Model) handleTimelineKey(name string, ctx pane.Context) runtime.Cmd {
 			m.focus = focusComposer
 			m.composer.Focused = true
 		}
+	case "shift+tab":
+		m.focus = focusComposer
+		m.composer.Focused = true
 	case "j", "down":
 		m.followBottom = false
 		if m.selectedMsg < len(m.filtered)-1 {
@@ -212,6 +229,12 @@ func (m *Model) handleTimelineKey(name string, ctx pane.Context) runtime.Cmd {
 		if m.timelineScroll == 0 && m.hasMoreHistory && m.focusedRoundRef == "" && len(m.messages) > 0 && m.selectedMsg <= 0 {
 			return m.loadEarlierCmd(m.activeGroupID, m.messages[0].GroupSeq, m.messages[0].Code)
 		}
+		if m.selectedMsg >= 0 && m.selectedMsg < len(m.filtered) {
+			ax := max(2, m.timelineRect.X+4)
+			ay := max(3, m.timelineRect.Y+min(max(1, m.timelineRect.H/3), 6))
+			m.openMessageContextMenu(m.filtered[m.selectedMsg], ax, ay)
+			return nil
+		}
 		m.focus = focusComposer
 		m.composer.Focused = true
 	case "f":
@@ -227,9 +250,26 @@ func (m *Model) handleTimelineKey(name string, ctx pane.Context) runtime.Cmd {
 		}
 	case "r":
 		if m.selectedMsg >= 0 && m.selectedMsg < len(m.filtered) {
-			m.replyToCode = m.filtered[m.selectedMsg].Code
-			m.focus = focusComposer
-			m.composer.Focused = true
+			m.startReplyToMessage(m.filtered[m.selectedMsg])
+		}
+	case "R", "shift+r":
+		if m.selectedMsg >= 0 && m.selectedMsg < len(m.filtered) {
+			msg := m.filtered[m.selectedMsg]
+			if msg.RoundSeq > 0 {
+				ref := fmt.Sprintf("#%d", msg.RoundSeq)
+				if m.focusedRoundRef == ref {
+					m.focusedRoundRef = ""
+					m.focusedRound = nil
+					m.rebuildFiltered()
+					return nil
+				}
+				m.focusedRoundRef = ref
+				return m.loadRoundCmd(m.activeGroupID, ref)
+			}
+		}
+	case "o":
+		if m.selectedMsg >= 0 && m.selectedMsg < len(m.filtered) {
+			return m.openSelectedMessageTarget(m.filtered[m.selectedMsg], ctx)
 		}
 	case "a":
 		return m.openAddMemberPickerCmd(ctx)
@@ -261,7 +301,7 @@ func (m *Model) handleTimelineKey(name string, ctx pane.Context) runtime.Cmd {
 
 func (m *Model) handleMembersKey(ev *tcell.EventKey, name string, ctx pane.Context) runtime.Cmd {
 	list := m.filteredRailMembers()
-	if m.railTab == railTabManage && m.railFilterFocus {
+	if m.railFilterFocus {
 		switch name {
 		case "escape":
 			if m.railFilter != "" {
@@ -270,9 +310,14 @@ func (m *Model) handleMembersKey(ev *tcell.EventKey, name string, ctx pane.Conte
 				return nil
 			}
 			m.railFilterFocus = false
+			m.railFilterOpen = false
 			return nil
 		case "tab":
 			m.railFilterFocus = false
+			return nil
+		case "shift+tab":
+			m.railFilterFocus = false
+			m.focus = focusTimeline
 			return nil
 		case "backspace":
 			rs := []rune(m.railFilter)
@@ -309,7 +354,7 @@ func (m *Model) handleMembersKey(ev *tcell.EventKey, name string, ctx pane.Conte
 	}
 
 	switch name {
-	case "escape", "left", "h":
+	case "escape", "left", "h", "shift+tab":
 		m.focus = focusTimeline
 	case "tab", "i":
 		m.focus = focusComposer
@@ -324,18 +369,13 @@ func (m *Model) handleMembersKey(ev *tcell.EventKey, name string, ctx pane.Conte
 			m.memberList.SetCount(len(list))
 			m.memberList.SelectPrev()
 		}
-	case "/":
-		if m.railTab == railTabManage {
-			m.railFilterFocus = true
+	case "/", "m":
+		m.railFilterOpen = true
+		m.railFilterFocus = true
+	case "space":
+		if mem, ok := m.selectedMember(); ok {
+			m.openMemberContextMenu(mem, max(2, m.membersRect.X+1), max(3, m.membersRect.Y+3))
 		}
-	case "m":
-		if m.railTab == railTabMembers {
-			m.railTab = railTabManage
-		} else {
-			m.railTab = railTabMembers
-			m.railFilterFocus = false
-		}
-		m.memberList.SetCount(len(m.filteredRailMembers()))
 	case "enter", "o":
 		if mem, ok := m.selectedMember(); ok {
 			return m.openOrReopenMember(mem, ctx)
@@ -364,6 +404,35 @@ func (m *Model) handleMembersKey(ev *tcell.EventKey, name string, ctx pane.Conte
 		if mem, ok := m.selectedMember(); ok && m.activeGroupID != "" {
 			m.confirmRemoveMember(mem)
 		}
+	case "]":
+		m.toggleMembersRail()
+	}
+	return nil
+}
+
+func (m *Model) startReplyToMessage(msg appport.GroupMessageSummary) {
+	m.replyToCode = msg.Code
+	m.focus = focusComposer
+	m.composer.Focused = true
+	if m.composer.Empty() && !isHumanSenderType(msg.SenderType) && !strings.EqualFold(msg.SenderType, "system") {
+		if alias := strings.TrimSpace(msg.SenderAlias); alias != "" {
+			m.composer.Insert("@" + alias + " ")
+		}
+	}
+}
+
+func (m *Model) openSelectedMessageTarget(msg appport.GroupMessageSummary, ctx pane.Context) runtime.Cmd {
+	if !isHumanSenderType(msg.SenderType) {
+		if msg.SenderPaneUID != "" && ctx.FocusPane != nil {
+			ctx.FocusPane(msg.SenderPaneUID)
+			return nil
+		}
+		if mem, ok := m.memberByAlias(msg.SenderAlias); ok {
+			return m.openOrReopenMember(mem, ctx)
+		}
+	}
+	if len(msg.Attachments) > 0 && ctx.OpenFile != nil && msg.Attachments[0].Path != "" {
+		ctx.OpenFile(msg.Attachments[0].Path, msg.Attachments[0].StartLine)
 	}
 	return nil
 }
@@ -391,9 +460,9 @@ func (m *Model) openOrReopenMember(mem appport.GroupMemberSummary, ctx pane.Cont
 func (m *Model) openManageMembersTab(ctx pane.Context) runtime.Cmd {
 	if m.lastWidth-railMinChatWidth >= railMinWidth {
 		m.membersPref = 1
-		m.railTab = railTabManage
-		m.focus = focusMembers
+		m.railFilterOpen = true
 		m.railFilterFocus = true
+		m.focus = focusMembers
 		m.composer.Focused = false
 		m.memberList.SetCount(len(m.filteredRailMembers()))
 		return nil
@@ -414,6 +483,7 @@ func (m *Model) selectedMember() (appport.GroupMemberSummary, bool) {
 func (m *Model) toggleMembersRail() {
 	if m.showMembersRail(m.lastWidth) {
 		m.membersPref = -1
+		m.railFilterFocus = false
 		if m.focus == focusMembers {
 			m.focus = focusTimeline
 		}

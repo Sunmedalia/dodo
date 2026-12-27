@@ -159,3 +159,50 @@ func TestTabBarOverflowWindowKeepsActiveVisible(t *testing.T) {
 		t.Fatalf("clicking ▾ = %+v, want Overflow=true", click)
 	}
 }
+
+func TestFormModalFieldSectionSkipsFocusAndExcludesValues(t *testing.T) {
+	fm := NewFormModal("form:sec", "Policy")
+	fm.Open("Policy", "Save", []FormField{
+		{ID: "sec1", Label: "Routing", Kind: FieldSection},
+		{ID: "mode", Label: "Mode", Kind: FieldSelect, Options: []string{"parallel", "independent"}, Value: "parallel"},
+		{ID: "sec2", Label: "Limits", Kind: FieldSection},
+		{ID: "hops", Label: "Hops", Kind: FieldText, Value: "3"},
+	}, nil)
+
+	if fm.FocusIdx != 1 {
+		t.Fatalf("initial FocusIdx = %d, want 1 (skipping leading FieldSection)", fm.FocusIdx)
+	}
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	if fm.FocusIdx != 3 {
+		t.Fatalf("Tab FocusIdx = %d, want 3 (skipping middle FieldSection)", fm.FocusIdx)
+	}
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyBacktab, "", tcell.ModNone))
+	if fm.FocusIdx != 1 {
+		t.Fatalf("Shift+Tab FocusIdx = %d, want 1", fm.FocusIdx)
+	}
+
+	surf := render.NewBufferSurface(72, 24)
+	c := render.NewCanvas(surf)
+	hm := render.NewHitMap()
+	fm.Render(c, hm, theme.DarkTheme())
+	view := surf.String()
+	if !strings.Contains(view, "── Routing") || !strings.Contains(view, "── Limits") {
+		t.Fatalf("expected section headers in FormModal render:\n%s", view)
+	}
+	for _, tgt := range hm.Targets() {
+		if strings.Contains(tgt.ID, ":field:sec1") || strings.Contains(tgt.ID, ":field:sec2") {
+			t.Fatalf("FieldSection should not register a click hit target: %+v", tgt)
+		}
+	}
+
+	res := fm.HandleKey(tcell.NewEventKey(tcell.KeyCtrlS, "", tcell.ModCtrl))
+	if !res.Submitted {
+		t.Fatalf("expected submit to succeed, got %+v", res)
+	}
+	if _, exists := res.Values["sec1"]; exists {
+		t.Fatalf("FieldSection must not appear in Values(): %+v", res.Values)
+	}
+	if res.Values["mode"] != "parallel" || res.Values["hops"] != "3" {
+		t.Fatalf("unexpected form values: %+v", res.Values)
+	}
+}

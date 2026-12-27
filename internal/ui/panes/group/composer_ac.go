@@ -278,16 +278,14 @@ func (m *Model) acceptPopupItem(it popupItem, ctx pane.Context) runtime.Cmd {
 }
 
 // groupRoutingPreview builds the live bottom routing/validation preview strip
-// matching legacy TUI v1's groupPreview semantics.
+// shown on the right side of the Group footer control bar (without duplicating
+// idle StatusBar key hints).
 func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
-	if m.focus == focusTimeline {
-		return "i Write   f Filter   / Search   m Members   a Add   p Policy   s Switch   g Top   G Latest", kit.ToneNeutral
+	if m.focus == focusMembers && m.railFilterFocus {
+		return "Filter members · Enter menu · Esc clear", kit.ToneInfo
 	}
-	if m.focus == focusMembers {
-		if m.railFilterFocus {
-			return "Type to filter members · Enter menu · Esc clear · Tab back", kit.ToneInfo
-		}
-		return "Enter open/reopen · e Edit · w Wake · H Hide · d Remove · m Manage", kit.ToneNeutral
+	if m.focus != focusComposer {
+		return "", kit.ToneNeutral
 	}
 	raw := strings.TrimSpace(m.composer.FullText())
 	if m.popupOpen && len(m.popupItems) > 0 {
@@ -299,22 +297,8 @@ func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 		}
 		return "Tab/Enter complete · Esc dismiss", kit.ToneInfo
 	}
-
 	if raw == "" {
-		if m.focusedRoundRef != "" {
-			rLbl := "Round " + m.focusedRoundRef
-			if m.focusedRound != nil && m.focusedRound.Root > 0 {
-				rLbl = fmt.Sprintf("Round #%d", m.focusedRound.Root)
-			}
-			if width < 58 {
-				return rLbl + " · @ Mention · / Cmds", kit.ToneInfo
-			}
-			return rLbl + " · @ Mention   / Commands   Tab Browse", kit.ToneNeutral
-		}
-		if width < 58 {
-			return "@ Mention   / Commands", kit.ToneNeutral
-		}
-		return "@ Mention   / Commands   Tab Browse   Shift+Enter New line", kit.ToneNeutral
+		return "", kit.ToneNeutral
 	}
 
 	if strings.HasPrefix(raw, "/") {
@@ -340,7 +324,7 @@ func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 				return "Discuss · Unknown @" + strings.Join(unknown, ", @"), kit.ToneWarning
 			}
 			if len(known) >= 2 {
-				return "Discuss  @" + strings.Join(known, " → @"), kit.ToneInfo
+				return "Discuss @" + strings.Join(known, " → @"), kit.ToneInfo
 			}
 			return "Discuss · mention ≥ 2 agents or @all", kit.ToneNeutral
 		case "/any":
@@ -352,11 +336,11 @@ func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 				return "Any · Unknown @" + strings.Join(unknown, ", @"), kit.ToneWarning
 			}
 			if len(known) >= 2 {
-				return "Any (first wins)  @" + strings.Join(known, " | @"), kit.ToneInfo
+				return "Any @" + strings.Join(known, " | @"), kit.ToneInfo
 			}
-			return "Any (first wins) · mention ≥ 2 agents or @all", kit.ToneNeutral
+			return "Any · mention ≥ 2 agents or @all", kit.ToneNeutral
 		default:
-			return "Command " + cmd + " · Enter to execute", kit.ToneInfo
+			return "Command " + cmd + " · Enter to run", kit.ToneInfo
 		}
 	}
 
@@ -366,18 +350,18 @@ func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 			return "Note only · Unknown @" + strings.Join(unknown, ", @"), kit.ToneWarning
 		}
 		if m.activeGroup.Policy.RequireMention {
-			return "Note only · No agents notified (mention @alias or @all)", kit.ToneNeutral
+			return "Note only · mention @alias or @all", kit.ToneNeutral
 		}
 		if len(m.members) > 0 {
-			return fmt.Sprintf("Send to %d member(s)", len(m.members)), kit.ToneInfo
+			return fmt.Sprintf("→ %d member(s)", len(m.members)), kit.ToneInfo
 		}
-		return "Note only · Add members with /add", kit.ToneNeutral
+		return "Note only · /add members", kit.ToneNeutral
 	}
 	var out string
-	if width < 56 && len(known) > 2 {
-		out = fmt.Sprintf("Send to %d agents", len(known))
+	if width < 38 && len(known) > 2 {
+		out = fmt.Sprintf("→ %d agents", len(known))
 	} else {
-		out = "Send to @" + strings.Join(known, ", @")
+		out = "→ @" + strings.Join(known, ", @")
 	}
 	tone := kit.ToneInfo
 	if len(unknown) > 0 {

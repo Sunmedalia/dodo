@@ -79,9 +79,12 @@ func (m *WorkbenchModel) renderSidebarSectionHeader(c *render.Canvas, hm *render
 		}
 	case sidebarModeGroups:
 		title = "Groups"
-		if paused := m.sidebarGroupsPausedCount(); paused > 0 {
-			badge = fmt.Sprintf("%s%d", m.asciiGlyph("⚠", "!"), paused)
+		if attn, running := m.sidebarGroupsLiveCounts(); attn > 0 {
+			badge = fmt.Sprintf("%s%d", m.asciiGlyph("⚠", "!"), attn)
 			badgeTone = kit.ToneWarning
+		} else if running > 0 {
+			badge = fmt.Sprintf("%s%d", m.asciiGlyph("●", "*"), running)
+			badgeTone = kit.ToneInfo
 		} else if collapsed && itemCount > 0 {
 			badge = fmt.Sprintf("%d", itemCount)
 		}
@@ -583,10 +586,14 @@ func (m *WorkbenchModel) renderGroupSidebarRow(
 	}
 	c.Fill(rect, ' ', rowSt)
 
-	// Left selection bar across both lines.
+	// Left selection bar across both lines (ASCII-aware).
+	selGlyph := '▎'
+	if m.opts.ASCII {
+		selGlyph = '|'
+	}
 	for y := rect.Y; y < rect.Y+rect.H; y++ {
 		if kbdSelected || row.Active {
-			c.SetCell(rect.X, y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
+			c.SetCell(rect.X, y, selGlyph, tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
 		} else {
 			c.SetCell(rect.X, y, ' ', rowSt)
 		}
@@ -607,9 +614,18 @@ func (m *WorkbenchModel) renderGroupSidebarRow(
 		rightX -= w + 1
 	}
 
-	if row.Permissions > 0 {
-		drawChip(m.asciiGlyph("⚠", "!"), kit.ToneWarning)
-	} else if row.Hidden {
+	switch {
+	case row.Permissions > 0:
+		lbl := m.asciiGlyph("⚠", "!")
+		if row.Permissions > 1 {
+			lbl = fmt.Sprintf("%s%d", lbl, row.Permissions)
+		}
+		drawChip(lbl, kit.ToneWarning)
+	case row.HasError:
+		drawChip(m.asciiGlyph("✗", "x"), kit.ToneError)
+	case row.Running > 0:
+		drawChip(fmt.Sprintf("%s%d", m.asciiGlyph("●", "*"), row.Running), kit.ToneInfo)
+	case row.Hidden:
 		drawChip("arch", kit.ToneNeutral)
 	}
 	if x < rightX {

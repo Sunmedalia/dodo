@@ -42,8 +42,10 @@ func (m *WorkbenchModel) openSidebarModeDropdown(anchorX, anchorY int) {
 		agDet = fmt.Sprintf("✓ %d", done)
 	}
 	grpDet := ""
-	if paused := m.sidebarGroupsPausedCount(); paused > 0 {
-		grpDet = fmt.Sprintf("%s %d paused", m.asciiGlyph("⚠", "!"), paused)
+	if attn, running := m.sidebarGroupsLiveCounts(); attn > 0 {
+		grpDet = fmt.Sprintf("%s %d", m.asciiGlyph("⚠", "!"), attn)
+	} else if running > 0 {
+		grpDet = fmt.Sprintf("%s %d", m.asciiGlyph("●", "*"), running)
 	}
 	items := []kit.MenuItem{
 		{ID: "sidebar:mode:spaces", Label: "Spaces", Checked: m.sidebarMode == sidebarModeSpaces},

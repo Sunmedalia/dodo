@@ -17,8 +17,9 @@ import (
 )
 
 type timelineHitAction struct {
-	kind       string // "load_earlier" | "focus_round" | "msg_menu" | "sender_jump" | "open_file" | "open_tasks" | "retry_dispatch" | "stop_live" | "live_jump"
+	kind       string // "load_earlier" | "focus_round" | "msg_menu" | "select_msg" | "sender_jump" | "open_file" | "open_tasks" | "retry_dispatch" | "stop_live" | "live_jump"
 	msg        appport.GroupMessageSummary
+	msgIdx     int
 	fileRef    appport.GroupFileRef
 	dispatch   appport.GroupDispatch
 	live       appport.GroupDispatchLive
@@ -28,9 +29,13 @@ type timelineHitAction struct {
 }
 
 type tlRow struct {
+	msgIdx       int // >= 0 for rows belonging to m.filtered[msgIdx], -1 otherwise
 	text         string
 	mdLn         *md.RenderedLine
 	style        tcell.Style
+	fullRule     bool
+	dotGlyph     string
+	dotColor     tcell.Color
 	leftBar      bool
 	leftBarRune  rune
 	leftBarColor tcell.Color
@@ -134,149 +139,18 @@ func (m *Model) activeRoundSummary() *appport.GroupRound {
 	return m.latestRound
 }
 
-func (m *Model) renderScopeBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
-	c.Fill(rect, ' ', th.PanelStyle())
-	x := rect.X + 1
-	endX := rect.X + rect.W - 1
-	if endX <= x {
-		return
-	}
-
-	// Right-aligned policy mode pill + optional collapsed rail buttons + Decisions badge.
-	mode := strings.TrimSpace(m.activeGroup.Policy.DispatchMode)
-	if mode == "" {
-		mode = "parallel"
-	}
-	endX = m.drawBtn(c, endX, x, rect.Y, mode, kit.ToneNeutral, false, m.btnID("policy"), th, ctx)
-
-	if !m.showMembersRail(rect.W) {
-		offline, visible := m.memberVisibilityCounts()
-		waking := m.wakingGroups[m.activeGroupID]
-		if offline > 0 || waking {
-			wLbl := fmt.Sprintf("⚡Wake %d", offline)
-			if waking {
-				spin := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}[m.liveTickIdx%10]
-				wLbl = spin + " Waking…"
-			}
-			endX = m.drawBtn(c, endX-1, x, rect.Y, wLbl, kit.ToneSuccess, false, m.btnID("wake"), th, ctx)
-		}
-		if visible > 0 {
-			endX = m.drawBtn(c, endX-1, x, rect.Y, fmt.Sprintf("Hide %d", visible), kit.ToneNeutral, false, m.btnID("hide"), th, ctx)
-		}
-	}
-	if m.decisionsCount > 0 {
-		dLbl := fmt.Sprintf("Decisions %d", m.decisionsCount)
-		if endX-x < 52 {
-			dLbl = fmt.Sprintf("Dec %d", m.decisionsCount)
-		}
-		endX = m.drawBtn(c, endX-1, x, rect.Y, dLbl, kit.ToneSuccess, false, m.btnID("decisions"), th, ctx)
-	}
-
-	// Left-aligned round selector ("All messages ▸ Latest #N" or "Round #N ×").
-	round := m.activeRoundSummary()
-	roundLbl := "All messages"
-	roundTone := kit.ToneAccent
-	roundActive := m.focusedRoundRef != ""
-	if m.focusedRoundRef != "" {
-		roundTone = kit.ToneWarning
-		if round != nil && round.Root > 0 {
-			roundLbl = fmt.Sprintf("Round #%d ×", round.Root)
-		} else {
-			roundLbl = "Round " + m.focusedRoundRef + " ×"
-		}
-	} else if round != nil && round.Root > 0 {
-		if endX-x >= 84 {
-			roundLbl = fmt.Sprintf("All messages ▸ Latest #%d", round.Root)
-		} else if endX-x >= 52 {
-			roundLbl = fmt.Sprintf("All ▸ Latest #%d", round.Root)
-		} else {
-			roundLbl = fmt.Sprintf("All ▸ #%d", round.Root)
-		}
-	} else if endX-x < 44 {
-		roundLbl = "All"
-	}
-	drawLeft := func(label, id string, tone kit.BadgeTone, active bool) {
-		w := kit.MeasureButton(label)
-		if w <= 0 || x+w > endX {
-			return
-		}
-		hovered := ctx.HasHover && layout.Rect{X: x, Y: rect.Y, W: w, H: 1}.Contains(ctx.HoverX, ctx.HoverY)
-		kit.DrawButton(c, m.hits, x, rect.Y, w, kit.ButtonSpec{
-			ID: id, Label: label, Tone: tone, Active: active, Hovered: hovered,
-		}, th)
-		x += w + 1
-	}
-
-	drawLeft(roundLbl, m.btnID("scope_round"), roundTone, roundActive)
-
-	// Scope filter chips: All | Key N | Tasks N.
-	keyN, taskN := m.countTimelineCategories()
-	drawLeft("All", m.btnID("scope_all"), kit.ToneAccent, m.scope == scopeAll)
-	keyLbl := "Key"
-	if keyN > 0 {
-		keyLbl = fmt.Sprintf("Key %d", keyN)
-	}
-	drawLeft(keyLbl, m.btnID("scope_key"), kit.ToneSuccess, m.scope == scopeKey)
-	taskLbl := "Tasks"
-	if taskN > 0 {
-		taskLbl = fmt.Sprintf("Tasks %d", taskN)
-	}
-	drawLeft(taskLbl, m.btnID("scope_tasks"), kit.ToneInfo, m.scope == scopeTasks)
-
-	// Inline round telemetry: X/Y replied, !N failed, elapsed, Budget X/Y.
-	if round != nil && x < endX {
-		total := len(round.Dispatches)
-		if total > 0 {
-			part := fmt.Sprintf(" %d/%d", round.Replied, total)
-			if rect.W >= 72 {
-				part += " replied"
-			}
-			pw := render.MeasureWidth(part)
-			if x+pw < endX {
-				c.DrawText(x, rect.Y, pw, part, th.PanelStyle())
-				x += pw + 1
-			}
-		}
-		if round.Failed > 0 {
-			fPart := fmt.Sprintf("!%d", round.Failed)
-			if rect.W >= 88 {
-				fPart = fmt.Sprintf("%d failed", round.Failed)
-			}
-			fw := render.MeasureWidth(fPart)
-			if x+fw < endX {
-				c.DrawText(x, rect.Y, fw, fPart, tcell.StyleDefault.Foreground(th.Error).Background(th.Surface0).Bold(true))
-				x += fw + 1
-			}
-		}
-		if el := roundElapsedDuration(round, m.lastNow); el > 0 || round.Active > 0 {
-			dPart := el.String()
-			dw := render.MeasureWidth(dPart)
-			if x+dw < endX {
-				c.DrawText(x, rect.Y, dw, dPart, th.MutedStyle())
-				x += dw + 1
-			}
-		}
-		if total > 0 && round.Budget > 0 {
-			bPart := fmt.Sprintf("Budget %d/%d", total, round.Budget)
-			bw := render.MeasureWidth(bPart)
-			if x+bw < endX {
-				c.DrawText(x, rect.Y, bw, bPart, th.MutedStyle())
-			}
-		}
-	}
-}
-
 func (m *Model) renderLoopGuardBanner(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
-	bg := th.Surface1
+	bg := cardTintBG(th)
 	st := tcell.StyleDefault.Foreground(th.Warning).Background(bg).Bold(true)
 	c.Fill(rect, ' ', st)
 
 	lx := rect.X + 1
 	rx := rect.X + rect.W - 1
+	pauseGlyph := uiGlyph(ctx, "⏸", "||")
 	pending := m.activeGroup.LoopGuard.Pending
 	if len(pending) > 1 {
 		rx = m.drawBtn(c, rx, lx, rect.Y, "Select round…", kit.ToneWarning, true, m.btnID("paused_rounds"), th, ctx)
-		c.DrawTextEllipsis(lx, rect.Y, max(1, rx-lx-1), fmt.Sprintf("⏸ Loop Guard paused (%d rounds)", len(pending)), st)
+		c.DrawTextEllipsis(lx, rect.Y, max(1, rx-lx-1), fmt.Sprintf("%s Loop Guard paused (%d rounds)", pauseGlyph, len(pending)), st)
 		return
 	}
 	rx = m.drawBtn(c, rx, lx, rect.Y, "Continue +3", kit.ToneWarning, true, m.btnID("continue"), th, ctx)
@@ -284,9 +158,9 @@ func (m *Model) renderLoopGuardBanner(c *render.Canvas, rect layout.Rect, th the
 	if reason == "" {
 		reason = "max agent hops reached"
 	}
-	prefix := "⏸ Paused"
+	prefix := pauseGlyph + " Paused"
 	if len(pending) == 1 && pending[0].RoundSeq > 0 {
-		prefix = fmt.Sprintf("⏸ Paused #%d", pending[0].RoundSeq)
+		prefix = fmt.Sprintf("%s Paused #%d", pauseGlyph, pending[0].RoundSeq)
 	}
 	c.DrawTextEllipsis(lx, rect.Y, max(1, rx-lx-1), prefix+" · "+reason, st)
 }
@@ -296,6 +170,7 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 	m.timelineScrollbarRect = layout.Rect{}
 	m.lastTimelineTotal = 0
 	m.lastTimelineViewH = rect.H
+	m.lastTimelineMaxOff = 0
 	if rect.W <= 0 || rect.H <= 0 {
 		return
 	}
@@ -304,21 +179,25 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 		return
 	}
 
-	contentW := max(1, rect.W-4)
+	// Reserve 1 cell left margin + 2 cells for spine/gutter + 1 cell right scrollbar = 4 cells.
+	contentW := max(1, rect.W-5)
 	intentByCode := buildIntentMap(m.activeMessagesSource())
 	var rows []tlRow
 
 	// 1. Upward pagination banner when more history exists.
 	if m.hasMoreHistory && m.focusedRoundRef == "" && len(m.messages) > 0 && m.messages[0].GroupSeq > 1 {
-		lbl := fmt.Sprintf("↑ Load earlier messages… (before #%d)", m.messages[0].GroupSeq)
+		upArrow := uiGlyph(ctx, "↑", "^")
+		lbl := fmt.Sprintf("%s Load earlier messages… (before #%d)", upArrow, m.messages[0].GroupSeq)
 		if m.loadingEarlier {
-			lbl = "↑ Loading earlier messages…"
+			lbl = upArrow + " Loading earlier messages…"
 		}
+		tint := cardTintBG(th)
 		rows = append(rows, tlRow{
+			msgIdx: -1,
 			text:   lbl,
-			style:  tcell.StyleDefault.Foreground(th.Info).Background(th.Surface1).Bold(true),
-			bgFill: true, bgColor: th.Surface1,
-			hit: &timelineHitAction{kind: "load_earlier"},
+			style:  tcell.StyleDefault.Foreground(th.Info).Background(tint).Bold(true),
+			bgFill: true, bgColor: tint,
+			hit: &timelineHitAction{kind: "load_earlier", msgIdx: -1},
 		})
 	}
 
@@ -336,11 +215,14 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 			if !msg.CreatedAt.IsZero() {
 				ts = " · " + msg.CreatedAt.Format("15:04")
 			}
-			divText := fmt.Sprintf("─── Round #%d · %s%s ───", msg.RoundSeq, intentLbl, ts)
+			divLead := uiGlyph(ctx, "── ", "-- ")
+			divText := fmt.Sprintf("%sRound #%d · %s%s", divLead, msg.RoundSeq, intentLbl, ts)
 			rows = append(rows, tlRow{
-				text:  divText,
-				style: th.MutedStyle(),
-				hit:   &timelineHitAction{kind: "focus_round", roundRef: fmt.Sprintf("#%d", msg.RoundSeq)},
+				msgIdx:   -1,
+				text:     divText,
+				style:    th.MutedStyle(),
+				fullRule: true,
+				hit:      &timelineHitAction{kind: "focus_round", roundRef: fmt.Sprintf("#%d", msg.RoundSeq), msgIdx: -1},
 			})
 		}
 		startRow := len(rows)
@@ -351,7 +233,7 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 
 	// 3. Render live streaming GroupDispatchLive cards (plus non-terminal dispatch fallbacks).
 	if m.scope != scopeTasks {
-		rows = m.appendLiveDispatchRows(rows, contentW, th)
+		rows = m.appendLiveDispatchRows(rows, contentW, th, ctx)
 	}
 
 	if len(rows) == 0 {
@@ -392,6 +274,7 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 
 	m.lastTimelineTotal = len(rows)
 	maxOff := max(0, len(rows)-rect.H)
+	m.lastTimelineMaxOff = maxOff
 	if m.followBottom {
 		m.timelineScroll = maxOff
 	} else {
@@ -422,6 +305,29 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 		}
 		m.paintTimelineRow(c, layout.Rect{X: rect.X, Y: rect.Y + r, W: rect.W - 1, H: 1}, rows[idx], contentW, th, ctx, idx)
 	}
+
+	// Floating bottom-right "↓ Jump to latest" pill when scrolled up.
+	if !m.followBottom && m.timelineScroll < maxOff && rect.H >= 4 && rect.W >= 24 {
+		jLbl := " " + uiGlyph(ctx, "↓", "v") + " Jump to latest "
+		jw := render.MeasureWidth(jLbl)
+		jx := rect.X + rect.W - jw - 2
+		jy := rect.Y + rect.H - 1
+		if jx > rect.X+2 {
+			jRect := layout.Rect{X: jx, Y: jy, W: jw, H: 1}
+			jSt := tcell.StyleDefault.Foreground(th.Accent).Background(th.SurfaceAccent).Bold(true)
+			if ctx.HasHover && jRect.Contains(ctx.HoverX, ctx.HoverY) {
+				jSt = th.BadgeStyle(th.Accent)
+			}
+			c.DrawText(jx, jy, jw, jLbl, jSt)
+			m.hits.Add(render.HitTarget{
+				Rect:   jRect,
+				Kind:   render.HitButton,
+				ID:     m.btnID("jump_latest"),
+				ZIndex: 25,
+			})
+		}
+	}
+
 	if len(rows) > rect.H && rect.W > 2 {
 		sbRect := layout.Rect{X: rect.X + rect.W - 1, Y: rect.Y, W: 1, H: rect.H}
 		m.timelineScrollbarRect = sbRect
@@ -431,14 +337,14 @@ func (m *Model) renderTimeline(c *render.Canvas, rect layout.Rect, th theme.Them
 }
 
 func (m *Model) renderGroupWelcome(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
-	w := max(1, rect.W-4)
-	x := rect.X + 2
+	w := max(1, rect.W-6)
+	x := rect.X + 3
 	mode := strings.TrimSpace(m.activeGroup.Policy.DispatchMode)
 	if mode == "" {
 		mode = "parallel"
 	}
 	title := "Invite your first agent"
-	hint := "Use /add to launch Dodo, Claude, Codex, Gemini or attach a running pane."
+	hint := "Use /add (or press + in Members) to launch Dodo, Claude, Codex, Gemini or attach a running pane."
 	var examples []string
 	if len(m.members) > 0 {
 		title = "Start a discussion"
@@ -446,11 +352,11 @@ func (m *Model) renderGroupWelcome(c *render.Canvas, rect layout.Rect, th theme.
 		examples = []string{
 			"@" + m.members[0].Alias + " review current changes",
 			"/discuss @a @b compare approaches",
-			"/council  ·  /decision  ·  /help for all commands",
+			"/council  ·  /goal  ·  /decision  ·  /help",
 		}
 	}
 	lines := render.WrapText(hint, w)
-	blockH := 2 + len(lines) + len(examples) + 2
+	blockH := 2 + len(lines) + len(examples) + 3
 	y := rect.Y + max(0, (rect.H-blockH)/3)
 	if y < rect.Y+rect.H && m.activeGroup.Name != "" {
 		c.DrawTextEllipsis(x, y, w, "#"+m.activeGroup.Name+" · "+mode, th.MutedStyle())
@@ -469,25 +375,25 @@ func (m *Model) renderGroupWelcome(c *render.Canvas, rect layout.Rect, th theme.
 	}
 	if len(examples) > 0 {
 		y++
+		bullet := uiGlyph(ctx, "  · ", "  - ")
 		for _, ex := range examples {
 			if y >= rect.Y+rect.H {
 				break
 			}
-			c.DrawTextEllipsis(x, y, w, "  · "+ex, th.MutedStyle())
+			c.DrawTextEllipsis(x, y, w, bullet+ex, th.MutedStyle())
 			y++
 		}
 		offline, _ := m.memberVisibilityCounts()
 		waking := m.wakingGroups[m.activeGroupID]
 		if (offline > 0 || waking) && y+1 < rect.Y+rect.H {
 			y++
-			lbl := fmt.Sprintf("⚡ Wake all %d offline member(s)", offline)
+			lbl := fmt.Sprintf("%s Wake all %d offline member(s)", uiGlyph(ctx, "⚡", ">"), offline)
 			if waking {
-				spin := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}[m.liveTickIdx%10]
-				lbl = spin + " Waking offline member(s)…"
+				lbl = spinGlyph(ctx, m.liveTickIdx) + " Waking offline member(s)…"
 			}
 			bw := kit.MeasureButton(lbl)
 			kit.DrawButton(c, m.hits, x, y, min(w, bw), kit.ButtonSpec{
-				ID: m.btnID("welcome_wake"), Label: lbl, Tone: kit.ToneAccent,
+				ID: m.btnID("welcome_wake"), Label: lbl, Tone: kit.ToneAccent, Primary: true,
 			}, th)
 		}
 	} else if y+1 < rect.Y+rect.H {
@@ -495,15 +401,14 @@ func (m *Model) renderGroupWelcome(c *render.Canvas, rect layout.Rect, th theme.
 		lbl := "+ Add member"
 		bw := kit.MeasureButton(lbl)
 		kit.DrawButton(c, m.hits, x, y, min(w, bw), kit.ButtonSpec{
-			ID: m.btnID("welcome_add"), Label: lbl, Tone: kit.ToneAccent,
+			ID: m.btnID("welcome_add"), Label: lbl, Tone: kit.ToneAccent, Primary: true,
 		}, th)
 	}
-	_ = ctx
 }
 
 func (m *Model) renderGroupEmptyFilter(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
-	w := max(1, rect.W-4)
-	x := rect.X + 2
+	w := max(1, rect.W-6)
+	x := rect.X + 3
 	y := rect.Y + max(0, (rect.H-4)/3)
 	title := "No messages match current filter"
 	hint := "Reset filter or search to show all group messages."

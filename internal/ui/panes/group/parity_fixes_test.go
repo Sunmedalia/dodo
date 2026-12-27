@@ -169,8 +169,8 @@ func TestP0PrivilegeEffortAndCustomModelCombo(t *testing.T) {
 	if !strings.Contains(vCodex, "Reasoning Effort") || !strings.Contains(vCodex, "Privilege Mode") {
 		t.Fatalf("expected Codex add form to show Reasoning Effort and Privilege Mode:\n%s", vCodex)
 	}
-	// Tab to model field (fields: alias=0, role=1, history=2, admin=3, model=4, effort=5, privilege=6).
-	for i := 0; i < 4; i++ {
+	// Tab to model field (sections skipped: alias=0, role=1, model=2, effort=3, privilege=4).
+	for i := 0; i < 2; i++ {
 		th.SendKey(tcell.KeyTab, 0, tcell.ModNone)
 	}
 	for _, r := range "custom-codex-v9" {

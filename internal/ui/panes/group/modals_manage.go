@@ -150,12 +150,12 @@ func (m *Model) openAddMemberConfigForm(cand appport.GroupCandidate) runtime.Cmd
 	isSpawned := cand.Kind != "running_pane" && cand.PaneUID == ""
 
 	fields := []kit.FormField{
+		{ID: "sec_id", Label: "Identity", Kind: kit.FieldSection},
 		{ID: "alias", Label: "Alias (@handle)", Kind: kit.FieldText, Required: true, Value: cand.SuggestedAlias, Placeholder: "e.g. reviewer"},
 		{ID: "role", Label: "Role (optional)", Kind: kit.FieldText, Placeholder: "e.g. Security Reviewer"},
-		{ID: "history", Label: "Send chat history", Kind: kit.FieldToggle, BoolValue: true},
-		{ID: "admin", Label: "Group admin (can dispatch tasks & @all)", Kind: kit.FieldToggle, BoolValue: false},
 	}
 	if isSpawned {
+		fields = append(fields, kit.FormField{ID: "sec_runtime", Label: "Runtime & Model", Kind: kit.FieldSection})
 		supportsModel, efforts := groupLaunchOptions(cand.AgentID)
 		if cand.AgentID == config.NativeAgentID {
 			modelOpts := m.modelOptionsFor(cand.AgentID)
@@ -189,6 +189,11 @@ func (m *Model) openAddMemberConfigForm(cand appport.GroupCandidate) runtime.Cmd
 			kit.FormField{ID: "hidden", Label: "Keep pane hidden (background)", Kind: kit.FieldToggle, BoolValue: true},
 		)
 	}
+	fields = append(fields,
+		kit.FormField{ID: "sec_ctx", Label: "Permissions & Context", Kind: kit.FieldSection},
+		kit.FormField{ID: "history", Label: "Send chat history", Kind: kit.FieldToggle, BoolValue: true},
+		kit.FormField{ID: "admin", Label: "Group admin (can dispatch tasks & @all)", Kind: kit.FieldToggle, BoolValue: false},
+	)
 
 	fm := kit.NewFormModal(m.paneUID+":add_member_cfg", "Configure Member — "+cand.DisplayName)
 	fm.Open("Add Member: "+cand.DisplayName, "Add Member", fields, cand)
@@ -222,12 +227,12 @@ func (m *Model) openEditMemberForm(mem appport.GroupMemberSummary) runtime.Cmd {
 	isOnline := !strings.EqualFold(mem.Status, "offline") && strings.TrimSpace(mem.PaneUID) != ""
 
 	fields := []kit.FormField{
+		{ID: "sec_id", Label: "Identity", Kind: kit.FieldSection},
 		{ID: "alias", Label: "Alias", Kind: kit.FieldText, Required: true, Value: mem.Alias},
 		{ID: "role", Label: "Role (blank clears)", Kind: kit.FieldText, Value: mem.Role},
-		{ID: "history", Label: "Send chat history", Kind: kit.FieldToggle, BoolValue: !mem.SkipHistory},
-		{ID: "admin", Label: "Group admin (can dispatch tasks & @all)", Kind: kit.FieldToggle, BoolValue: mem.Admin},
 	}
 	if isSpawned {
+		fields = append(fields, kit.FormField{ID: "sec_runtime", Label: "Runtime & Model", Kind: kit.FieldSection})
 		supportsModel, efforts := groupLaunchOptions(mem.AgentID)
 		curModel := mem.ModelOverride
 		if mem.ProviderOverride != "" && mem.ModelOverride != "" && !strings.Contains(mem.ModelOverride, "/") {
@@ -298,6 +303,11 @@ func (m *Model) openEditMemberForm(mem appport.GroupMemberSummary) runtime.Cmd {
 			})
 		}
 	}
+	fields = append(fields,
+		kit.FormField{ID: "sec_ctx", Label: "Permissions & Context", Kind: kit.FieldSection},
+		kit.FormField{ID: "history", Label: "Send chat history", Kind: kit.FieldToggle, BoolValue: !mem.SkipHistory},
+		kit.FormField{ID: "admin", Label: "Group admin (can dispatch tasks & @all)", Kind: kit.FieldToggle, BoolValue: mem.Admin},
+	)
 
 	fm := kit.NewFormModal(m.paneUID+":edit_member", "Edit Member — @"+mem.Alias)
 	fm.Open("Edit @"+mem.Alias, "Save", fields, mem)
