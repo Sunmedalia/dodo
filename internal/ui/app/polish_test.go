@@ -1083,25 +1083,31 @@ func TestSidebarCollapseHidesBottomMenuAndBranchAndReclaimsHeight(t *testing.T) 
 	}
 	m.toasts.Clear()
 
-	// 12. Constrained collapsed TopBar prioritizes active SYNC warning over informational pills.
+	// 12. Ultra-constrained collapsed TopBar (18 cols + multiple attached clients + alerts)
+	// still reserves space for active SYNC warning ahead of informational indicators.
 	m.ops.inboxUnread = 9
 	m.unreadDone["pn_files"] = "Files"
 	m.themeState.configErr = "bad config"
 	m.attention.paneReturn = &paneReturnState{fromUID: "pn_files", fromLabel: "VeryLongReturnDestinationName"}
 	snapSync := m.Store().Snapshot
+	snapSync.AttachedClients = 2
 	snapSync.Workspaces = append([]appport.WorkspaceInfo(nil), snapSync.Workspaces...)
 	snapSync.Workspaces[0].Tabs = append([]appport.TabInfo(nil), snapSync.Workspaces[0].Tabs...)
 	snapSync.Workspaces[0].Tabs[0].SyncInput = true
 	snapSync.Version++
 	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snapSync})
-	h.Resize(48, surfH)
-	h.Send(runtime.ResizeMsg{Width: 48, Height: surfH})
+	h.Resize(18, surfH)
+	h.Send(runtime.ResizeMsg{Width: 18, Height: surfH})
 	h.Draw()
 	if !strings.Contains(h.RowText(0), "SYNC") {
-		t.Fatalf("expected constrained collapsed TopBar to preserve active SYNC warning, got %q", h.RowText(0))
+		t.Fatalf("expected 18-col collapsed TopBar with 2 attached clients to preserve active SYNC warning, got %q", h.RowText(0))
 	}
 	h.Resize(surfW, surfH)
 	h.Send(runtime.ResizeMsg{Width: surfW, Height: surfH})
+	snapSync.AttachedClients = 1
+	snapSync.Workspaces[0].Tabs[0].SyncInput = false
+	snapSync.Version++
+	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snapSync})
 	m.ops.inboxUnread = 0
 	m.themeState.configErr = ""
 	m.attention.paneReturn = nil

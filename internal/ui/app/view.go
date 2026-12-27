@@ -224,9 +224,14 @@ func (m *WorkbenchModel) renderTopBar(c *render.Canvas, hm *render.HitMap, rect 
 	}
 	ws := m.store.ActiveWorkspace()
 
-	// Right-aligned quiet controls: degraded connection status (hidden when connected),
-	// alert-by-exception global pills, and single-pane split/unzoom icons.
+	// Right-aligned quiet controls: collapsed input-mode safety warnings (highest priority),
+	// degraded connection status (hidden when connected), alert-by-exception global pills,
+	// and single-pane split/unzoom icons.
 	rightX := endX
+
+	if !m.showStatusBar() {
+		rightX = m.renderTopBarCollapsedSafetyPills(c, hm, rect, x, rightX)
+	}
 
 	connIcon, connLabel, connTone := m.connectionStatus()
 	if connIcon != "" || connLabel != "" {
