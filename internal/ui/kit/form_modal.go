@@ -17,6 +17,7 @@ const (
 	FieldToggle
 	FieldSelect
 	FieldCombo
+	FieldSection
 )
 
 // FormField defines a single editable row inside a FormModal.
@@ -168,7 +169,7 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 		}
 		fm.Fields[i] = f
 	}
-	fm.FocusIdx = 0
+	fm.FocusIdx = fm.firstFocusableField()
 	fm.Error = ""
 	fm.Status = ""
 	fm.StatusTone = ToneNeutral
@@ -178,52 +179,10 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 	fm.Data = data
 	fm.scrollY = 0
 	fm.maxScroll = 0
-	fm.lastFocusIdx = 0
+	fm.lastFocusIdx = fm.FocusIdx
 	fm.focusDirty = true
 	fm.lastMouseBtns = 0
 	fm.WaitRelease = false
-}
-
-// Values returns the current string values keyed by field ID.
-func (fm *FormModal) Values() map[string]string {
-	out := make(map[string]string, len(fm.Fields))
-	for i := range fm.Fields {
-		f := &fm.Fields[i]
-		switch f.Kind {
-		case FieldText, FieldCombo:
-			out[f.ID] = f.input.Value()
-		case FieldMultiline:
-			if f.multi != nil {
-				out[f.ID] = f.multi.FullText()
-			} else {
-				out[f.ID] = f.Value
-			}
-		case FieldSelect:
-			if f.OptionIdx >= 0 && f.OptionIdx < len(f.Options) {
-				out[f.ID] = f.Options[f.OptionIdx]
-			} else {
-				out[f.ID] = f.Value
-			}
-		case FieldToggle:
-			if f.BoolValue {
-				out[f.ID] = "true"
-			} else {
-				out[f.ID] = "false"
-			}
-		}
-	}
-	return out
-}
-
-// Bools returns the current boolean values of toggle fields keyed by field ID.
-func (fm *FormModal) Bools() map[string]bool {
-	out := make(map[string]bool)
-	for i := range fm.Fields {
-		if fm.Fields[i].Kind == FieldToggle {
-			out[fm.Fields[i].ID] = fm.Fields[i].BoolValue
-		}
-	}
-	return out
 }
 
 // FieldValue returns the current string value of fieldID.
@@ -432,14 +391,10 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 	case "ctrl+s":
 		return fm.trySubmit()
 	case "tab":
-		if len(fm.Fields) > 0 {
-			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
-		}
+		fm.stepFocus(1)
 		return FormResult{Handled: true}
 	case "shift+tab":
-		if len(fm.Fields) > 0 {
-			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
-		}
+		fm.stepFocus(-1)
 		return FormResult{Handled: true}
 	}
 
@@ -449,7 +404,16 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		}
 		return FormResult{Handled: true}
 	}
-	f := &fm.Fields[max(0, min(fm.FocusIdx, len(fm.Fields)-1))]
+	if !fm.isFocusableField(fm.FocusIdx) {
+		fm.FocusIdx = fm.firstFocusableField()
+	}
+	if !fm.isFocusableField(fm.FocusIdx) {
+		if name == "enter" {
+			return fm.trySubmit()
+		}
+		return FormResult{Handled: true}
+	}
+	f := &fm.Fields[fm.FocusIdx]
 	switch f.Kind {
 	case FieldToggle:
 		switch name {
@@ -458,10 +422,10 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 			fm.notifyChange(f.ID)
 			return FormResult{Handled: true}
 		case "up":
-			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
+			fm.stepFocus(-1)
 			return FormResult{Handled: true}
 		case "down":
-			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
+			fm.stepFocus(1)
 			return FormResult{Handled: true}
 		case "enter":
 			return fm.trySubmit()
@@ -483,10 +447,10 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 			}
 			return FormResult{Handled: true}
 		case "up":
-			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
+			fm.stepFocus(-1)
 			return FormResult{Handled: true}
 		case "down":
-			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
+			fm.stepFocus(1)
 			return FormResult{Handled: true}
 		case "enter":
 			return fm.trySubmit()
@@ -515,10 +479,10 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		case "enter":
 			return fm.trySubmit()
 		case "up":
-			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
+			fm.stepFocus(-1)
 			return FormResult{Handled: true}
 		case "down":
-			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
+			fm.stepFocus(1)
 			return FormResult{Handled: true}
 		case "ctrl+p", "alt+left":
 			cycleCombo(-1)
@@ -570,10 +534,10 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 			}
 			return FormResult{Handled: true}
 		case "up":
-			fm.FocusIdx = (fm.FocusIdx - 1 + len(fm.Fields)) % len(fm.Fields)
+			fm.stepFocus(-1)
 			return FormResult{Handled: true}
 		case "down":
-			fm.FocusIdx = (fm.FocusIdx + 1) % len(fm.Fields)
+			fm.stepFocus(1)
 			return FormResult{Handled: true}
 		default:
 			if _, changed := f.input.HandleKey(ev, name); changed {
@@ -681,7 +645,11 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 	if !ok {
 		return FormResult{Handled: true}
 	}
-	if fh, isForm := target.Data.(formHitData); isForm && fh.modalID == fm.Modal.ID {
+	modalID := ""
+	if fm.Modal != nil {
+		modalID = fm.Modal.ID
+	}
+	if fh, isForm := target.Data.(formHitData); isForm && fh.modalID == modalID {
 		switch fh.action {
 		case "submit":
 			return fm.trySubmit()
@@ -724,7 +692,7 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 			}
 			return FormResult{Handled: true}
 		case "field":
-			if fh.index >= 0 && fh.index < len(fm.Fields) {
+			if fm.isFocusableField(fh.index) {
 				fm.FocusIdx = fh.index
 				fm.focusDirty = true
 				f := &fm.Fields[fh.index]

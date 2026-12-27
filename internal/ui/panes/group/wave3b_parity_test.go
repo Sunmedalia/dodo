@@ -458,7 +458,7 @@ func TestWave3BTimelineLiveCardsLoopGuardPaginationAndAttachments(t *testing.T) 
 	th.Draw()
 	view := th.ViewText()
 
-	// Verify Loop Guard banner, decision card, task card, attachment chip, live streaming card, and rail metadata.
+	// Verify Loop Guard banner, decision card, task card, attachment chip, live streaming card, and unified rail metadata.
 	for _, want := range []string{
 		"max hops reached",
 		"Continue +3",
@@ -468,8 +468,7 @@ func TestWave3BTimelineLiveCardsLoopGuardPaginationAndAttachments(t *testing.T) 
 		"Approve bash: go test?",
 		"Read main.go",
 		"Working on patch...",
-		"Members",
-		"Manage",
+		"Members 2",
 		"claude-sonnet-4-6",
 	} {
 		if !strings.Contains(view, want) {

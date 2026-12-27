@@ -161,38 +161,45 @@ func (m *Model) confirmRetryDispatch(disp appport.GroupDispatch, origMsg *apppor
 func (m *Model) openMemberContextMenu(mem appport.GroupMemberSummary, x, y int) {
 	isOffline := strings.EqualFold(mem.Status, "offline") || strings.TrimSpace(mem.PaneUID) == ""
 	var items []kit.MenuItem
-	// Read-only member metadata summary header (matching legacy member detail modal).
-	items = append(items, kit.MenuItem{Label: "Agent: " + mem.AgentID, Disabled: true})
-	if mdl := effectiveMemberModel(mem); mdl != "" {
-		items = append(items, kit.MenuItem{Label: "Model: " + mdl, Disabled: true})
+
+	// Compact 1–2 line member summary header instead of 8 separate read-only rows.
+	var line1 []string
+	if mem.AgentID != "" {
+		line1 = append(line1, mem.AgentID)
 	}
-	if mem.LaunchWarning != "" {
-		items = append(items, kit.MenuItem{Label: "Warning: " + mem.LaunchWarning, Tone: kit.ToneWarning, Disabled: true})
+	if mdl := effectiveMemberModel(mem); mdl != "" {
+		line1 = append(line1, mdl)
+	}
+	if eff := shortEffortBadge(mem.EffectiveEffort, mem.ReasoningEffort); eff != "" {
+		line1 = append(line1, eff)
+	}
+	if len(line1) > 0 {
+		items = append(items, kit.MenuItem{Label: strings.Join(line1, " · "), Disabled: true})
+	}
+	var line2 []string
+	if role := strings.TrimSpace(mem.Role); role != "" {
+		line2 = append(line2, role)
 	}
 	if mem.PrivilegeMode != "" {
-		items = append(items, kit.MenuItem{Label: "Privilege: " + mem.PrivilegeMode, Disabled: true})
-	}
-	if eff := effectiveMemberEffort(mem); eff != "" {
-		items = append(items, kit.MenuItem{Label: "Effort: " + eff, Disabled: true})
-	}
-	if role := strings.TrimSpace(mem.Role); role != "" {
-		items = append(items, kit.MenuItem{Label: "Role: " + role, Disabled: true})
+		line2 = append(line2, mem.PrivilegeMode)
 	}
 	if mem.Admin {
-		items = append(items, kit.MenuItem{Label: "Admin: yes (tasks & @all)", Tone: kit.ToneAccent, Disabled: true})
+		line2 = append(line2, "admin ★")
 	}
-	var sessParts []string
 	if mem.Source != "" {
-		sessParts = append(sessParts, mem.Source)
+		line2 = append(line2, mem.Source)
 	}
-	if mem.Hidden {
-		sessParts = append(sessParts, "hidden (bg)")
+	if mem.Hidden || mem.ManagedHidden {
+		line2 = append(line2, "bg")
 	}
 	if mem.WorktreeMode == "worktree" {
-		sessParts = append(sessParts, "worktree")
+		line2 = append(line2, "wt")
 	}
-	if len(sessParts) > 0 {
-		items = append(items, kit.MenuItem{Label: "Session: " + strings.Join(sessParts, " · "), Disabled: true})
+	if len(line2) > 0 {
+		items = append(items, kit.MenuItem{Label: strings.Join(line2, " · "), Disabled: true})
+	}
+	if mem.LaunchWarning != "" {
+		items = append(items, kit.MenuItem{Label: "⚠ " + mem.LaunchWarning, Tone: kit.ToneWarning, Disabled: true})
 	}
 	items = append(items, kit.MenuItem{Divider: true})
 	if isOffline {
@@ -229,16 +236,40 @@ func (m *Model) openMessageContextMenu(msg appport.GroupMessageSummary, x, y int
 	var items []kit.MenuItem
 	if msg.RoundSeq > 0 {
 		items = append(items, kit.MenuItem{
-			ID:    "msg:focus_round",
-			Label: fmt.Sprintf("Focus round #%d", msg.RoundSeq),
-			Icon:  "◎",
-			Data:  msg,
+			ID:       "msg:focus_round",
+			Label:    fmt.Sprintf("Focus round #%d", msg.RoundSeq),
+			Icon:     "◎",
+			Shortcut: "R",
+			Data:     msg,
 		})
 	}
-	items = append(items,
-		kit.MenuItem{ID: "msg:reply", Label: fmt.Sprintf("Reply to #%d", msg.GroupSeq), Icon: "↳", Data: msg},
-		kit.MenuItem{ID: "msg:copy", Label: "Copy message body", Icon: "⎘", Data: msg},
-	)
-	m.contextMenu.Open(msg.Code, x, y, false, items)
+	items = append(items, kit.MenuItem{
+		ID:       "msg:reply",
+		Label:    fmt.Sprintf("Reply to #%d", msg.GroupSeq),
+		Icon:     "↳",
+		Shortcut: "r",
+		Data:     msg,
+	})
+	if !isHumanSenderType(msg.SenderType) && !strings.EqualFold(msg.SenderType, "system") && strings.TrimSpace(msg.SenderAlias) != "" {
+		items = append(items, kit.MenuItem{
+			ID:       "msg:jump_sender",
+			Label:    "Jump to @" + msg.SenderAlias,
+			Icon:     "→",
+			Shortcut: "o",
+			Data:     msg,
+		})
+	}
+	items = append(items, kit.MenuItem{
+		ID:       "msg:copy",
+		Label:    "Copy message body",
+		Icon:     "⎘",
+		Shortcut: "y",
+		Data:     msg,
+	})
+	title := msg.Code
+	if msg.GroupSeq > 0 {
+		title = fmt.Sprintf("#%d · %s", msg.GroupSeq, msg.Code)
+	}
+	m.contextMenu.Open(title, x, y, false, items)
 	m.activeModal = modalContextMenu
 }

@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/layout"
 	"dodo/internal/ui/pane"
+	"dodo/internal/ui/render"
 	"dodo/internal/ui/store"
 	"github.com/gdamore/tcell/v3"
 )
@@ -189,9 +191,10 @@ func TestWave3GroupSidebarMenusShortcutsHostActionsAndOwnerHide(t *testing.T) {
 	h.Draw()
 	view := h.ViewText()
 
-	// 1. Groups section badge shows paused warning & 2-line row shows "#arch" + "2 members · paused · API parity".
-	if !strings.Contains(view, "Groups ⚠1") && !strings.Contains(view, "Groups !1") && !strings.Contains(view, "Groups·⚠1") && !strings.Contains(view, "Groups·!1") {
-		t.Fatalf("expected Groups paused badge in sidebar:\n%s", view)
+	// 1. Groups section badge shows aggregated attention (paused + member pending approval = 2)
+	// & 2-line row shows "#arch" + "2 members · paused · API parity".
+	if !strings.Contains(view, "Groups ⚠2") && !strings.Contains(view, "Groups !2") && !strings.Contains(view, "Groups·⚠2") && !strings.Contains(view, "Groups·!2") {
+		t.Fatalf("expected Groups attention badge (paused + approval = 2) in sidebar:\n%s", view)
 	}
 	if !strings.Contains(view, "#arch") || !strings.Contains(view, "2 members · paused") {
 		t.Fatalf("expected 2-line rich group row in sidebar:\n%s", view)
@@ -314,5 +317,77 @@ func TestWave3GroupSidebarMenusShortcutsHostActionsAndOwnerHide(t *testing.T) {
 	h.Draw()
 	if !strings.Contains(h.ViewText(), "Group Paused") && !strings.Contains(h.ViewText(), "max hops reached") {
 		t.Fatalf("expected warning toast for group.loop_paused event:\n%s", h.ViewText())
+	}
+}
+
+func TestGroupSidebarRunningBadgeAndASCIIRow(t *testing.T) {
+	ctx := context.Background()
+	fb := newFakeBackend()
+	fb.snap.Panes[0].PendingPermissions = 0
+	fb.snap.Panes[0].AgentTurnActive = true
+	fb.snap.Panes[0].OwnerGroupID = "g1"
+
+	gp := &fakeAppGroupPort{
+		groups: []appport.GroupSummary{
+			{ID: "g1", Name: "general", Topic: "Default agent group channel", MemberCount: 2, MsgCount: 5},
+		},
+	}
+	m, h, _ := newTestWorkbench(t, fb, func(o *Options) {
+		o.Client.Groups = gp
+		o.Client.GroupMembers = gp
+		o.ASCII = true
+	})
+	h.DrainCmds(ctx)
+
+	m.sidebarMode = sidebarModeGroups
+	m.ops.sidebarGroups = gp.groups
+	m.sidebarFocused = true
+	m.sidebarIdx = 0
+	h.Draw()
+	view := h.ViewText()
+
+	// Running member pane surfaces live running indicator (*1 in ASCII) on Groups header & row.
+	if !strings.Contains(view, "Groups *1") && !strings.Contains(view, "Groups·*1") {
+		t.Fatalf("expected ASCII running badge *1 on Groups sidebar header:\n%s", view)
+	}
+	if !strings.Contains(view, "#general") || !strings.Contains(view, "*1") {
+		t.Fatalf("expected #general row with *1 running chip:\n%s", view)
+	}
+	// Boilerplate default topic is omitted on #general.
+	if strings.Contains(view, "Default agent group channel") {
+		t.Fatalf("expected boilerplate default topic to be hidden in sidebar:\n%s", view)
+	}
+
+	// Archived group with orphaned owned pane shows "arch" instead of live running chip.
+	m.ops.sidebarGroups = []appport.GroupSummary{
+		{ID: "g1", Name: "legacy", Archived: true, MemberCount: 1},
+	}
+	h.Draw()
+	archView := h.ViewText()
+	if strings.Contains(archView, "Groups *1") || strings.Contains(archView, "Groups·*1") {
+		t.Fatalf("expected archived group not to contribute *1 to Groups header:\n%s", archView)
+	}
+	foundArchRow := false
+	for _, ln := range strings.Split(archView, "\n") {
+		if strings.Contains(ln, "#legacy") {
+			foundArchRow = true
+			if !strings.Contains(ln, "arch") || strings.Contains(ln, "*1") {
+				t.Fatalf("expected archived #legacy row to show 'arch' without '*1', got %q", ln)
+			}
+		}
+	}
+	if !foundArchRow {
+		t.Fatalf("expected #legacy row in archived sidebar view:\n%s", archView)
+	}
+
+	// Group timeline :tlsel: body hit targets must NOT block shell plain drag-selection.
+	m.hits.Add(render.HitTarget{
+		Rect:   layout.Rect{X: 10, Y: 5, W: 30, H: 1},
+		Kind:   render.HitButton,
+		ID:     "pn_grp:tlsel:4",
+		ZIndex: 12,
+	})
+	if m.isInteractiveInnerHit(15, 5) {
+		t.Fatalf("expected Group :tlsel: body hit target to be exempt from isInteractiveInnerHit so drag-select works")
 	}
 }
