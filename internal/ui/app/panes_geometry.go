@@ -20,6 +20,16 @@ func (m *WorkbenchModel) showStatusBar() bool {
 	return !m.ops.zenMode && m.store.SidebarOpen
 }
 
+func (m *WorkbenchModel) minLayoutHeight() int {
+	if m.ops.zenMode {
+		return 1
+	}
+	if !m.showStatusBar() {
+		return 2
+	}
+	return 3
+}
+
 func (m *WorkbenchModel) computeChromeBodyRect(bounds layout.Rect) (body layout.Rect, topRuleY, botRuleY int) {
 	topRuleY, botRuleY = -1, -1
 	if m.showStatusBar() {
@@ -38,13 +48,7 @@ func (m *WorkbenchModel) computeChromeBodyRect(bounds layout.Rect) (body layout.
 // dimensions and BSP layout tree so visible panes (especially terminals) receive
 // exact inner dimensions immediately on resize, split, zoom, or sidebar toggle.
 func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
-	minH := 3
-	if m.ops.zenMode {
-		minH = 1
-	} else if !m.showStatusBar() {
-		minH = 2
-	}
-	if m.width <= 0 || m.height < minH {
+	if m.width <= 0 || m.height < m.minLayoutHeight() {
 		return nil
 	}
 	var mainRect layout.Rect
@@ -104,8 +108,12 @@ func (m *WorkbenchModel) syncPaneGeometries(forceNotify bool) runtime.Cmd {
 		}
 	}
 
-	if m.splitView.Root != nil && mainRect.W > 0 && mainRect.H > 0 {
-		res := m.splitView.Compute(mainRect)
+	bspRect := mainRect
+	if !m.ops.zenMode && m.shouldShowReconnectBanner() && bspRect.H >= 4 {
+		bspRect = layout.Rect{X: bspRect.X, Y: bspRect.Y + 1, W: bspRect.W, H: bspRect.H - 1}
+	}
+	if m.splitView.Root != nil && bspRect.W > 0 && bspRect.H > 0 {
+		res := m.splitView.Compute(bspRect)
 		multiPane := len(res.Leaves) > 1 && m.splitView.ZoomedPaneID == 0
 		ids := make([]int, 0, len(res.Leaves))
 		for id := range res.Leaves {

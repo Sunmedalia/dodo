@@ -304,42 +304,35 @@ func (m *WorkbenchModel) renderFloatingPopup(c *render.Canvas, hm *render.HitMap
 	}
 }
 
-func (m *WorkbenchModel) hasTransientStatusBarContent() bool {
-	if m.prefixArmed || m.termLocked || m.paneReturnLabel() != "" || m.themeState.configErr != "" {
-		return true
-	}
-	if tab := m.store.ActiveTab(); tab != nil && tab.SyncInput {
-		return true
-	}
-	return len(m.toasts.Active(m.now())) > 0
-}
-
 func (m *WorkbenchModel) renderStatusBar(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
-	m.renderStatusBarWithOptions(c, hm, rect, true, 10)
-}
-
-func (m *WorkbenchModel) renderTransientStatusBar(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 	if rect.W <= 0 || rect.H <= 0 {
 		return
 	}
-	const transientZ = 40
+	sb := m.buildStatusBar(true, 10)
+	sb.Render(c, hm, rect, m.theme)
+}
+
+func (m *WorkbenchModel) renderTransientStatusBar(c *render.Canvas, hm *render.HitMap, rect layout.Rect, zIndex int) {
+	if rect.W <= 0 || rect.H <= 0 {
+		return
+	}
+	sb := m.buildStatusBar(false, zIndex)
+	if !sb.PrefixActive && len(sb.Left) == 0 && len(sb.Right) == 0 {
+		return
+	}
 	if hm != nil {
 		// Shield underlying bottom-row pane controls while the transient bar is shown.
 		hm.Add(render.HitTarget{
 			Rect:   rect,
 			Kind:   render.HitStatusPill,
 			ID:     "status:bar_bg",
-			ZIndex: transientZ - 1,
+			ZIndex: zIndex - 1,
 		})
 	}
-	m.renderStatusBarWithOptions(c, hm, rect, false, transientZ)
+	sb.Render(c, hm, rect, m.theme)
 }
 
-func (m *WorkbenchModel) renderStatusBarWithOptions(c *render.Canvas, hm *render.HitMap, rect layout.Rect, includeChrome bool, zIndex int) {
-	if rect.W <= 0 || rect.H <= 0 {
-		return
-	}
-	th := m.theme
+func (m *WorkbenchModel) buildStatusBar(includeChrome bool, zIndex int) *kit.StatusBar {
 	prefixLbl := "^B PREFIX"
 	if m.keys != nil {
 		if pl := m.keys.pendingLabel(); pl != "" {
@@ -366,58 +359,56 @@ func (m *WorkbenchModel) renderStatusBarWithOptions(c *render.Canvas, hm *render
 				Text:        "Menu " + m.asciiGlyph("▴", "^"),
 				Interactive: true,
 			})
-		}
 
-		if m.termLocked {
-			lockLbl := "LOCKED"
-			if m.keys != nil && m.keys.lockChord != "" {
-				lockLbl = "LOCKED · " + m.keys.lockChord
+			if m.termLocked {
+				lockLbl := "LOCKED"
+				if m.keys != nil && m.keys.lockChord != "" {
+					lockLbl = "LOCKED · " + m.keys.lockChord
+				}
+				sb.Left = append(sb.Left, kit.StatusSegment{
+					ID:          "status:lock",
+					Badge:       lockLbl,
+					Tone:        kit.ToneWarning,
+					Interactive: true,
+				})
 			}
-			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:lock",
-				Badge:       lockLbl,
-				Tone:        kit.ToneWarning,
-				Interactive: true,
-			})
-		}
 
-		if includeChrome && m.store.EffectiveZoomPaneUID() != "" {
-			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:unzoom",
-				Text:        m.asciiGlyph("❐", "R") + " Zoomed",
-				Tone:        kit.ToneWarning,
-				Interactive: true,
-			})
-		}
+			if m.store.EffectiveZoomPaneUID() != "" {
+				sb.Left = append(sb.Left, kit.StatusSegment{
+					ID:          "status:unzoom",
+					Text:        m.asciiGlyph("❐", "R") + " Zoomed",
+					Tone:        kit.ToneWarning,
+					Interactive: true,
+				})
+			}
 
-		if tab := m.store.ActiveTab(); tab != nil && tab.SyncInput {
-			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:sync_input",
-				Text:        m.asciiGlyph("⇄ SYNC", "SYNC"),
-				Tone:        kit.ToneWarning,
-				Interactive: true,
-			})
-		}
+			if tab := m.store.ActiveTab(); tab != nil && tab.SyncInput {
+				sb.Left = append(sb.Left, kit.StatusSegment{
+					ID:          "status:sync_input",
+					Text:        m.asciiGlyph("⇄ SYNC", "SYNC"),
+					Tone:        kit.ToneWarning,
+					Interactive: true,
+				})
+			}
 
-		if retLbl := m.paneReturnLabel(); retLbl != "" {
-			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:return",
-				Text:        retLbl,
-				Tone:        kit.ToneAccent,
-				Interactive: true,
-			})
-		}
+			if retLbl := m.paneReturnLabel(); retLbl != "" {
+				sb.Left = append(sb.Left, kit.StatusSegment{
+					ID:          "status:return",
+					Text:        retLbl,
+					Tone:        kit.ToneAccent,
+					Interactive: true,
+				})
+			}
 
-		if m.themeState.configErr != "" {
-			sb.Left = append(sb.Left, kit.StatusSegment{
-				ID:          "status:config_err",
-				Text:        m.asciiGlyph("⚠ Config error", "! Config error"),
-				Tone:        kit.ToneError,
-				Interactive: true,
-			})
-		}
+			if m.themeState.configErr != "" {
+				sb.Left = append(sb.Left, kit.StatusSegment{
+					ID:          "status:config_err",
+					Text:        m.asciiGlyph("⚠ Config error", "! Config error"),
+					Tone:        kit.ToneError,
+					Interactive: true,
+				})
+			}
 
-		if includeChrome {
 			_, _, _, reviews := m.globalLiveCounts()
 			if reviews > 0 {
 				sb.Left = append(sb.Left, kit.StatusSegment{
@@ -480,7 +471,7 @@ func (m *WorkbenchModel) renderStatusBarWithOptions(c *render.Canvas, hm *render
 		}
 	}
 
-	sb.Render(c, hm, rect, th)
+	return sb
 }
 
 func (m *WorkbenchModel) workspaceLiveCounts(ws *appport.WorkspaceInfo) (perms, running, reviews int) {

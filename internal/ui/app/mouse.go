@@ -22,7 +22,7 @@ func (m *WorkbenchModel) cancelActiveDrags() runtime.Cmd {
 	if m.draggingSidebar {
 		m.draggingSidebar = false
 		m.hoverSidebarEdge = false
-		cmds = append(cmds, m.syncPaneGeometries(false))
+		cmds = append(cmds, m.syncPaneGeometries(true))
 	}
 	m.ops.draggingSidebarScroll = false
 	m.sidebarDragScrollSec = -1
@@ -54,14 +54,14 @@ func (m *WorkbenchModel) finishActiveDrags() runtime.Cmd {
 		m.draggingSidebar = false
 		m.hoverSidebarEdge = false
 		m.persistSidebarState()
-		cmds = append(cmds, m.syncPaneGeometries(false))
+		cmds = append(cmds, m.syncPaneGeometries(true))
 	}
 	m.ops.draggingSidebarScroll = false
 	m.sidebarDragScrollSec = -1
 	if m.splitView.DraggingDivider != "" {
 		m.splitView.DraggingDivider = ""
 		m.applyOptimisticSplitRatio(m.dragDividerSnapshot)
-		cmds = append(cmds, m.emitSplitRatioIfChanged(m.dragDividerSnapshot, true), m.syncPaneGeometries(false))
+		cmds = append(cmds, m.emitSplitRatioIfChanged(m.dragDividerSnapshot, true), m.syncPaneGeometries(true))
 		m.dragDividerSnapshot = nil
 		m.lastSentSplitDivID = ""
 	}
@@ -117,7 +117,7 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 			m.draggingSidebar = false
 			m.hoverSidebarEdge = false
 			m.persistSidebarState()
-			return m.syncPaneGeometries(false)
+			return m.syncPaneGeometries(true)
 		}
 		if x <= 10 {
 			m.store.SidebarOpen = false
@@ -152,7 +152,7 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 			ratioCmd := m.emitSplitRatioIfChanged(m.dragDividerSnapshot, true)
 			m.dragDividerSnapshot = nil
 			m.lastSentSplitDivID = ""
-			return runtime.Batch(ratioCmd, m.syncPaneGeometries(false))
+			return runtime.Batch(ratioCmd, m.syncPaneGeometries(true))
 		}
 		return nil
 	}
@@ -272,6 +272,9 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 			}
 			return nil
 		}
+		if target, ok := m.hits.Hit(x, y); ok && m.isShellOwnedHit(target) {
+			return nil
+		}
 		if uid := m.paneUIDAtPoint(x, y); uid != "" {
 			return m.forwardToPaneUID(uid, msg)
 		}
@@ -289,6 +292,9 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		m.hoverSidebarEdge = ok && target.Kind == render.HitSidebarEdge
 		m.splitView.HandleMouse(ev, m.hits)
 		if ok && m.isShellOwnedHit(target) {
+			return nil
+		}
+		if target, ok := m.hits.Hit(x, y); ok && m.isShellOwnedHit(target) {
 			return nil
 		}
 		if uid := m.paneUIDAtPoint(x, y); uid != "" {
@@ -335,8 +341,13 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		}
 	}
 
-	// 10. Shell-owned primary press (sidebar edge, chrome pills, pane header buttons, dividers).
-	if ok && justPressed && m.isShellOwnedHit(target) {
+	// 10. Shell-owned chrome hits (sidebar edge, chrome pills, pane header buttons, dividers).
+	// Consume non-primary clicks as well so right/middle clicks on shell chrome
+	// (including the collapsed transient status bar) never bleed into underlying panes.
+	if ok && m.isShellOwnedHit(target) {
+		if !justPressed {
+			return nil
+		}
 		m.clearShellSelection()
 		switch target.Kind {
 		case render.HitSidebarEdge:

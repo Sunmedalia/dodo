@@ -65,7 +65,7 @@ func (m *WorkbenchModel) renderTopBarAlertPills(c *render.Canvas, hm *render.Hit
 			fg = th.TextPrimary
 		}
 		st := tcell.StyleDefault.Foreground(fg).Background(bg)
-		if hovered || tone == kit.ToneWarning || tone == kit.ToneInfo || tone == kit.ToneSuccess {
+		if hovered || tone == kit.ToneWarning || tone == kit.ToneInfo || tone == kit.ToneSuccess || tone == kit.ToneError || tone == kit.ToneAccent {
 			st = st.Bold(true)
 		}
 		pill := " " + render.Truncate(lbl, max(1, w-2)) + " "
@@ -88,6 +88,26 @@ func (m *WorkbenchModel) renderTopBarAlertPills(c *render.Canvas, hm *render.Hit
 	}
 	if perms > 0 {
 		drawPill("topbar:perms", fmt.Sprintf("%s %d", m.asciiGlyph("⚠", "!"), perms), kit.ToneWarning)
+	}
+	// When the bottom StatusBar is collapsed with the sidebar, host indefinite
+	// mode/alert pills in the TopBar so they never obscure bottom-row pane input.
+	if !m.showStatusBar() {
+		if m.themeState.configErr != "" {
+			drawPill("status:config_err", m.asciiGlyph("⚠ Config error", "! Config error"), kit.ToneError)
+		}
+		if retLbl := m.paneReturnLabel(); retLbl != "" {
+			drawPill("status:return", retLbl, kit.ToneAccent)
+		}
+		if tab := m.store.ActiveTab(); tab != nil && tab.SyncInput {
+			drawPill("status:sync_input", m.asciiGlyph("⇄ SYNC", "SYNC"), kit.ToneWarning)
+		}
+		if m.isTermLockActive() {
+			lockLbl := "LOCKED"
+			if m.keys != nil && m.keys.lockChord != "" {
+				lockLbl = "LOCKED · " + m.keys.lockChord
+			}
+			drawPill("status:lock", lockLbl, kit.ToneWarning)
+		}
 	}
 	return rightX
 }

@@ -72,6 +72,11 @@ func (m *WorkbenchModel) toggleZenMode() runtime.Cmd {
 			m.pushToast(kit.ToastInfo, "Zen Mode", fmt.Sprintf("Enabled (%s to exit)", m.shortcut("toggle_zen", "^B Z"))),
 		)
 	}
+	for _, t := range m.toasts.Active(m.now()) {
+		if t.Title == "Zen Mode" {
+			m.toasts.Dismiss(t.ID)
+		}
+	}
 	return m.syncPaneGeometries(false)
 }
 

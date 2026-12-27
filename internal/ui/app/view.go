@@ -120,18 +120,28 @@ func (m *WorkbenchModel) View(c *render.Canvas, hm *render.HitMap) {
 		m.renderStatusBar(c.Sub(m.statusBarRect), m.hits, m.statusBarRect)
 	}
 
-	// Capture rendered pane cells before painting selection highlights, drag previews,
-	// or transient bottom status overlays.
+	// Capture rendered pane cells before painting selection highlights, transient
+	// status overlays, or drag previews.
 	m.captureCanvasSnapshot(c)
 	m.renderSelectionOverlay(c)
-	m.renderDragDropOverlay(c)
 
-	// 6b. Transient bottom status overlay when persistent StatusBar is collapsed with sidebar.
-	// Keeps mainRect height stable (no PTY resize/SIGWINCH) and hides Menu ▴ / branch.
-	if m.statusBarRect.H == 0 && bounds.H >= 2 && m.hasTransientStatusBarContent() {
+	// 6b. Ephemeral bottom status overlay (prefix hints / active toasts only) when
+	// persistent StatusBar is collapsed with sidebar. Keeps mainRect height stable
+	// (no PTY resize/SIGWINCH) and hides Menu ▴ / branch.
+	if m.statusBarRect.H == 0 && bounds.H >= 2 {
 		overlayRect := layout.Rect{X: bounds.X, Y: bounds.Y + bounds.H - 1, W: bounds.W, H: 1}
-		m.renderTransientStatusBar(c.Sub(overlayRect), m.hits, overlayRect)
+		transientHM := m.hits
+		transientZ := 140 // above pane-local overlays (<=126) so HitMap matches visual paint order
+		if m.overlay != overlayNone {
+			transientHM = nil
+		} else if m.floatingBoxRect.W > 0 {
+			// Stay beneath floating popup's full-screen backdrop (ZIndex 79), matching persistent StatusBar.
+			transientZ = 40
+		}
+		m.renderTransientStatusBar(c.Sub(overlayRect), transientHM, overlayRect, transientZ)
 	}
+
+	m.renderDragDropOverlay(c)
 
 	// 7. Active Modal Overlay or Context Menu
 	if m.overlay != overlayNone {
