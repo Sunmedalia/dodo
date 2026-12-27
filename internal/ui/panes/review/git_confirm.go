@@ -41,22 +41,46 @@ func (m *Model) openCommitModal() {
 }
 
 func (m *Model) openDiscardConfirm(path string) {
-	m.gitModalTarget = path
+	if f, ok := m.gitFileStatusFor(path); ok {
+		m.openDiscardFileConfirm(f, pane.Context{})
+		return
+	}
+	m.openDiscardFileConfirm(appport.GitFileStatus{Path: path, Changed: true}, pane.Context{})
+}
+
+func (m *Model) openDiscardFileConfirm(f appport.GitFileStatus, ctx pane.Context) {
+	if f.Staged && !f.Changed && !f.Untracked {
+		m.setBanner(kit.ToneWarning, fmt.Sprintf("%s has only staged changes — unstage first to discard", f.Path), false, ctx)
+		return
+	}
+	m.gitModalTarget = f.Path
+	title := "Discard Changes"
+	body := fmt.Sprintf("Discard unstaged changes to %s? This cannot be undone.", f.Path)
+	btnLbl := "Discard"
+	if f.Untracked {
+		title = "Delete Untracked File"
+		body = fmt.Sprintf("Permanently delete untracked file %s? This cannot be undone.", f.Path)
+		btnLbl = "Delete"
+	}
 	m.gitConfirm = kit.NewConfirmModal(
 		m.paneUID+":discard",
-		"Discard Changes",
-		fmt.Sprintf("Discard unstaged changes to %s? This cannot be undone.", path),
-		kit.ConfirmOption{ID: "discard", Key: "y", Label: "Discard", Tone: kit.ToneError, Primary: true},
+		title,
+		body,
+		kit.ConfirmOption{ID: "discard", Key: "y", Label: btnLbl, Tone: kit.ToneError, Primary: true},
 		kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
 	)
 	m.gitModal = gitModalDiscard
 }
 
 func (m *Model) openNewBranchModal() {
+	m.openNewBranchModalFrom("")
+}
+
+func (m *Model) openNewBranchModalFrom(fromRef string) {
 	fm := kit.NewFormModal(m.paneUID+":new_branch", "New Git Branch")
 	fm.Open("New Git Branch", "Create", []kit.FormField{
 		{ID: "name", Label: "Branch Name", Kind: kit.FieldText, Required: true, Placeholder: "feat/my-branch"},
-		{ID: "from", Label: "Base Ref (optional)", Kind: kit.FieldText, Placeholder: "HEAD"},
+		{ID: "from", Label: "Base Ref (optional)", Kind: kit.FieldText, Value: strings.TrimSpace(fromRef), Placeholder: "HEAD"},
 		{ID: "switch", Label: "Switch to new branch", Kind: kit.FieldToggle, BoolValue: true},
 		{ID: "track", Label: "Track remote branch (-t)", Kind: kit.FieldToggle, BoolValue: false},
 	}, nil)
@@ -107,6 +131,18 @@ func (m *Model) openDeleteBranchConfirm(name string) {
 }
 
 func (m *Model) openPushConfirm() {
+	m.openPushConfirmCtx(pane.Context{})
+}
+
+func (m *Model) openPushConfirmCtx(ctx pane.Context) {
+	if m.snapshot.Reloading {
+		m.setBanner(kit.ToneWarning, "Cannot push while review baselines are reloading", false, ctx)
+		return
+	}
+	if m.gitPushing {
+		m.setBanner(kit.ToneWarning, "Git push already in progress", false, ctx)
+		return
+	}
 	br := strings.TrimSpace(m.gitStatus.Branch)
 	if br == "" {
 		br = "HEAD"

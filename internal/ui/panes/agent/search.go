@@ -163,6 +163,9 @@ func (m *Model) recomputeSearchMatches() {
 		for rIdx, row := range card.rows {
 			scanRow(base+rIdx, row.plainText)
 		}
+		for dIdx, dLine := range card.diffSearchLines {
+			scanRow(base+card.diffStartRow+dIdx, dLine)
+		}
 		tailBase := base + len(card.rows) + card.diffHeight
 		for tIdx, row := range card.tailRows {
 			scanRow(tailBase+tIdx, row.plainText)

@@ -24,7 +24,7 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 		switch f.Kind {
 		case FieldMultiline:
 			rows += 5
-		case FieldText:
+		case FieldText, FieldCombo:
 			rows += 3
 		default:
 			rows += 2
@@ -68,7 +68,7 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 				fl.fieldH = fh
 				fl.contentH = 1 + fh
 				fl.stepH = fl.contentH + 1
-			case FieldText:
+			case FieldText, FieldCombo:
 				fl.fieldH = 1
 				fl.contentH = 2
 				fl.stepH = 3
@@ -148,6 +148,64 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 						st = th.SelectionStyle()
 					}
 					body.DrawTextEllipsis(x, sy, w, line, st)
+				}
+
+			case FieldCombo:
+				if sy >= rect.Y && sy < limitY {
+					hdr := label
+					if len(f.Options) > 1 {
+						hdr += " (◂/▸ or type custom)"
+					}
+					body.DrawTextEllipsis(x, sy, w, hdr, lblSt)
+				}
+				inputY := sy + 1
+				if inputY >= rect.Y && inputY < limitY {
+					inBG := th.Surface2
+					if focused {
+						inBG = th.SurfaceAccent
+					}
+					inSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(inBG)
+					body.Fill(layout.Rect{X: x, Y: inputY, W: w, H: 1}, ' ', inSt)
+					textX := x + 1
+					textW := max(1, w-2)
+					if len(f.Options) > 1 && w >= 10 {
+						arrSt := tcell.StyleDefault.Foreground(th.Accent).Background(inBG).Bold(true)
+						body.DrawText(x, inputY, 3, " ◂ ", arrSt)
+						body.DrawText(x+w-3, inputY, 3, " ▸ ", arrSt)
+						if hm != nil {
+							hm.Add(render.HitTarget{
+								Rect:   layout.Rect{X: x, Y: inputY, W: 3, H: 1},
+								Kind:   render.HitButton,
+								ID:     fm.Modal.ID + ":combo_prev:" + f.ID,
+								Index:  i,
+								Data:   formHitData{modalID: fm.Modal.ID, action: "combo_prev", index: i},
+								ZIndex: bodyZ + 2,
+							})
+							hm.Add(render.HitTarget{
+								Rect:   layout.Rect{X: x + w - 3, Y: inputY, W: 3, H: 1},
+								Kind:   render.HitButton,
+								ID:     fm.Modal.ID + ":combo_next:" + f.ID,
+								Index:  i,
+								Data:   formHitData{modalID: fm.Modal.ID, action: "combo_next", index: i},
+								ZIndex: bodyZ + 2,
+							})
+						}
+						textX = x + 3
+						textW = max(1, w-6)
+					}
+					val := f.input.Value()
+					if val == "" && f.Placeholder != "" {
+						body.DrawTextEllipsis(textX, inputY, textW, f.Placeholder, tcell.StyleDefault.Foreground(th.TextMuted).Background(inBG))
+						if focused {
+							body.SetIMEAnchor(textX, inputY)
+						}
+					} else {
+						body.DrawTextEllipsis(textX, inputY, textW, val, inSt)
+						if focused {
+							col := render.MeasureWidth(string(f.input.Runes()[:f.input.Cursor()]))
+							body.SetIMEAnchor(textX+min(max(0, textW-1), col), inputY)
+						}
+					}
 				}
 
 			case FieldText, FieldMultiline:

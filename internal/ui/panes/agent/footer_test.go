@@ -166,7 +166,7 @@ func TestComposerFooterParityAndDropdowns(t *testing.T) {
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// 5. Tab cycles modes (bypass -> auto -> plan -> ask -> auto) without entering bypass.
+	// 5. Tab cycles modes (bypass -> auto -> plan -> ask -> bypass).
 	h.SendKey(tcell.KeyTab, 0, tcell.ModNone)
 	h.DrainCmds(ctx)
 	if m.mode != "auto" {
@@ -184,8 +184,13 @@ func TestComposerFooterParityAndDropdowns(t *testing.T) {
 	}
 	h.SendKey(tcell.KeyTab, 0, tcell.ModNone)
 	h.DrainCmds(ctx)
+	if m.mode != "bypass" {
+		t.Fatalf("Tab from ask should advance to bypass, got %q", m.mode)
+	}
+	h.SendKey(tcell.KeyTab, 0, tcell.ModNone)
+	h.DrainCmds(ctx)
 	if m.mode != "auto" {
-		t.Fatalf("Tab from ask should wrap to auto, got %q", m.mode)
+		t.Fatalf("Tab from bypass should wrap to auto, got %q", m.mode)
 	}
 }
 

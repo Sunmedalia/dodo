@@ -64,6 +64,13 @@ func (m *WorkbenchModel) openBranchPicker(_, _ int) runtime.Cmd {
 		Category:     "NEW",
 		CategoryTone: kit.ToneAccent,
 		Keywords:     "create checkout new branch",
+	}, kit.PickerItem{
+		ID:           "git:history",
+		Title:        "Manage Branches & History…",
+		Detail:       "Open Git History, Branches & Stashes view",
+		Category:     "GIT",
+		CategoryTone: kit.ToneInfo,
+		Keywords:     "manage branches history log stashes",
 	})
 	m.branchPicker.picker.SetItems(items)
 	m.branchPicker.picker.Reset()
@@ -163,6 +170,13 @@ func (m *WorkbenchModel) populateBranchPicker(msg gitBranchesLoadedMsg) {
 		Category:     "NEW",
 		CategoryTone: kit.ToneAccent,
 		Keywords:     "new create branch track",
+	}, kit.PickerItem{
+		ID:           "git:history",
+		Title:        "Manage Branches & History…",
+		Detail:       "Open Git History, Branches & Stashes view",
+		Category:     "GIT",
+		CategoryTone: kit.ToneInfo,
+		Keywords:     "manage branches history log stashes",
 	})
 	m.branchPicker.picker.SetItems(items)
 }
@@ -192,6 +206,10 @@ func (m *WorkbenchModel) handleBranchPickerAction(act kit.PickerAction) runtime.
 		m.closeOverlay()
 		m.openCreateBranchForm("", "", true, false)
 		return nil
+	}
+	if id == "git:history" {
+		m.closeOverlay()
+		return m.dispatchGitFocusAction("git.history")
 	}
 	b, ok := act.Item.Data.(appport.GitBranchInfo)
 	if !ok {

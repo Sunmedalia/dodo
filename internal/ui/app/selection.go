@@ -23,6 +23,16 @@ type shellSelectionState struct {
 	endX     int
 	endY     int
 
+	// Deferred click-on-release for non-terminal panes so plain drag-selection
+	// over clickable lines/headers never misfires before a drag starts.
+	pendingPress    *tcell.EventMouse
+	pendingPressUID string
+
+	// Accumulated off-screen lines captured when edge-drag autoscrolling past
+	// the top/bottom of paneRect so long drag selections don't drop scrolled text.
+	scrolledAbove []string
+	scrolledBelow []string
+
 	clickCount int
 	lastClickX int
 	lastClickY int
@@ -39,6 +49,10 @@ func (m *WorkbenchModel) clearShellSelection() {
 	m.sel.armed = false
 	m.sel.active = false
 	m.sel.dragging = false
+	m.sel.pendingPress = nil
+	m.sel.pendingPressUID = ""
+	m.sel.scrolledAbove = nil
+	m.sel.scrolledBelow = nil
 }
 
 func (m *WorkbenchModel) captureCanvasSnapshot(c *render.Canvas) {
@@ -95,11 +109,54 @@ func (m *WorkbenchModel) snapRuneAt(x, y int) (rune, uint8) {
 	return r, w
 }
 
+type selectionViewportProvider interface {
+	SelectionViewport() layout.Rect
+}
+
 func (m *WorkbenchModel) selectionPaneRect(uid string) layout.Rect {
 	if r, ok := m.paneRects[uid]; ok && r.W > 0 && r.H > 0 {
 		return r
 	}
 	return m.mainRect
+}
+
+// selectionViewportRect clips shell text selection to the scrollable content
+// viewport inside uid (e.g. excluding Agent/Group composer & footer strips).
+func (m *WorkbenchModel) selectionViewportRect(uid string, pressY int) layout.Rect {
+	rect := m.selectionPaneRect(uid)
+	if rect.W <= 0 || rect.H <= 0 {
+		return rect
+	}
+	if pm := m.panes[uid]; pm != nil {
+		if vp, ok := pm.(selectionViewportProvider); ok {
+			if vr := vp.SelectionViewport(); vr.W > 0 && vr.H > 0 && vr.Contains(vr.X, pressY) {
+				return clampRect(vr, rect)
+			}
+		}
+	}
+	// Clip above composer/footer hit targets when drag originates in the transcript body.
+	if info := m.lookupPaneInfo(uid); info != nil {
+		kind := canonicalKind(info.Kind)
+		if kind == "agent" || kind == "group" {
+			cutY := rect.Y + rect.H
+			for _, tgt := range m.hits.Targets() {
+				if tgt.Rect.Y <= pressY || tgt.Rect.Y >= cutY {
+					continue
+				}
+				if !rect.Contains(tgt.Rect.X, tgt.Rect.Y) {
+					continue
+				}
+				lowID := strings.ToLower(tgt.ID)
+				if strings.Contains(lowID, "composer") || strings.Contains(lowID, "footer") || strings.Contains(lowID, "input") {
+					cutY = tgt.Rect.Y
+				}
+			}
+			if cutY > rect.Y && cutY < rect.Y+rect.H {
+				rect.H = cutY - rect.Y
+			}
+		}
+	}
+	return rect
 }
 
 func (m *WorkbenchModel) isInteractiveInnerHit(x, y int) bool {
@@ -108,14 +165,22 @@ func (m *WorkbenchModel) isInteractiveInnerHit(x, y int) bool {
 		return false
 	}
 	switch tgt.Kind {
-	case render.HitButton, render.HitTab, render.HitTermTab, render.HitStatusPill, render.HitScrollTrack, render.HitDivider, render.HitSidebarEdge, render.HitSidebarItem, render.HitBackdrop, render.HitModal:
+	case render.HitButton:
+		// Exempt CodeView lines (:line) and Agent tool/thinking toggle headers
+		// so plain drag-selection works across code and transcript cards;
+		// deferred click-on-release handles simple clicks cleanly.
+		if strings.HasSuffix(tgt.ID, ":line") || strings.HasPrefix(tgt.ID, "agent:toggle:") {
+			return false
+		}
+		return true
+	case render.HitTab, render.HitTermTab, render.HitStatusPill, render.HitScrollTrack, render.HitDivider, render.HitSidebarEdge, render.HitSidebarItem, render.HitBackdrop, render.HitModal:
 		return true
 	}
 	return false
 }
 
 func (m *WorkbenchModel) beginShellSelectionPress(uid string, x, y int, mods tcell.ModMask) runtime.Cmd {
-	rect := m.selectionPaneRect(uid)
+	rect := m.selectionViewportRect(uid, y)
 	if !rect.Contains(x, y) {
 		return nil
 	}
@@ -148,12 +213,16 @@ func (m *WorkbenchModel) beginShellSelectionPress(uid string, x, y int, mods tce
 	m.sel.lastAt = now
 	m.sel.paneUID = uid
 	m.sel.paneRect = rect
+	m.sel.scrolledAbove = nil
+	m.sel.scrolledBelow = nil
 
 	if m.sel.clickCount == 2 {
 		sx, ex := m.wordBoundsAt(rect, x, y)
 		m.sel.armed = false
 		m.sel.active = true
 		m.sel.dragging = false
+		m.sel.pendingPress = nil
+		m.sel.pendingPressUID = ""
 		m.sel.startX, m.sel.startY = sx, y
 		m.sel.endX, m.sel.endY = ex, y
 		return m.copyShellSelection()
@@ -163,6 +232,8 @@ func (m *WorkbenchModel) beginShellSelectionPress(uid string, x, y int, mods tce
 		m.sel.armed = false
 		m.sel.active = true
 		m.sel.dragging = false
+		m.sel.pendingPress = nil
+		m.sel.pendingPressUID = ""
 		m.sel.startX, m.sel.startY = rect.X, y
 		m.sel.endX, m.sel.endY = rect.X+rect.W-1, y
 		return m.copyShellSelection()
@@ -176,6 +247,26 @@ func (m *WorkbenchModel) beginShellSelectionPress(uid string, x, y int, mods tce
 	return nil
 }
 
+func (m *WorkbenchModel) snapshotRowText(rect layout.Rect, y, colStart, colEnd int) string {
+	if y < rect.Y || y >= rect.Y+rect.H {
+		return ""
+	}
+	colStart = max(rect.X, colStart)
+	colEnd = min(rect.X+rect.W-1, colEnd)
+	var sb strings.Builder
+	for x := colStart; x <= colEnd; x++ {
+		r, comb, w := m.snapCellAt(x, y)
+		if w == 0 {
+			continue
+		}
+		sb.WriteRune(r)
+		for _, cr := range comb {
+			sb.WriteRune(cr)
+		}
+	}
+	return strings.TrimRightFunc(sb.String(), unicode.IsSpace)
+}
+
 func (m *WorkbenchModel) updateShellSelectionDrag(x, y int) runtime.Cmd {
 	if !m.sel.armed && !m.sel.dragging {
 		return nil
@@ -184,10 +275,30 @@ func (m *WorkbenchModel) updateShellSelectionDrag(x, y int) runtime.Cmd {
 	var scrollCmd runtime.Cmd
 	if m.sel.dragging {
 		if y < rect.Y {
+			// Preserve bottom-most selected edge line before viewport scrolls upward.
+			if m.sel.startY >= rect.Y+rect.H-1 {
+				line := m.snapshotRowText(rect, rect.Y+rect.H-1, rect.X, m.sel.startX)
+				if len(m.sel.scrolledBelow) == 0 || m.sel.scrolledBelow[0] != line {
+					m.sel.scrolledBelow = append([]string{line}, m.sel.scrolledBelow...)
+				}
+				m.sel.startX = rect.X + rect.W - 1
+			} else {
+				m.sel.startY = min(rect.Y+rect.H-1, m.sel.startY+1)
+			}
 			scrollCmd = m.forwardToPaneUID(m.sel.paneUID, runtime.MouseMsg{
 				EventMouse: tcell.NewEventMouse(rect.X, rect.Y, tcell.WheelUp, tcell.ModNone),
 			})
 		} else if y >= rect.Y+rect.H {
+			// Preserve top-most selected anchor line before viewport scrolls downward.
+			if m.sel.startY <= rect.Y {
+				line := m.snapshotRowText(rect, rect.Y, m.sel.startX, rect.X+rect.W-1)
+				if len(m.sel.scrolledAbove) == 0 || m.sel.scrolledAbove[len(m.sel.scrolledAbove)-1] != line {
+					m.sel.scrolledAbove = append(m.sel.scrolledAbove, line)
+				}
+				m.sel.startX = rect.X
+			} else {
+				m.sel.startY = max(rect.Y, m.sel.startY-1)
+			}
 			scrollCmd = m.forwardToPaneUID(m.sel.paneUID, runtime.MouseMsg{
 				EventMouse: tcell.NewEventMouse(rect.X, rect.Y+rect.H-1, tcell.WheelDown, tcell.ModNone),
 			})
@@ -201,6 +312,8 @@ func (m *WorkbenchModel) updateShellSelectionDrag(x, y int) runtime.Cmd {
 		}
 		m.sel.dragging = true
 		m.sel.active = true
+		m.sel.pendingPress = nil
+		m.sel.pendingPressUID = ""
 	}
 	m.sel.endX = cx
 	m.sel.endY = cy
@@ -211,6 +324,8 @@ func (m *WorkbenchModel) finishShellSelection() runtime.Cmd {
 	wasDragging := m.sel.dragging
 	m.sel.armed = false
 	m.sel.dragging = false
+	m.sel.pendingPress = nil
+	m.sel.pendingPressUID = ""
 	if !wasDragging || !m.sel.active {
 		return nil
 	}
@@ -233,7 +348,8 @@ func (m *WorkbenchModel) extractSelectedText() string {
 	}
 	rect := m.sel.paneRect
 	x0, y0, x1, y1 := m.normalizedSelection()
-	var lines []string
+	lines := make([]string, 0, len(m.sel.scrolledAbove)+(y1-y0+1)+len(m.sel.scrolledBelow))
+	lines = append(lines, m.sel.scrolledAbove...)
 	for y := y0; y <= y1; y++ {
 		if y < rect.Y || y >= rect.Y+rect.H {
 			continue
@@ -246,19 +362,9 @@ func (m *WorkbenchModel) extractSelectedText() string {
 		if y == y1 {
 			colEnd = min(colEnd, x1)
 		}
-		var sb strings.Builder
-		for x := colStart; x <= colEnd; x++ {
-			r, comb, w := m.snapCellAt(x, y)
-			if w == 0 {
-				continue
-			}
-			sb.WriteRune(r)
-			for _, cr := range comb {
-				sb.WriteRune(cr)
-			}
-		}
-		lines = append(lines, strings.TrimRightFunc(sb.String(), unicode.IsSpace))
+		lines = append(lines, m.snapshotRowText(rect, y, colStart, colEnd))
 	}
+	lines = append(lines, m.sel.scrolledBelow...)
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
 }
 

@@ -101,6 +101,8 @@ type Model struct {
 	externalTool  string
 	pendingPerms  int
 	hasNotify     bool
+	ackedAlerts   map[int]bool
+	wsRoot        string
 
 	// Multi-tab sub-bar state.
 	tabs             []appport.TerminalTabInfo
@@ -335,8 +337,18 @@ func (m *Model) SyncPaneInfo(info appport.PaneInfo) {
 	}
 	if len(info.TermTabs) > 0 {
 		m.setTabs(info.TermTabs, info.ActiveTermTab)
-		if len(info.TermTabs) == 1 && info.TermTabs[0].UnreadAlert {
-			m.hasNotify = true
+		for _, t := range info.TermTabs {
+			if !t.UnreadAlert && m.ackedAlerts != nil {
+				delete(m.ackedAlerts, t.ID)
+			}
+		}
+		if len(info.TermTabs) == 1 {
+			t := info.TermTabs[0]
+			if t.UnreadAlert && !m.ackedAlerts[t.ID] {
+				m.hasNotify = true
+			} else if !t.UnreadAlert {
+				m.hasNotify = false
+			}
 		}
 	}
 }
@@ -376,6 +388,9 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		m.paneW = ctx.Width
 		m.paneH = ctx.Height
 	}
+	if ctx.Focused && m.windowFocused {
+		m.ackActiveAlert()
+	}
 
 	var cmds []runtime.Cmd
 	addCmd := func(c runtime.Cmd) {
@@ -390,6 +405,12 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 
 	case store.WorkspaceSnapshotMsg:
 		if ev.Err == nil {
+			for _, ws := range ev.Snapshot.Workspaces {
+				if ws.ID == m.workspaceID && ws.Root != "" {
+					m.wsRoot = ws.Root
+					break
+				}
+			}
 			for _, p := range ev.Snapshot.Panes {
 				if p.UID == m.paneUID {
 					m.SyncPaneInfo(p)
@@ -592,6 +613,9 @@ func (m *Model) handleTerminalFrame(msg store.TerminalFrameMsg, ctx pane.Context
 	if frame.NotifyTitle != "" || frame.NotifyBody != "" {
 		if !ctx.Focused {
 			m.hasNotify = true
+			if m.ackedAlerts != nil && m.activeTabID != 0 {
+				delete(m.ackedAlerts, m.activeTabID)
+			}
 		}
 		if ctx.Notify != nil {
 			note := frame.NotifyTitle
@@ -679,6 +703,19 @@ func (m *Model) handleFocusAction(action string, ctx pane.Context) runtime.Cmd {
 		return m.restartTerminalTabCmd()
 	}
 	return nil
+}
+
+func (m *Model) ackActiveAlert() {
+	m.hasNotify = false
+	if m.activeTabID != 0 {
+		if m.ackedAlerts == nil {
+			m.ackedAlerts = make(map[int]bool)
+		}
+		m.ackedAlerts[m.activeTabID] = true
+	}
+	if m.activeTabIdx >= 0 && m.activeTabIdx < len(m.tabs) {
+		m.tabs[m.activeTabIdx].UnreadAlert = false
+	}
 }
 
 func (m *Model) exitOverlayToLive() {

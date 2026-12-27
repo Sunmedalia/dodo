@@ -243,7 +243,7 @@ func TestWave2BChangesBadgesStatsCommitExtendedAndToolbar(t *testing.T) {
 	gport.mu.Unlock()
 
 	// Pull error still refreshes status (checkout mutation safety).
-	th.SendKey(tcell.KeyRune, 'P', tcell.ModShift)
+	th.SendKey(tcell.KeyRune, 'F', tcell.ModShift)
 	th.DrainCmds(ctx)
 	gport.mu.Lock()
 	afterStatus := gport.statusCalls

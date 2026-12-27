@@ -9,6 +9,7 @@ import (
 	"dodo/internal/term/md"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
+
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -24,6 +25,8 @@ type MarkdownCacheKey struct {
 	ThemeFingerprint uint64
 	IsDark           bool
 	Transparent      bool
+	NoColor          bool
+	ASCII            bool
 	AgentOutput      bool
 	Streaming        bool
 	AllowFrontmatter bool
@@ -56,6 +59,8 @@ type mdRendererKey struct {
 	themeFingerprint uint64
 	isDark           bool
 	transparent      bool
+	noColor          bool
+	ascii            bool
 	agentOutput      bool
 }
 
@@ -64,6 +69,7 @@ type mdRendererKey struct {
 // the active tail block and scrollable width probes never thrash cache entries.
 type MarkdownCache struct {
 	MaxEntries int
+	ASCII      bool
 
 	entries   map[mdCacheSlotKey]*mdCacheEntry
 	renderers map[mdRendererKey]*md.Renderer
@@ -86,6 +92,13 @@ func NewMarkdownCache(maxEntries int) *MarkdownCache {
 // NewMarkdownRenderer builds an *md.Renderer configured from th using theme
 // tokens and shared SyntaxStyle highlighting.
 func NewMarkdownRenderer(th theme.Theme, agentOutput bool) *md.Renderer {
+	return NewMarkdownRendererWithASCII(th, agentOutput, false)
+}
+
+// NewMarkdownRendererWithASCII builds an *md.Renderer configured from th with
+// explicit ASCII fallback mode, NoColor propagation, muted agent syntax, and
+// agent diff line-marker coloring.
+func NewMarkdownRendererWithASCII(th theme.Theme, agentOutput, ascii bool) *md.Renderer {
 	codeBG := th.CodeBG
 	if !codeBG.Valid() {
 		codeBG = th.Surface0
@@ -125,6 +138,7 @@ func NewMarkdownRenderer(th theme.Theme, agentOutput bool) *md.Renderer {
 		CodeBG:        codeBG,
 		TableHeaderBG: tableHdrBG,
 		InlineCodeFG:  inlineFG,
+		NoColor:       th.NoColor,
 	}
 	styles := md.Styles{
 		Base:        th.BaseStyle(),
@@ -147,14 +161,43 @@ func NewMarkdownRenderer(th theme.Theme, agentOutput bool) *md.Renderer {
 		styles.InlineCode = tcell.StyleDefault.Bold(true)
 		styles.TableHeader = tcell.StyleDefault.Bold(true).Underline(true)
 	}
+	mutedTheme := th
+	if agentOutput && !th.NoColor {
+		mutedTheme.Accent = th.TextMuted
+		mutedTheme.Info = th.TextPrimary
+		mutedTheme.Success = th.TextPrimary
+		mutedTheme.Warning = th.TextPrimary
+	}
+	dotSep := " · "
+	if ascii {
+		dotSep = " . "
+	}
 	cb := md.Callbacks{
 		SyntaxStyle: func(tok syntax.TokenKind, bg tcell.Color) tcell.Style {
 			return SyntaxStyle(th, tok, bg)
 		},
 		AgentSyntaxStyle: func(tok syntax.TokenKind, bg tcell.Color) tcell.Style {
-			return SyntaxStyle(th, tok, bg)
+			return SyntaxStyle(mutedTheme, tok, bg)
 		},
-		DotSep: " · ",
+		AgentDiffRuns: func(line string, base tcell.Style) []md.StyledRun {
+			if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
+				return []md.StyledRun{{Text: line, Style: base}}
+			}
+			marker := base.Bold(true)
+			if !th.NoColor {
+				fg := th.Success
+				if line[0] == '-' {
+					fg = th.Error
+				}
+				marker = tcell.StyleDefault.Foreground(fg).Background(base.GetBackground()).Bold(true)
+			}
+			return []md.StyledRun{
+				{Text: line[:1], Style: marker},
+				{Text: line[1:], Style: base},
+			}
+		},
+		ASCII:  ascii,
+		DotSep: dotSep,
 	}
 	return md.NewRenderer(pal, styles, cb, agentOutput)
 }
@@ -168,6 +211,8 @@ func (mc *MarkdownCache) rendererFor(th theme.Theme, agentOutput bool) *md.Rende
 		themeFingerprint: th.Fingerprint,
 		isDark:           th.IsDark,
 		transparent:      th.Surface0 == tcell.ColorDefault,
+		noColor:          th.NoColor,
+		ascii:            mc.ASCII,
 		agentOutput:      agentOutput,
 	}
 	if r, ok := mc.renderers[rk]; ok {
@@ -176,7 +221,7 @@ func (mc *MarkdownCache) rendererFor(th theme.Theme, agentOutput bool) *md.Rende
 	if len(mc.renderers) >= 32 {
 		clear(mc.renderers)
 	}
-	r := NewMarkdownRenderer(th, agentOutput)
+	r := NewMarkdownRendererWithASCII(th, agentOutput, mc.ASCII)
 	mc.renderers[rk] = r
 	return r
 }
@@ -205,6 +250,8 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 		ThemeFingerprint: th.Fingerprint,
 		IsDark:           th.IsDark,
 		Transparent:      transparent,
+		NoColor:          th.NoColor,
+		ASCII:            mc.ASCII,
 		AgentOutput:      opts.AgentOutput,
 		Streaming:        opts.Streaming,
 		AllowFrontmatter: opts.AllowFrontmatter,
@@ -225,12 +272,17 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 				entry.key.ThemeFingerprint == th.Fingerprint &&
 				entry.key.IsDark == th.IsDark &&
 				entry.key.Transparent == transparent &&
+				entry.key.NoColor == th.NoColor &&
+				entry.key.ASCII == mc.ASCII &&
 				entry.key.AgentOutput == opts.AgentOutput &&
 				entry.key.AllowFrontmatter == opts.AllowFrontmatter &&
 				entry.key.ShowCodeLineNums == opts.ShowCodeLineNums
 			if sameLayout && len(content) > len(entry.content) && strings.HasPrefix(content, entry.content) {
 				r := mc.rendererFor(th, opts.AgentOutput)
 				lines := r.Render(content, width, opts, &entry.streamState)
+				if !opts.Streaming {
+					entry.streamState = md.StreamingState{}
+				}
 				entry.key = key
 				entry.content = content
 				entry.lines = lines
@@ -242,6 +294,9 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 			r := mc.rendererFor(th, opts.AgentOutput)
 			entry.streamState = md.StreamingState{}
 			lines := r.Render(content, width, opts, &entry.streamState)
+			if !opts.Streaming {
+				entry.streamState = md.StreamingState{}
+			}
 			entry.key = key
 			entry.content = content
 			entry.lines = lines
@@ -258,6 +313,9 @@ func (mc *MarkdownCache) RenderLines(itemID, content string, width int, th theme
 		lastAccess: mc.accessSeq,
 	}
 	entry.lines = r.Render(content, width, opts, &entry.streamState)
+	if !opts.Streaming {
+		entry.streamState = md.StreamingState{}
+	}
 	mc.stats.Misses++
 	if itemID != "" {
 		mc.entries[slot] = entry
@@ -596,143 +654,4 @@ func (mv *MarkdownView) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) boo
 		}
 	}
 	return false
-}
-
-// SetSearch highlights case-insensitive matches across rendered Markdown rows.
-func (mv *MarkdownView) SetSearch(query string, th theme.Theme) int {
-	if mv == nil {
-		return 0
-	}
-	mv.searchQuery = query
-	mv.searchWidth = max(1, mv.lastRect.W)
-	if mv.ShowScrollbar {
-		mv.searchWidth = max(1, mv.searchWidth-1)
-	}
-	lines := mv.Lines(mv.searchWidth, th)
-	mv.recomputeMatches(lines)
-	if len(mv.matchRows) > 0 {
-		mv.activeMatch = 0
-		mv.scrollToRow(mv.matchRows[0])
-	}
-	return len(mv.matchRows)
-}
-
-// MatchCount returns matched rendered line count.
-func (mv *MarkdownView) MatchCount() int {
-	if mv == nil {
-		return 0
-	}
-	return len(mv.matchRows)
-}
-
-// ActiveMatchIndex returns the 0-based active match index or -1.
-func (mv *MarkdownView) ActiveMatchIndex() int {
-	if mv == nil || len(mv.matchRows) == 0 {
-		return -1
-	}
-	return mv.activeMatch
-}
-
-// NextMatch jumps to the next Markdown search match.
-func (mv *MarkdownView) NextMatch() bool {
-	if mv == nil || len(mv.matchRows) == 0 {
-		return false
-	}
-	mv.activeMatch = (mv.activeMatch + 1) % len(mv.matchRows)
-	mv.scrollToRow(mv.matchRows[mv.activeMatch])
-	return true
-}
-
-// PrevMatch jumps to the previous Markdown search match.
-func (mv *MarkdownView) PrevMatch() bool {
-	if mv == nil || len(mv.matchRows) == 0 {
-		return false
-	}
-	mv.activeMatch = (mv.activeMatch - 1 + len(mv.matchRows)) % len(mv.matchRows)
-	mv.scrollToRow(mv.matchRows[mv.activeMatch])
-	return true
-}
-
-func (mv *MarkdownView) scrollToRow(row int) {
-	viewH := max(1, mv.lastViewH)
-	if row < mv.ScrollOffset || row >= mv.ScrollOffset+viewH {
-		mv.ScrollOffset = max(0, row-viewH/3)
-	}
-	mv.clampScroll(mv.lastLines, viewH)
-}
-
-func (mv *MarkdownView) recomputeMatches(lines []md.RenderedLine) {
-	mv.matchRows = nil
-	mv.activeMatch = -1
-	q := strings.ToLower(mv.searchQuery)
-	if q == "" {
-		return
-	}
-	for i, ln := range lines {
-		if strings.Contains(strings.ToLower(renderedLineText(ln)), q) {
-			mv.matchRows = append(mv.matchRows, i)
-		}
-	}
-	if len(mv.matchRows) > 0 {
-		mv.activeMatch = 0
-	}
-}
-
-func renderedLineText(line md.RenderedLine) string {
-	if len(line.Runs) == 0 {
-		return line.Text
-	}
-	var sb strings.Builder
-	for _, r := range line.Runs {
-		sb.WriteString(r.Text)
-	}
-	return sb.String()
-}
-
-func drawRenderedLineHighlighted(c *render.Canvas, rect layout.Rect, line md.RenderedLine, qLow string, hlSt tcell.Style) {
-	if line.Fill {
-		c.Fill(layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: 1}, ' ', line.Style)
-	}
-	if len(line.Runs) == 0 {
-		drawTextHighlighted(c, rect.X, rect.Y, rect.W, line.Text, qLow, line.Style, hlSt)
-		return
-	}
-	x := rect.X
-	rem := rect.W
-	for _, run := range line.Runs {
-		if rem <= 0 {
-			break
-		}
-		w := drawTextHighlighted(c, x, rect.Y, rem, run.Text, qLow, run.Style, hlSt)
-		x += w
-		rem -= w
-	}
-}
-
-func drawTextHighlighted(c *render.Canvas, x, y, maxW int, text, qLow string, baseSt, hlSt tcell.Style) int {
-	if maxW <= 0 || text == "" {
-		return 0
-	}
-	if qLow == "" || !isASCIIString(text) || !isASCIIString(qLow) {
-		return c.DrawText(x, y, maxW, text, baseSt)
-	}
-	low := strings.ToLower(text)
-	pos := 0
-	drawn := 0
-	for pos < len(text) && drawn < maxW {
-		idx := strings.Index(low[pos:], qLow)
-		if idx < 0 {
-			drawn += c.DrawText(x+drawn, y, maxW-drawn, text[pos:], baseSt)
-			break
-		}
-		if idx > 0 {
-			drawn += c.DrawText(x+drawn, y, maxW-drawn, text[pos:pos+idx], baseSt)
-		}
-		end := pos + idx + len(qLow)
-		if drawn < maxW {
-			drawn += c.DrawText(x+drawn, y, maxW-drawn, text[pos+idx:end], hlSt)
-		}
-		pos = end
-	}
-	return drawn
 }

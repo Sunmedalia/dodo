@@ -401,7 +401,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 				m.markdownAutoRawSearch = false
 			}
 		case m.btnID("send_agent"):
-			m.sendPreviewRefToAgent(ctx)
+			m.sendPreviewRefToAgent(ctx, false)
 		case m.btnID("clear_preview_search"):
 			m.clearPreviewSearch(ctx)
 		case m.btnID("filter"):
@@ -521,6 +521,8 @@ func (m *Model) activateSelectedTreeEntry(ctx pane.Context, switchNarrow bool) r
 	}
 	if switchNarrow && m.isNarrow(ctx.Width) {
 		m.narrowPreview = true
+	} else if !m.isNarrow(ctx.Width) {
+		m.focus = focusPreview
 	}
 	if ctx.HostAction != nil {
 		if k := entryKey(ent); k != "" {
@@ -639,6 +641,7 @@ func (m *Model) loadPreviewOptsCmd(wsID int, filePath string, jumpLine int, pres
 	req := appport.FilePreviewRequest{
 		WorkspaceID: wsID,
 		Path:        filePath,
+		MaxBytes:    defaultPreviewMaxBytes,
 		StartLine:   startLine,
 	}
 	paneUID := m.paneUID

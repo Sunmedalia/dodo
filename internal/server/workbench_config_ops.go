@@ -220,6 +220,7 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		secretBackend = "file"
 	}
 
+	trusted, trustDirect, trustParent := workspaceTrustDetail(cfg.TrustedFolders, root)
 	return appport.ConfigSnapshot{
 		ConfigPath:                 cfg.FilePath,
 		ProjectConfigPath:          cfg.ProjectFilePath,
@@ -252,7 +253,9 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		Shell:                      cfg.Shell,
 		ShellArgs:                  append([]string(nil), cfg.ShellArgs...),
 		WorkspaceRoot:              root,
-		WorkspaceTrusted:           config.IsLocalFolderTrusted(cfg.TrustedFolders, root),
+		WorkspaceTrusted:           trusted,
+		WorkspaceTrustDirect:       trustDirect,
+		WorkspaceTrustParent:       trustParent,
 		TrustedFolders:             append([]string(nil), cfg.TrustedFolders...),
 		Tools:                      tools,
 		SettingSources:             sources,
@@ -489,6 +492,11 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 		if sb != "" && sb != "file" && sb != "keychain" {
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "secretBackend must be file or keychain")
 		}
+		if sb == "keychain" {
+			if avail, detail := config.KeychainAvailable(); !avail {
+				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "keychain unavailable: "+detail)
+			}
+		}
 		next.SecretBackend = sb
 		next.AgentSecrets, next.AgentMCPSecrets = reloadSecretsFromStore(cfg.FilePath, sb, next.AgentSecrets, next.AgentMCPSecrets)
 	}
@@ -532,12 +540,23 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 				folders = append(folders, cleanRoot)
 			}
 		} else {
+			canonRoot := canonicalCleanPath(cleanRoot)
 			filtered := make([]string, 0, len(folders))
+			removedDirect := false
 			for _, f := range folders {
-				if filepath.Clean(f) == cleanRoot || config.IsLocalFolderTrusted([]string{f}, cleanRoot) {
+				if canonicalCleanPath(f) == canonRoot {
+					removedDirect = true
 					continue
 				}
 				filtered = append(filtered, f)
+			}
+			if !removedDirect {
+				if trusted, _, parent := workspaceTrustDetail(filtered, cleanRoot); trusted && parent != "" {
+					return appport.ConfigSnapshot{}, appport.NewError(
+						appport.CodeInvalidArgument,
+						fmt.Sprintf("workspace is trusted via parent folder %q; remove it in Trusted Folders", parent),
+					)
+				}
 			}
 			folders = filtered
 		}
@@ -582,6 +601,52 @@ func (s *WorkbenchDomainService) WorkbenchReloadConfig(ctx context.Context) (app
 	}
 	// ReloadConfig already emits config.updated via WorkspaceManager.updateConfig.
 	return s.WorkbenchGetConfig(ctx)
+}
+
+func canonicalCleanPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				p = home
+			} else {
+				p = filepath.Join(home, p[2:])
+			}
+		}
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	p = filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = filepath.Clean(real)
+	}
+	return p
+}
+
+func workspaceTrustDetail(trustedFolders []string, wsRoot string) (trusted, direct bool, parent string) {
+	if strings.TrimSpace(wsRoot) == "" {
+		return false, false, ""
+	}
+	if !config.IsLocalFolderTrusted(trustedFolders, wsRoot) {
+		return false, false, ""
+	}
+	canonWS := canonicalCleanPath(wsRoot)
+	for _, tf := range trustedFolders {
+		canonTF := canonicalCleanPath(tf)
+		if canonTF == canonWS {
+			return true, true, ""
+		}
+		if rel, err := filepath.Rel(canonTF, canonWS); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if parent == "" || len(canonTF) > len(canonicalCleanPath(parent)) {
+				parent = tf
+			}
+		}
+	}
+	return true, false, parent
 }
 
 var _ = os.Getenv

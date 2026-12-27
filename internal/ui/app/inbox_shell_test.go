@@ -62,20 +62,28 @@ func TestInboxIncomingEventToastGlobalRefreshAndCtrlPRawPassThrough(t *testing.T
 		t.Fatalf("human-sent inbox.message should not emit toast, got %+v", m.ops.toastLog)
 	}
 
-	// 4. Ctrl+P must pass through when focused pane accepts raw keys!
+	// 4. Ctrl+P opens Quick Open in live terminal/composer, and yields only when
+	// the focused pane actively claims Ctrl+P (e.g. inline/history search).
 	m.pushToast(kit.ToastInfo, "test", "ok")
 	termRec := recs["pn_term"]
 	if termRec == nil {
 		t.Fatal("missing terminal recorder")
 	}
 	m.store.FocusPane("pn_term")
+	h.SendKey(tcell.KeyCtrlP, 0, tcell.ModCtrl)
+	if m.ActiveOverlay() != "quick_open" {
+		t.Fatalf("expected Ctrl+P to open quick_open on normal live terminal, got %q", m.ActiveOverlay())
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	termRec.claimsCtrlP = true
 	beforeKeys := len(termRec.keys)
 	h.SendKey(tcell.KeyCtrlP, 0, tcell.ModCtrl)
 	if m.ActiveOverlay() == "quick_open" {
-		t.Fatal("Ctrl+P must not steal key from raw-key terminal pane")
+		t.Fatal("Ctrl+P must yield when focused pane actively claims inline/history search")
 	}
 	if len(termRec.keys) != beforeKeys+1 {
-		t.Fatalf("expected Ctrl+P forwarded to terminal pane, got %d keys", len(termRec.keys)-beforeKeys)
+		t.Fatalf("expected Ctrl+P forwarded to pane claiming inline search, got %d keys", len(termRec.keys)-beforeKeys)
 	}
 }
 

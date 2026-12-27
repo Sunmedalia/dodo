@@ -30,11 +30,15 @@ func (m *Model) renderGitWorkbenchTabs(c *render.Canvas, rect layout.Rect, th th
 		rx = m.drawHeaderButton(c, rx, lx, rect.Y, commitLbl, kit.ToneSuccess, false, m.btnID("git_commit"), th, ctx)
 		rx = m.drawHeaderButton(c, rx-1, lx, rect.Y, "+Stage", kit.ToneInfo, false, m.btnID("git_stage_all"), th, ctx)
 		rx = m.drawHeaderButton(c, rx-1, lx, rect.Y, "-Unstage", kit.ToneNeutral, false, m.btnID("git_unstage_all"), th, ctx)
+		scopeStaged := m.gitDiffStaged
+		if f, ok := m.selectedGitFile(); ok {
+			scopeStaged = m.effectiveChangesStaged(f)
+		}
 		scopeLbl := "Unstaged"
-		if m.gitDiffStaged {
+		if scopeStaged {
 			scopeLbl = "Staged"
 		}
-		rx = m.drawHeaderButton(c, rx-1, lx, rect.Y, "d:"+scopeLbl, kit.ToneNeutral, m.gitDiffStaged, m.btnID("git_diff_scope"), th, ctx)
+		rx = m.drawHeaderButton(c, rx-1, lx, rect.Y, "d:"+scopeLbl, kit.ToneNeutral, scopeStaged, m.btnID("git_diff_scope"), th, ctx)
 		if m.gitAdv() != nil {
 			pushLbl := "Push"
 			if m.gitStatus.Ahead > 0 {
@@ -264,6 +268,10 @@ func (m *Model) renderGitHistoryBody(c *render.Canvas, rect layout.Rect, th them
 		m.renderGitStashesList(c, contentRect, th, ctx)
 	default:
 		if contentRect.W < 48 {
+			if m.historyFocus > histFocusList {
+				m.renderCommitDetailPane(c, contentRect, th, ctx)
+				return
+			}
 			m.renderGitLogList(c, contentRect, th, ctx)
 			return
 		}
@@ -341,7 +349,19 @@ func (m *Model) renderCommitDetailPane(c *render.Canvas, rect layout.Rect, th th
 		hdr += " (" + cm.Refs + ")"
 	}
 	hdr += " — " + cm.Subject
-	c.DrawTextEllipsis(rect.X+1, y, max(1, rect.W-2), hdr, th.BaseStyle().Foreground(th.Accent).Bold(true))
+	hx := rect.X + 1
+	hEnd := rect.X + rect.W - 1
+	if rect.W < 48 {
+		bw := kit.MeasureButton("← Commits")
+		if hx+bw < hEnd {
+			hx += kit.DrawButton(c, m.hits, hx, y, bw, kit.ButtonSpec{
+				ID:    m.btnID("hist_back_commits"),
+				Label: "← Commits",
+				Tone:  kit.ToneInfo,
+			}, th) + 1
+		}
+	}
+	c.DrawTextEllipsis(hx, y, max(1, hEnd-hx), hdr, th.BaseStyle().Foreground(th.Accent).Bold(true))
 	y++
 	if y < endY {
 		meta := fmt.Sprintf("Author: %s", cm.Author)
@@ -363,8 +383,12 @@ func (m *Model) renderCommitDetailPane(c *render.Canvas, rect layout.Rect, th th
 		return
 	}
 	filesH := clampInt(remH*35/100, 3, max(3, min(8, remH/2)))
-	if len(m.gitExt.commitFiles) == 0 {
+	if m.gitExt.commitHash != cm.Hash {
 		c.DrawTextEllipsis(rect.X+1, y, max(1, rect.W-2), "Loading changed files…", th.MutedStyle())
+		return
+	}
+	if len(m.gitExt.commitFiles) == 0 {
+		c.DrawTextEllipsis(rect.X+1, y, max(1, rect.W-2), "(no file changes)", th.MutedStyle())
 		return
 	}
 	filesRect := layout.Rect{X: rect.X, Y: y, W: rect.W, H: filesH}

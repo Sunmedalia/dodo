@@ -6,19 +6,21 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"dodo/internal/appport"
 	"dodo/internal/core"
 	"dodo/internal/search"
+	"dodo/internal/term/fuzzy"
 	"dodo/internal/workspace"
 )
 
 const (
 	defaultWorkbenchTreeLimit   = 2000
 	maxWorkbenchTreeLimit       = 5000
-	defaultWorkbenchPreviewSize = 256 * 1024
+	defaultWorkbenchPreviewSize = core.MaxPreviewFileBytes
 	defaultWorkbenchSearchLimit = 200
 	maxWorkbenchSearchLimit     = 1000
 	maxWorkbenchDiffBytes       = 256 * 1024
@@ -102,26 +104,88 @@ func (s *WorkbenchDomainService) WorkbenchFilesTree(ctx context.Context, req app
 	if limit > maxWorkbenchTreeLimit {
 		limit = maxWorkbenchTreeLimit
 	}
-	filter := strings.ToLower(strings.TrimSpace(req.Filter))
-	if filter != "" {
+	rawFilter := strings.TrimSpace(req.Filter)
+	filter := strings.ToLower(rawFilter)
+	if filter != "" || req.Flat {
 		allFiles, err := backend.ListFiles(ctx, root)
 		if err != nil {
 			return appport.FilesTreeResult{}, mapWorkbenchBackendErr(err)
 		}
-		entries := make([]appport.FilesTreeEntry, 0, min(len(allFiles), limit))
-		truncated := false
-		for _, rel := range allFiles {
-			if !strings.Contains(strings.ToLower(rel), filter) {
-				continue
+		normalizeFile := func(raw string) (abs, relSlash string) {
+			cleaned := filepath.Clean(raw)
+			if filepath.IsAbs(cleaned) {
+				abs = cleaned
+				if r, rErr := filepath.Rel(root, abs); rErr == nil && !strings.HasPrefix(r, "..") {
+					relSlash = filepath.ToSlash(r)
+				} else {
+					relSlash = filepath.ToSlash(cleaned)
+				}
+				return abs, relSlash
 			}
-			if len(entries) >= limit {
-				truncated = true
-				break
+			relSlash = filepath.ToSlash(cleaned)
+			abs = filepath.Join(root, filepath.FromSlash(relSlash))
+			return abs, relSlash
+		}
+		if filter == "" {
+			entries := make([]appport.FilesTreeEntry, 0, min(len(allFiles), limit))
+			truncated := len(allFiles) > limit
+			for _, raw := range allFiles {
+				if len(entries) >= limit {
+					break
+				}
+				abs, relSlash := normalizeFile(raw)
+				entries = append(entries, appport.FilesTreeEntry{
+					Path:    abs,
+					RelPath: relSlash,
+					Name:    relSlash,
+					Depth:   0,
+					Dir:     false,
+				})
 			}
+			return appport.FilesTreeResult{
+				WorkspaceID:  wsID,
+				WorkspaceRef: wsRef,
+				Root:         root,
+				Entries:      entries,
+				Truncated:    truncated,
+			}, nil
+		}
+		type scoredFile struct {
+			abs   string
+			rel   string
+			score int
+		}
+		fq := fuzzy.Prepare(rawFilter)
+		scored := make([]scoredFile, 0, min(len(allFiles), limit))
+		for _, raw := range allFiles {
+			abs, relSlash := normalizeFile(raw)
+			if fq.Possible(relSlash) {
+				if res := fq.Score(relSlash, true); res.Matched {
+					scored = append(scored, scoredFile{abs: abs, rel: relSlash, score: res.Score})
+					continue
+				}
+			}
+			if strings.Contains(strings.ToLower(relSlash), filter) {
+				scored = append(scored, scoredFile{abs: abs, rel: relSlash, score: 0})
+			}
+		}
+		sort.SliceStable(scored, func(i, j int) bool {
+			if scored[i].score != scored[j].score {
+				return scored[i].score > scored[j].score
+			}
+			if len(scored[i].rel) != len(scored[j].rel) {
+				return len(scored[i].rel) < len(scored[j].rel)
+			}
+			return scored[i].rel < scored[j].rel
+		})
+		truncated := len(scored) > limit
+		n := min(len(scored), limit)
+		entries := make([]appport.FilesTreeEntry, 0, n)
+		for i := 0; i < n; i++ {
 			entries = append(entries, appport.FilesTreeEntry{
-				Path:    filepath.Join(root, filepath.FromSlash(rel)),
-				RelPath: filepath.ToSlash(rel),
-				Name:    filepath.ToSlash(rel),
+				Path:    scored[i].abs,
+				RelPath: scored[i].rel,
+				Name:    scored[i].rel,
 				Depth:   0,
 				Dir:     false,
 			})

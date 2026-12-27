@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-
 	"strings"
 
 	"dodo/internal/appport"
@@ -11,7 +10,6 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	uirt "dodo/internal/ui/runtime"
-	"github.com/gdamore/tcell/v3"
 )
 
 type agentCfgTab uint8
@@ -45,6 +43,7 @@ const (
 	agentCfgFormModel
 	agentCfgFormAPIKey
 	agentCfgFormMCP
+	agentCfgFormMCPSecret
 	agentCfgFormSkillDir
 	agentCfgFormWebProvider
 	agentCfgFormSafetyVal
@@ -94,6 +93,42 @@ type agentCfgState struct {
 	modelFilter       *inputbuf.TextInput
 	modelFilterActive bool
 	mcpLive           map[string]appport.MCPServerStatusInfo
+	mcpSecrets        *mcpSecretsModalState
+	mcpDetail         *mcpDetailModalState
+}
+
+type mcpSecretRow struct {
+	id     string // "rebind" | "key:<name>" | "add" | "clear"
+	label  string
+	detail string
+	badge  string
+	tone   kit.BadgeTone
+	key    string
+}
+
+type mcpSecretsModalState struct {
+	bindingKey string
+	serverID   string
+	source     string
+	target     string
+	rebind     bool
+	rows       []mcpSecretRow
+	selected   int
+	scroll     int
+	modal      *kit.Modal
+}
+
+type mcpSecretRowHit struct {
+	index int
+}
+
+type mcpDetailModalState struct {
+	serverID string
+	source   string
+	title    string
+	lines    []string
+	scroll   int
+	modal    *kit.Modal
 }
 
 type remoteModelPickerState struct {
@@ -190,6 +225,8 @@ func (m *Model) openAgentConfigOverlay(tab agentCfgTab) uirt.Cmd {
 	m.cfgOverlay.formKind = agentCfgFormNone
 	m.cfgOverlay.draftModels = draftSelection{}
 	m.cfgOverlay.remote = nil
+	m.cfgOverlay.mcpSecrets = nil
+	m.cfgOverlay.mcpDetail = nil
 	m.cfgOverlay.modelFilterActive = false
 	m.cfgOverlay.loading = true
 	m.rebuildAgentCfgRows()
@@ -204,6 +241,8 @@ func (m *Model) closeAgentConfigOverlay() {
 	m.cfgOverlay.formKind = agentCfgFormNone
 	m.cfgOverlay.draftModels = draftSelection{}
 	m.cfgOverlay.remote = nil
+	m.cfgOverlay.mcpSecrets = nil
+	m.cfgOverlay.mcpDetail = nil
 	m.cfgOverlay.modelFilterActive = false
 	m.composerFocused = true
 	m.composer.Focused = true
@@ -240,11 +279,35 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		}
 		m.cfgOverlay.eco = ev.eco
 		m.cfgOverlay.hasEco = true
+		wasEco := m.ecoLoaded
+		prefsChanged := !wasEco ||
+			m.showToolArgs != ev.eco.ShowToolArgs ||
+			m.showTimestamps != ev.eco.ShowTimestamps ||
+			m.showTokenSpeed != ev.eco.ShowTokenSpeed
+		m.ecoLoaded = true
+		m.showToolArgs = ev.eco.ShowToolArgs
+		m.showTimestamps = ev.eco.ShowTimestamps
+		m.showTokenSpeed = ev.eco.ShowTokenSpeed
 		if ev.eco.ThinkingDisplay != "" && ev.eco.ThinkingDisplay != m.depth.thinkingDisplay {
 			m.depth.thinkingDisplay = ev.eco.ThinkingDisplay
+			prefsChanged = true
+		}
+		if ev.eco.AutoVerify != "" {
+			m.depth.autoVerify = ev.eco.AutoVerify
+		}
+		if ev.eco.GoalMaxIterations > 0 {
+			m.depth.goalMaxIters = ev.eco.GoalMaxIterations
+		}
+		if ev.eco.LoopDefaultMaxIters > 0 {
+			m.depth.loopMaxIters = ev.eco.LoopDefaultMaxIters
+		}
+		if prefsChanged {
 			m.invalidateAllCards()
 		}
 		m.rebuildAgentCfgRows()
+		if m.cfgOverlay.mcpSecrets != nil {
+			m.refreshMCPSecretsModal()
+		}
 		if ev.op != "" && ev.op != "load" {
 			m.setNotice("Updated "+ev.op, kit.ToneSuccess, ctx)
 			if m.config != nil {
@@ -471,260 +534,4 @@ func (m *Model) handleAgentCfgMsg(msg uirt.Msg, ctx pane.Context) (uirt.Cmd, boo
 		return nil, true
 	}
 	return nil, false
-}
-
-func (m *Model) handleAgentCfgKey(ev *tcell.EventKey, ctx pane.Context) uirt.Cmd {
-	if m.cfgOverlay.confirm != nil {
-		return m.handleAgentCfgConfirmResult(m.cfgOverlay.confirm.HandleKey(ev), ctx)
-	}
-	if m.cfgOverlay.remote != nil {
-		return m.handleRemoteModelPickerKey(ev, ctx)
-	}
-	if m.cfgOverlay.form != nil {
-		res := m.cfgOverlay.form.HandleKey(ev)
-		return m.finishAgentCfgForm(res, ctx)
-	}
-	if m.cfgOverlay.presetPicker != nil {
-		return m.handleProviderPresetPickerKey(ev, ctx)
-	}
-	name := kit.NormalizeKey(ev)
-	if m.cfgOverlay.tab == agentCfgModels && m.cfgOverlay.modelFilterActive {
-		if m.cfgOverlay.modelFilter == nil {
-			m.cfgOverlay.modelFilter = &inputbuf.TextInput{}
-		}
-		switch name {
-		case "escape":
-			if m.cfgOverlay.modelFilter.Value() != "" {
-				m.cfgOverlay.modelFilter.SetValue("")
-				m.cfgOverlay.selected = 0
-				m.cfgOverlay.scroll = 0
-				m.rebuildAgentCfgRows()
-			}
-			m.cfgOverlay.modelFilterActive = false
-			return nil
-		case "enter":
-			m.cfgOverlay.modelFilterActive = false
-			return nil
-		case "up", "ctrl+p":
-			if m.cfgOverlay.selected > 0 {
-				m.cfgOverlay.selected--
-			}
-			return nil
-		case "down", "ctrl+n":
-			if m.cfgOverlay.selected+1 < len(m.cfgOverlay.rows) {
-				m.cfgOverlay.selected++
-			}
-			return nil
-		default:
-			if _, changed := m.cfgOverlay.modelFilter.HandleKey(ev, name); changed {
-				m.cfgOverlay.selected = 0
-				m.cfgOverlay.scroll = 0
-				m.rebuildAgentCfgRows()
-			}
-			return nil
-		}
-	}
-	switch name {
-	case "escape", "q":
-		if name == "escape" && m.cfgOverlay.tab == agentCfgModels && m.cfgOverlay.modelFilter != nil && m.cfgOverlay.modelFilter.Value() != "" {
-			m.cfgOverlay.modelFilter.SetValue("")
-			m.cfgOverlay.selected = 0
-			m.cfgOverlay.scroll = 0
-			m.rebuildAgentCfgRows()
-			return nil
-		}
-		m.closeAgentConfigOverlay()
-		return nil
-	case "/":
-		if m.cfgOverlay.tab == agentCfgModels {
-			if m.cfgOverlay.modelFilter == nil {
-				m.cfgOverlay.modelFilter = &inputbuf.TextInput{}
-			}
-			m.cfgOverlay.modelFilterActive = true
-			return nil
-		}
-	case "1", "2", "3", "4", "5", "6":
-		idx := int(name[0] - '1')
-		if idx >= 0 && idx < len(agentCfgTabs) {
-			m.cfgOverlay.tab = agentCfgTabs[idx].tab
-			m.cfgOverlay.selected = 0
-			m.cfgOverlay.scroll = 0
-			m.cfgOverlay.modelFilterActive = false
-			m.rebuildAgentCfgRows()
-		}
-		return nil
-	case "tab", "right", "l":
-		m.cfgOverlay.tab = agentCfgTab((int(m.cfgOverlay.tab) + 1) % len(agentCfgTabs))
-		m.cfgOverlay.selected = 0
-		m.cfgOverlay.scroll = 0
-		m.cfgOverlay.modelFilterActive = false
-		m.rebuildAgentCfgRows()
-		return nil
-	case "shift+tab", "left", "h":
-		m.cfgOverlay.tab = agentCfgTab((int(m.cfgOverlay.tab) + len(agentCfgTabs) - 1) % len(agentCfgTabs))
-		m.cfgOverlay.selected = 0
-		m.cfgOverlay.scroll = 0
-		m.cfgOverlay.modelFilterActive = false
-		m.rebuildAgentCfgRows()
-		return nil
-	case "j", "down":
-		if m.cfgOverlay.selected+1 < len(m.cfgOverlay.rows) {
-			m.cfgOverlay.selected++
-		}
-		return nil
-	case "k", "up":
-		if m.cfgOverlay.selected > 0 {
-			m.cfgOverlay.selected--
-		}
-		return nil
-	case "a":
-		return m.openAgentCfgAddForm(ctx)
-	case "e":
-		return m.openAgentCfgEditSelected(ctx)
-	case "d", "delete":
-		return m.deleteAgentCfgSelected(ctx)
-	case "f":
-		return m.fetchAgentCfgRemoteModels(ctx)
-	case "t":
-		if m.cfgOverlay.tab == agentCfgProviders {
-			return m.testSelectedProviderCmd(ctx)
-		}
-	case "x":
-		if m.cfgOverlay.tab == agentCfgProviders {
-			return m.toggleSelectedProviderDisabledCmd(ctx)
-		}
-	case "s":
-		if m.cfgOverlay.tab == agentCfgModels {
-			return m.syncSelectedProviderModelsCmd(ctx)
-		}
-	case "r":
-		if m.cfgOverlay.tab == agentCfgMCP && m.cfgOverlay.selected < len(m.cfgOverlay.rows) {
-			row := m.cfgOverlay.rows[m.cfgOverlay.selected]
-			if strings.HasPrefix(row.id, "mcp:") && row.id != "mcp:empty" {
-				return m.reconnectMCPCmd(strings.TrimPrefix(row.id, "mcp:"))
-			}
-		}
-		return m.reloadAgentCfgCmd("load")
-	case "enter", "space":
-		return m.activateAgentCfgSelected(ctx)
-	}
-	return nil
-}
-
-func (m *Model) handleAgentCfgMouse(ev *tcell.EventMouse, primaryPressed bool, ctx pane.Context) uirt.Cmd {
-	btns := ev.Buttons()
-	if m.cfgOverlay.waitRelease {
-		if btns&tcell.ButtonPrimary == 0 {
-			m.cfgOverlay.waitRelease = false
-		}
-		return nil
-	}
-	if m.cfgOverlay.confirm != nil {
-		return m.handleAgentCfgConfirmResult(m.cfgOverlay.confirm.HandleMouse(ev, m.lastHits), ctx)
-	}
-	if m.cfgOverlay.remote != nil {
-		rp := m.cfgOverlay.remote
-		filtered := m.filteredRemoteModels(rp)
-		if btns&tcell.WheelUp != 0 {
-			if rp.selected > 0 {
-				rp.selected--
-			}
-			return nil
-		}
-		if btns&tcell.WheelDown != 0 {
-			if rp.selected+1 < len(filtered) {
-				rp.selected++
-			}
-			return nil
-		}
-		if !primaryPressed || m.lastHits == nil {
-			return nil
-		}
-		x, y := ev.Position()
-		if target, ok := m.lastHits.Hit(x, y); ok {
-			if d, ok := target.Data.(remoteModelRowHit); ok && d.index >= 0 && d.index < len(filtered) {
-				rp.selected = d.index
-				id := filtered[d.index].ID
-				rp.checked[id] = !rp.checked[id]
-				return nil
-			}
-		}
-		if rp.modal != nil && rp.modal.HandleMouse(ev, m.lastHits) {
-			m.cfgOverlay.remote = nil
-		}
-		return nil
-	}
-	if m.cfgOverlay.form != nil {
-		return m.finishAgentCfgForm(m.cfgOverlay.form.HandleMouse(ev, m.lastHits), ctx)
-	}
-	if m.cfgOverlay.presetPicker != nil {
-		return m.handleProviderPresetPickerMouse(ev, ctx)
-	}
-	if btns&tcell.WheelUp != 0 {
-		if m.cfgOverlay.selected > 0 {
-			m.cfgOverlay.selected--
-		}
-		return nil
-	}
-	if btns&tcell.WheelDown != 0 {
-		if m.cfgOverlay.selected+1 < len(m.cfgOverlay.rows) {
-			m.cfgOverlay.selected++
-		}
-		return nil
-	}
-	if !primaryPressed || m.lastHits == nil {
-		return nil
-	}
-	x, y := ev.Position()
-	target, ok := m.lastHits.Hit(x, y)
-	if !ok {
-		return nil
-	}
-	switch d := target.Data.(type) {
-	case agentCfgTabHit:
-		m.cfgOverlay.tab = d.tab
-		m.cfgOverlay.selected = 0
-		m.cfgOverlay.scroll = 0
-		m.cfgOverlay.modelFilterActive = false
-		m.rebuildAgentCfgRows()
-		return nil
-	case agentCfgRowHit:
-		if d.index >= 0 && d.index < len(m.cfgOverlay.rows) {
-			m.cfgOverlay.selected = d.index
-			return m.activateAgentCfgSelected(ctx)
-		}
-		return nil
-	case agentCfgActionHit:
-		switch d.action {
-		case "add":
-			return m.openAgentCfgAddForm(ctx)
-		case "fetch":
-			return m.fetchAgentCfgRemoteModels(ctx)
-		case "test":
-			return m.testSelectedProviderCmd(ctx)
-		case "sync":
-			return m.syncSelectedProviderModelsCmd(ctx)
-		case "close":
-			m.closeAgentConfigOverlay()
-		}
-		return nil
-	}
-	if m.cfgOverlay.modal != nil && m.cfgOverlay.modal.HandleMouse(ev, m.lastHits) {
-		m.closeAgentConfigOverlay()
-	}
-	return nil
-}
-
-func boolOnOff(v bool) string {
-	if v {
-		return "ON"
-	}
-	return "OFF"
-}
-
-func boolTone(v bool) kit.BadgeTone {
-	if v {
-		return kit.ToneSuccess
-	}
-	return kit.ToneNeutral
 }

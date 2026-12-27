@@ -636,13 +636,13 @@ func TestWaveAFilesPreviewSearchMarkdownVisualSelectAndAgentSend(t *testing.T) {
 	}
 	th.SendKey(tcell.KeyEsc, 0, tcell.ModNone) // clears preview search
 
-	// 3. Visual line select ('v' + 'j') + '@' sends @main.go:1-2 to Agent; 'Y' copies full file.
+	// 3. Visual line select ('v' + 'j') + '@' sends @main.go:L1-L2 to Agent; 'Y' copies full file.
 	th.SendKey(tcell.KeyRune, 'g', tcell.ModNone)
 	th.SendKey(tcell.KeyRune, 'v', tcell.ModNone)
 	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
 	th.SendKey(tcell.KeyRune, '@', tcell.ModNone)
-	if len(sentToAgent) != 1 || sentToAgent[0] != "@main.go:1-2" {
-		t.Fatalf("expected @main.go:1-2 sent to Agent, got %v", sentToAgent)
+	if len(sentToAgent) != 1 || sentToAgent[0] != "@main.go:L1-L2" {
+		t.Fatalf("expected @main.go:L1-L2 sent to Agent, got %v", sentToAgent)
 	}
 	th.SendKey(tcell.KeyRune, 'Y', tcell.ModShift)
 	if len(adapter.copied) == 0 || !strings.Contains(adapter.copied[len(adapter.copied)-1], "package main") {

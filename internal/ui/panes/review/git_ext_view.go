@@ -1,6 +1,7 @@
 package review
 
 import (
+	"fmt"
 	"strings"
 
 	"dodo/internal/appport"
@@ -83,7 +84,7 @@ func (m *Model) finishGitExtForm(res kit.FormResult, wsID int, ctx pane.Context)
 	case extModalStashPush:
 		return m.gitStashActionCmd(wsID, appport.GitStashRequest{WorkspaceID: wsID, Op: "push", Message: strings.TrimSpace(res.Values["message"])})
 	case extModalMerge:
-		return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "merge", Ref: strings.TrimSpace(res.Values["ref"])})
+		return m.gitSyncCmdCtx(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "merge", Ref: strings.TrimSpace(res.Values["ref"])}, ctx)
 	case extModalCreatePR:
 		return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{
 			WorkspaceID: wsID, Op: "create",
@@ -125,7 +126,17 @@ func (m *Model) finishGitExtForm(res kit.FormResult, wsID int, ctx pane.Context)
 	case extModalJumpPR:
 		num := parsePositiveNumber(res.Values["number"])
 		m.gitExt.prUserPicked = true
+		m.gitExt.prPinnedNum = num
 		m.gitExt.prShowDiff = false
+		for i, pr := range m.gitExt.prs {
+			if pr.Number == num {
+				m.gitExt.prSel = i
+				if m.gitExt.prList != nil {
+					m.gitExt.prList.Select(i)
+				}
+				break
+			}
+		}
 		return m.gitPRActionCmd(wsID, appport.GitPRActionRequest{WorkspaceID: wsID, Op: "view", Number: num})
 	case extModalCreateIssue:
 		return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{
@@ -145,6 +156,16 @@ func (m *Model) finishGitExtForm(res kit.FormResult, wsID int, ctx pane.Context)
 		})
 	case extModalJumpIssue:
 		num := parsePositiveNumber(res.Values["number"])
+		m.gitExt.issuePinnedNum = num
+		for i, is := range m.gitExt.issues {
+			if is.Number == num {
+				m.gitExt.issueSel = i
+				if m.gitExt.issueList != nil {
+					m.gitExt.issueList.Select(i)
+				}
+				break
+			}
+		}
 		return m.gitIssueActionCmd(wsID, appport.GitIssueActionRequest{WorkspaceID: wsID, Op: "view", Number: num})
 	}
 	_ = ctx
@@ -185,6 +206,14 @@ func (m *Model) openCreatePRModal() {
 }
 
 func (m *Model) openReviewPRModal(num int) {
+	m.openReviewPRModalCtx(num, pane.Context{})
+}
+
+func (m *Model) openReviewPRModalCtx(num int, ctx pane.Context) {
+	if pr, ok := m.selectedPRSummary(); ok && pr.Number == num && pr.State != "" && !strings.EqualFold(pr.State, "OPEN") {
+		m.setBanner(kit.ToneWarning, fmt.Sprintf("PR #%d is %s — only open PRs can be reviewed", num, pr.State), false, ctx)
+		return
+	}
 	fm := kit.NewFormModal(m.paneUID+":comment_pr", "Review / Comment PR")
 	fm.MultilineNewlineOnEnter = true
 	fm.Open("Review PR", "Submit", []kit.FormField{
@@ -196,6 +225,14 @@ func (m *Model) openReviewPRModal(num int) {
 }
 
 func (m *Model) openMergePRModal(num int) {
+	m.openMergePRModalCtx(num, pane.Context{})
+}
+
+func (m *Model) openMergePRModalCtx(num int, ctx pane.Context) {
+	if pr, ok := m.selectedPRSummary(); ok && pr.Number == num && pr.State != "" && !strings.EqualFold(pr.State, "OPEN") {
+		m.setBanner(kit.ToneWarning, fmt.Sprintf("PR #%d is %s — only open PRs can be merged", num, pr.State), false, ctx)
+		return
+	}
 	fm := kit.NewFormModal(m.paneUID+":merge_pr", "Merge PR")
 	fm.Open("Merge Pull Request", "Merge PR", []kit.FormField{
 		{ID: "method", Label: "Merge Method", Kind: kit.FieldSelect, Options: []string{"squash", "merge", "rebase"}, Value: "squash"},

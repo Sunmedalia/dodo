@@ -11,7 +11,7 @@ import (
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
-	"dodo/internal/ui/store"
+
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -93,12 +93,16 @@ const (
 	modalAdminPicker
 	modalPausedRounds
 	modalHelp
+	modalManageMembers
+	modalHistory
+	modalPasteEdit
 	modalConfirmClear
 	modalConfirmArchive
 	modalConfirmDelete
 	modalConfirmRemoveMember
 	modalConfirmRetryDispatch
 	modalConfirmExportOverwrite
+	modalConfirmTask
 	modalContextMenu
 )
 
@@ -121,6 +125,28 @@ type popupItem struct {
 	insert    string
 	directRun bool
 	filePath  string
+	matches   []int
+	section   bool
+}
+
+type groupCmdCategorySpec struct {
+	key   string
+	title string
+}
+
+var groupCmdCategories = []groupCmdCategorySpec{
+	{"chat", "Chat & Dispatch"},
+	{"review", "Review & Decisions"},
+	{"members", "Members & Control"},
+	{"group", "Group & History"},
+}
+
+type pendingTaskConfirm struct {
+	agentID   string
+	roundRoot int64
+	rootCode  string
+	spec      string
+	decisions []appport.GroupMessageSummary
 }
 
 type groupSlashSpec struct {
@@ -216,20 +242,31 @@ type Model struct {
 	modelCatalogs   map[string]appport.GroupMemberModelsResult
 	nativeModels    []string
 
-	hasMoreHistory  bool
-	loadingEarlier  bool
-	historyFromSeq  int64
-	anchorCode      string
-	anchorRowOffset int
+	hasMoreHistory bool
+	loadingEarlier bool
+	historyFromSeq int64
+	anchorCode     string
+	anchorMsgCode  string
+	anchorRowDelta int
+	restoreAnchor  bool
 
 	scope           scopeFilterKind
 	focusedRoundRef string
 	focusedRound    *appport.GroupRound
+	latestRound     *appport.GroupRound
 	filterSender    string
 	searchQuery     string
 	replyToCode     string
 	drafts          map[string]groupDraft
 	lastSubmitted   string
+
+	// Persistent composer history & clipboard.
+	workspaceRoot   string
+	historyPath     string
+	historyScope    string
+	historyLoaded   bool
+	clipboardTextFn func() (string, error)
+	pasteEditID     int
 
 	// Workspace file autocomplete cache & MRU.
 	fileEntries     []appport.FilesTreeEntry
@@ -238,24 +275,32 @@ type Model struct {
 	lastFileQuery   string
 
 	// Right rail state.
-	membersPref     int // 0=auto, 1=shown, -1=hidden
-	railTab         railTabKind
-	railWidth       int
-	draggingRail    bool
-	railDivX        int
-	railFilter      string
-	railFilterFocus bool
-	railListScroll  int
-	selectedManage  int
+	membersPref       int // 0=auto, 1=shown, -1=hidden
+	railTab           railTabKind
+	railWidth         int
+	draggingRail      bool
+	railDivX          int
+	railFilter        string
+	railFilterFocus   bool
+	railListScroll    int
+	railTotalH        int
+	railViewH         int
+	railScrollbarRect layout.Rect
+	draggingRailSB    bool
+	selectedManage    int
 
-	focus            focusArea
-	timelineScroll   int
-	followBottom     bool
-	ensureSelVisible bool
-	selectedMsg      int
-	memberList       *kit.VirtualList
-	composer         *kit.MultilineComposer
-	mdCache          *kit.MarkdownCache
+	focus                 focusArea
+	timelineScroll        int
+	lastTimelineTotal     int
+	lastTimelineViewH     int
+	timelineScrollbarRect layout.Rect
+	draggingTimelineSB    bool
+	followBottom          bool
+	ensureSelVisible      bool
+	selectedMsg           int
+	memberList            *kit.VirtualList
+	composer              *kit.MultilineComposer
+	mdCache               *kit.MarkdownCache
 
 	// Autocomplete popup for @alias / @file / /command inside composer.
 	popupOpen     bool
@@ -273,8 +318,12 @@ type Model struct {
 	pendingEditMember     *appport.GroupMemberSummary
 	pendingRemoveMember   *appport.GroupMemberSummary
 	pendingRetryDispatch  *appport.GroupDispatch
-	pendingExportPath     string
-	pendingExportMarkdown string
+	pendingRetryMsg       *appport.GroupMessageSummary
+	pendingTask           *pendingTaskConfirm
+	exportGeneration      uint64
+	wakingGroups          map[string]bool
+	autoCreatedDefault    bool
+	reopenSwitcherPending bool
 
 	noticeText    string
 	noticeTone    kit.BadgeTone
@@ -323,6 +372,7 @@ func New(
 		drafts:        make(map[string]groupDraft),
 		historyDisp:   make(map[string][]appport.GroupDispatch),
 		modelCatalogs: make(map[string]appport.GroupMemberModelsResult),
+		wakingGroups:  make(map[string]bool),
 		followBottom:  true,
 		selectedMsg:   -1,
 		hits:          render.NewHitMap(),
@@ -344,7 +394,7 @@ func (m *Model) SetBoundGroupID(groupID string) {
 	groupID = strings.TrimSpace(groupID)
 	m.boundGroupID = groupID
 	if groupID != "" && m.activeGroupID == "" {
-		m.activeGroupID = groupID
+		m.setActiveGroupID(groupID)
 	}
 }
 
@@ -378,7 +428,7 @@ func (m *Model) Init() runtime.Cmd {
 		return nil
 	}
 	m.initialized = true
-	return runtime.Batch(m.loadGroupsCmd(), m.loadPresetsCmd())
+	return runtime.Batch(m.loadGroupsCmd(), m.loadPresetsCmd(), m.loadWorkspaceRootCmd())
 }
 
 // Kind returns "group".
@@ -467,7 +517,8 @@ func (m *Model) FooterHints() []pane.Hint {
 			{Key: "Enter", Label: "Send"},
 			{Key: "@", Label: "Mention/File"},
 			{Key: "/", Label: "Commands"},
-			{Key: "Esc", Label: "Browse"},
+			{Key: "Tab", Label: "Browse"},
+			{Key: "Ctrl+R", Label: "History"},
 		}
 	}
 	return []pane.Hint{
@@ -481,207 +532,20 @@ func (m *Model) FooterHints() []pane.Hint {
 	}
 }
 
-// Update handles MVU messages and returns async commands.
-func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
+// ClaimsCtrlP reports whether the Group pane currently owns Ctrl+P for an
+// active autocomplete popup or modal picker (so shell Quick Open yields).
+func (m *Model) ClaimsCtrlP() bool {
 	if m == nil {
-		return nil
+		return false
 	}
-	if ctx.Width > 0 {
-		m.lastWidth = ctx.Width
-	}
-	if ctx.Height > 0 {
-		m.lastHeight = ctx.Height
-	}
-	m.lastNow = time.Now()
-
-	var initCmd runtime.Cmd
-	if !m.initialized {
-		m.initialized = true
-		initCmd = runtime.Batch(m.loadGroupsCmd(), m.loadPresetsCmd())
-	}
-
-	var cmd runtime.Cmd
-	switch ev := msg.(type) {
-	case groupsLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			cmd = m.handleGroupsLoaded(ev, ctx)
-		}
-	case groupDetailLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			cmd = m.handleDetailLoaded(ev, ctx)
-		}
-	case groupEarlierLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			m.handleEarlierLoaded(ev, ctx)
-		}
-	case groupDispatchesLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			m.handleDispatchesLoaded(ev)
-		}
-	case groupLiveStateLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			cmd = m.handleLiveStateLoaded(ev)
-		}
-	case runtime.FrameTickMsg:
-		cmd = m.handleFrameTick(ev.Now)
-	case groupRoundLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			m.handleRoundLoaded(ev, ctx)
-		}
-	case groupRecentRoundsLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			m.handleRecentRoundsLoaded(ev, ctx)
-		}
-	case groupSearchLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			m.handleSearchLoaded(ev, ctx)
-		}
-	case groupDecisionsLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			m.handleDecisionsLoaded(ev, ctx)
-		}
-	case groupPresetsLoadedMsg:
-		if ev.paneUID == m.paneUID && ev.err == nil {
-			m.presets = ev.presets
-			m.refreshPresetsModalIfOpen()
-		}
-	case groupCandidatesLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			m.handleCandidatesLoaded(ev, ctx)
-		}
-	case groupMemberModelsLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			m.handleMemberModelsLoaded(ev)
-		}
-	case groupNativeModelsLoadedMsg:
-		if ev.paneUID == m.paneUID && ev.err == nil {
-			m.nativeModels = ev.models
-			m.applyNativeModelsToOpenForm()
-		}
-	case groupFilesLoadedMsg:
-		if ev.paneUID == m.paneUID && ev.seq == m.filesSeq && ev.err == nil {
-			m.fileEntries = ev.res.Entries
-			m.fileEntriesRoot = ev.res.Root
-			if m.focus == focusComposer {
-				m.syncTriggers()
-			}
-		}
-	case groupExportLoadedMsg:
-		if ev.paneUID == m.paneUID {
-			m.handleExportLoaded(ev, ctx)
-		}
-	case groupActionDoneMsg:
-		if ev.paneUID == m.paneUID {
-			cmd = m.handleActionDone(ev, ctx)
-		}
-	case SelectGroupMsg:
-		if (ev.PaneUID == "" || ev.PaneUID == m.paneUID) && ev.GroupID != "" {
-			cmd = m.switchActiveGroup(ev.GroupID, ctx)
-		}
-	case pane.InsertTextMsg:
-		if ev.PaneUID == "" || ev.PaneUID == m.paneUID {
-			m.focus = focusComposer
-			m.composer.Focused = true
-			if ins := strings.TrimSpace(ev.Text); ins != "" {
-				m.composer.Insert(ins + " ")
-				cmd = m.syncTriggersCmd()
-			}
-		}
-	case store.EventEnvelopeMsg:
-		cmd = m.handleEventEnvelope(ev, ctx)
-	case pane.FocusActionMsg:
-		if ev.PaneUID == "" || ev.PaneUID == m.paneUID {
-			cmd = m.handleFocusAction(ev.Action, ctx)
-		}
-	case runtime.KeyMsg:
-		if ev.EventKey != nil {
-			cmd = m.handleKey(ev.EventKey, ctx)
-		}
-	case runtime.PasteMsg:
-		cmd = m.handlePaste(ev.Text)
-	case runtime.MouseMsg:
-		if ev.EventMouse != nil {
-			cmd = m.handleMouse(ev.EventMouse, ctx)
-		}
-	case runtime.ResizeMsg:
-		if ev.Width > 0 {
-			m.lastWidth = ev.Width
-		}
-		if ev.Height > 0 {
-			m.lastHeight = ev.Height
-		}
-	}
-	return runtime.Batch(initCmd, cmd)
+	return m.popupOpen || m.activeModal != modalNone
 }
 
-func (m *Model) handleEventEnvelope(ev store.EventEnvelopeMsg, ctx pane.Context) runtime.Cmd {
-	if !ev.Event.NeedsResync() && !strings.HasPrefix(ev.Event.Type, "group.") {
-		return nil
+// SelectionViewport returns the timeline viewport bounds above the composer
+// and beside the members rail so shell drag-selection clips cleanly.
+func (m *Model) SelectionViewport() layout.Rect {
+	if m == nil {
+		return layout.Rect{}
 	}
-	t := ev.Event.Type
-	gid := strings.TrimSpace(ev.Event.GroupID)
-	needList := ev.Event.NeedsResync() || t == "group.created" || t == "group.deleted" || t == "group.updated" || t == "group.member" || gid == ""
-	needDetail := m.activeGroupID != "" && (ev.Event.NeedsResync() || gid == "" || gid == m.activeGroupID)
-	var cmds []runtime.Cmd
-	if needList {
-		cmds = append(cmds, m.loadGroupsCmd())
-	}
-	if needDetail {
-		cmds = append(cmds, m.loadDetailCmd(m.activeGroupID))
-		if m.focusedRoundRef != "" {
-			cmds = append(cmds, m.loadRoundCmd(m.activeGroupID, m.focusedRoundRef))
-		}
-		if t == "group.dispatch" || t == "group.message" {
-			cmds = append(cmds, m.loadLiveStateCmd(m.activeGroupID))
-		}
-	}
-	_ = ctx
-	return runtime.Batch(cmds...)
-}
-
-func (m *Model) handleFocusAction(action string, ctx pane.Context) runtime.Cmd {
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "focus_composer":
-		m.focus = focusComposer
-		m.composer.Focused = true
-	case "search":
-		return m.openSearchModalCmd("")
-	case "members":
-		return m.openManageMembersTab(ctx)
-	case "policy":
-		m.openPolicyModal(ctx)
-	case "topic":
-		m.openEditTopicModal()
-	case "switch":
-		m.openSwitchGroupPicker()
-	case "add_member":
-		return m.openAddMemberPickerCmd(ctx)
-	case "decisions":
-		return m.openDecisionsModalCmd()
-	case "help":
-		m.openHelpModal()
-	}
-	return nil
-}
-
-func (m *Model) handlePaste(text string) runtime.Cmd {
-	switch m.activeModal {
-	case modalCreateGroup, modalEditTopic, modalAddMemberConfig, modalEditMember, modalPolicy, modalGoal, modalCouncil, modalTask, modalRecordDecision:
-		if m.formModal != nil {
-			m.formModal.HandlePaste(text)
-		}
-	case modalSwitchGroup, modalAddMember, modalSearch, modalRounds, modalDecisions, modalPresets, modalSummarize, modalRetryPicker, modalRemovePicker, modalAdminPicker, modalPausedRounds, modalHelp:
-		if m.picker != nil && m.picker.Input.Insert(text) {
-			if m.activeModal == modalSearch {
-				return m.searchMessagesCmd(m.activeGroupID, m.picker.Input.Value())
-			}
-			m.picker.Refilter()
-		}
-	case modalNone:
-		if m.focus == focusComposer {
-			m.composer.HandlePaste(text)
-			return m.syncTriggersCmd()
-		}
-	}
-	return nil
+	return m.timelineRect
 }

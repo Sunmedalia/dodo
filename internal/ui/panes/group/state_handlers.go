@@ -27,42 +27,66 @@ const (
 	msgCatSystemQuiet
 )
 
-func classifyGroupMessage(m appport.GroupMessageSummary) msgCategory {
+func buildIntentMap(msgs []appport.GroupMessageSummary) map[string]string {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(msgs))
+	for _, m := range msgs {
+		if m.Code != "" && m.Intent != "" {
+			out[m.Code] = strings.ToLower(strings.TrimSpace(m.Intent))
+		}
+	}
+	return out
+}
+
+func classifyGroupMessage(m appport.GroupMessageSummary, intentByCode map[string]string) msgCategory {
 	intent := strings.ToLower(strings.TrimSpace(m.Intent))
 	sender := strings.ToLower(strings.TrimSpace(m.SenderType))
-	switch {
-	case intent == "decision":
-		return msgCatDecision
-	case intent == "summary":
-		if sender == "agent" {
+	parentIntent := ""
+	if intentByCode != nil && m.ReplyToCode != "" {
+		parentIntent = intentByCode[m.ReplyToCode]
+	}
+	switch sender {
+	case "human", "user", "":
+		switch intent {
+		case "decision":
+			return msgCatDecision
+		case "summary":
+			return msgCatSummaryTrigger
+		case "goal":
+			return msgCatGoal
+		default:
+			return msgCatHuman
+		}
+	case "system":
+		switch intent {
+		case "task":
+			return msgCatTask
+		case "council":
+			return msgCatCouncilStage
+		case "callback", "goal":
+			return msgCatCallback
+		default:
+			return msgCatSystemQuiet
+		}
+	default:
+		if parentIntent == "summary" || intent == "summary" {
 			return msgCatSummary
 		}
-		return msgCatSummaryTrigger
-	case intent == "task":
-		return msgCatTask
-	case intent == "council":
-		if sender == "system" {
-			return msgCatCouncilStage
+		if parentIntent == "critique" || intent == "critique" {
+			return msgCatCritiqueReply
 		}
-		return msgCatHuman
-	case intent == "callback":
-		return msgCatCallback
-	case intent == "goal":
-		return msgCatGoal
-	case intent == "critique" && sender == "agent":
-		return msgCatCritiqueReply
-	case sender == "system":
-		return msgCatSystemQuiet
-	case sender == "agent":
+		if intent == "decision" {
+			return msgCatDecision
+		}
 		return msgCatAgent
-	default:
-		return msgCatHuman
 	}
 }
 
 func isTerminalDispatch(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "replied", "skipped", "timeout", "cancelled", "failed":
+	case "replied", "skipped", "passed", "timeout", "cancelled", "failed":
 		return true
 	default:
 		return false
@@ -76,7 +100,7 @@ func isWinnerCancelledError(errText string) bool {
 
 func isQuietDispatchOutcome(d appport.GroupDispatch) bool {
 	st := strings.ToLower(strings.TrimSpace(d.Status))
-	if st == "skipped" {
+	if st == "skipped" || st == "passed" {
 		return true
 	}
 	return st == "cancelled" && isWinnerCancelledError(d.ErrorText)
@@ -134,13 +158,16 @@ func (m *Model) restoreDraftFor(groupID string) {
 	}
 	m.popupOpen = false
 	m.focusedRound = nil
+	m.latestRound = nil
 	m.loadingEarlier = false
+	m.restoreAnchor = false
 }
 
 func (m *Model) resetGroupViewState() {
 	m.replyToCode = ""
 	m.focusedRoundRef = ""
 	m.focusedRound = nil
+	m.latestRound = nil
 	m.scope = scopeAll
 	m.filterSender = ""
 	m.searchQuery = ""
@@ -148,7 +175,11 @@ func (m *Model) resetGroupViewState() {
 	m.timelineScroll = 0
 	m.followBottom = true
 	m.historyFromSeq = 0
+	m.hasMoreHistory = false
 	m.anchorCode = ""
+	m.anchorMsgCode = ""
+	m.anchorRowDelta = 0
+	m.restoreAnchor = false
 }
 
 func (m *Model) switchActiveGroup(groupRef string, ctx pane.Context) runtime.Cmd {
@@ -168,7 +199,7 @@ func (m *Model) switchActiveGroup(groupRef string, ctx pane.Context) runtime.Cmd
 		return m.loadDetailCmd(target)
 	}
 	m.saveCurrentDraft()
-	m.activeGroupID = target
+	m.setActiveGroupID(target)
 	m.restoreDraftFor(target)
 	var cmds []runtime.Cmd
 	cmds = append(cmds, m.loadDetailCmd(target), m.loadLiveStateCmd(target), m.loadDecisionsCmd(target, "", false, false))
@@ -203,7 +234,7 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 			m.saveCurrentDraft()
 			m.restoreDraftFor("")
 		}
-		m.activeGroupID = ""
+		m.setActiveGroupID("")
 		m.activeGroup = appport.GroupSummary{}
 		m.members = nil
 		m.messages = nil
@@ -211,6 +242,15 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 		m.dispatches = nil
 		m.liveStates = nil
 		m.memberList.SetCount(0)
+		// Auto-create default #general channel on first open when no groups exist.
+		if previous == "" && !m.includeArchived && !m.autoCreatedDefault && m.groupsPort != nil {
+			m.autoCreatedDefault = true
+			return m.createGroupCmd(appport.GroupCreateRequest{
+				Name:        "general",
+				Topic:       "Default agent group channel",
+				WorkspaceID: m.workspaceID,
+			})
+		}
 		return nil
 	}
 	preferred := m.activeGroupID
@@ -220,7 +260,7 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 	found := false
 	for _, g := range m.groups {
 		if g.ID == preferred || strings.EqualFold(g.Name, preferred) {
-			m.activeGroupID = g.ID
+			m.setActiveGroupID(g.ID)
 			m.activeGroup = g
 			found = true
 			break
@@ -231,8 +271,15 @@ func (m *Model) handleGroupsLoaded(msg groupsLoadedMsg, ctx pane.Context) runtim
 			m.saveCurrentDraft()
 			m.restoreDraftFor(m.groups[0].ID)
 		}
-		m.activeGroupID = m.groups[0].ID
+		m.setActiveGroupID(m.groups[0].ID)
 		m.activeGroup = m.groups[0]
+	}
+	if m.reopenSwitcherPending || m.activeModal == modalSwitchGroup {
+		m.reopenSwitcherPending = false
+		m.openSwitchGroupPicker()
+	}
+	if msg.skipDetail && found && previous == m.activeGroupID && len(m.messages) > 0 {
+		return nil
 	}
 	var cmds []runtime.Cmd
 	cmds = append(cmds, m.loadDetailCmd(m.activeGroupID), m.loadLiveStateCmd(m.activeGroupID), m.loadDecisionsCmd(m.activeGroupID, "", false, false))
@@ -254,7 +301,7 @@ func (m *Model) handleDetailLoaded(msg groupDetailLoadedMsg, ctx pane.Context) r
 	}
 	m.activeGroup = msg.res.Group
 	if msg.res.Group.ID != "" {
-		m.activeGroupID = msg.res.Group.ID
+		m.setActiveGroupID(msg.res.Group.ID)
 	}
 	m.members = append([]appport.GroupMemberSummary(nil), msg.res.Members...)
 	m.memberList.SetCount(len(m.filteredRailMembers()))
@@ -273,6 +320,11 @@ func (m *Model) handleDetailLoaded(msg groupDetailLoadedMsg, ctx pane.Context) r
 		if firstSeq > 0 && lastSeq >= firstSeq {
 			cmds = append(cmds, m.loadHistoryDispatchesCmd(m.activeGroupID, firstSeq, lastSeq))
 		}
+		if m.focusedRoundRef == "" {
+			cmds = append(cmds, m.loadLatestRoundCmd(m.activeGroupID))
+		}
+	} else {
+		m.latestRound = nil
 	}
 	if len(m.dispatches) > 0 {
 		m.livePollActive = true
@@ -317,7 +369,10 @@ func (m *Model) handleEarlierLoaded(ev groupEarlierLoadedMsg, ctx pane.Context) 
 	if len(m.messages) > 0 {
 		m.historyFromSeq = m.messages[0].GroupSeq
 	}
-	m.anchorCode = ev.anchorCode
+	if ev.anchorCode != "" {
+		m.anchorMsgCode = ev.anchorCode
+		m.restoreAnchor = true
+	}
 	m.followBottom = false
 	m.rebuildFiltered()
 }
@@ -430,6 +485,47 @@ func (m *Model) handleDecisionsLoaded(ev groupDecisionsLoadedMsg, ctx pane.Conte
 	}
 }
 
+func (m *Model) handleLatestRoundLoaded(ev groupLatestRoundLoadedMsg) {
+	if ev.groupID != m.activeGroupID {
+		return
+	}
+	if ev.err != nil || ev.round.Root <= 0 {
+		m.latestRound = nil
+		return
+	}
+	r := ev.round
+	m.latestRound = &r
+}
+
+func (m *Model) handleWakeDone(ev groupWakeDoneMsg, ctx pane.Context) runtime.Cmd {
+	delete(m.wakingGroups, ev.groupID)
+	if ev.err != nil {
+		m.setNotice(kit.ToneError, "Wake failed: "+ev.err.Error(), ctx)
+		return nil
+	}
+	res := ev.res
+	switch {
+	case len(res.Woken) > 0 && len(res.Failed) > 0:
+		m.setNotice(kit.ToneWarning, fmt.Sprintf("Woke %d member(s), %d failed (@%s: %s)", len(res.Woken), len(res.Failed), res.Failed[0].Alias, res.Failed[0].Error), ctx)
+	case len(res.Woken) > 0:
+		msg := fmt.Sprintf("Woke %d member(s)", len(res.Woken))
+		if res.ResumedCount > 0 {
+			msg += fmt.Sprintf(" · %d resumed", res.ResumedCount)
+		}
+		m.setNotice(kit.ToneSuccess, msg, ctx)
+	case len(res.Failed) > 0:
+		m.setNotice(kit.ToneError, fmt.Sprintf("Wake failed for %d member(s) (@%s: %s)", len(res.Failed), res.Failed[0].Alias, res.Failed[0].Error), ctx)
+	case res.AlreadyWaking > 0:
+		m.setNotice(kit.ToneInfo, fmt.Sprintf("%d member(s) already waking", res.AlreadyWaking), ctx)
+	default:
+		m.setNotice(kit.ToneInfo, fmt.Sprintf("All %d member(s) are already online", res.AlreadyOnline), ctx)
+	}
+	if m.activeGroupID != "" {
+		return m.loadDetailCmd(m.activeGroupID)
+	}
+	return nil
+}
+
 func (m *Model) handleActionDone(msg groupActionDoneMsg, ctx pane.Context) runtime.Cmd {
 	if msg.err != nil {
 		if msg.restoreDraft != "" && m.composer.Empty() {
@@ -439,14 +535,23 @@ func (m *Model) handleActionDone(msg groupActionDoneMsg, ctx pane.Context) runti
 		return nil
 	}
 	if msg.notice != "" {
-		m.setNotice(kit.ToneSuccess, msg.notice, ctx)
+		tone := msg.noticeTone
+		if tone == kit.ToneNeutral {
+			tone = kit.ToneSuccess
+		}
+		m.setNotice(tone, msg.notice, ctx)
 	}
 	if msg.openTasks && ctx.HostAction != nil {
 		ctx.HostAction(pane.HostAction{Kind: "open_tasks"})
 	}
+	if msg.op == "clear" {
+		m.resetGroupViewState()
+		m.historyDisp = make(map[string][]appport.GroupDispatch)
+		m.mdCache = kit.NewMarkdownCache(256)
+	}
 	if msg.op == "delete" {
 		delete(m.drafts, m.activeGroupID)
-		m.activeGroupID = ""
+		m.setActiveGroupID("")
 		m.boundGroupID = ""
 		m.resetGroupViewState()
 	}
@@ -478,8 +583,10 @@ func (m *Model) activeMessagesSource() []appport.GroupMessageSummary {
 }
 
 func (m *Model) countTimelineCategories() (keyCount, taskCount int) {
-	for _, msg := range m.activeMessagesSource() {
-		switch classifyGroupMessage(msg) {
+	src := m.activeMessagesSource()
+	intentByCode := buildIntentMap(src)
+	for _, msg := range src {
+		switch classifyGroupMessage(msg, intentByCode) {
 		case msgCatDecision, msgCatSummary:
 			keyCount++
 		case msgCatTask, msgCatCouncilStage, msgCatGoal, msgCatCallback:
@@ -491,18 +598,29 @@ func (m *Model) countTimelineCategories() (keyCount, taskCount int) {
 
 func (m *Model) rebuildFiltered() {
 	src := m.activeMessagesSource()
+	intentByCode := buildIntentMap(src)
+	keyRounds := make(map[int64]bool)
+	cats := make([]msgCategory, len(src))
+	for i, msg := range src {
+		c := classifyGroupMessage(msg, intentByCode)
+		cats[i] = c
+		if (c == msgCatDecision || c == msgCatSummary) && msg.RoundSeq > 0 {
+			keyRounds[msg.RoundSeq] = true
+		}
+	}
 	sender := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(m.filterSender, "@")))
 	q := strings.ToLower(strings.TrimSpace(m.searchQuery))
 	out := make([]appport.GroupMessageSummary, 0, len(src))
-	for _, msg := range src {
-		cat := classifyGroupMessage(msg)
+	for i, msg := range src {
+		cat := cats[i]
 		switch m.scope {
 		case scopeKey:
-			if cat != msgCatDecision && cat != msgCatSummary {
+			isKeyRoot := msg.RoundSeq > 0 && msg.GroupSeq == msg.RoundSeq && keyRounds[msg.RoundSeq]
+			if cat != msgCatDecision && cat != msgCatSummary && !isKeyRoot {
 				continue
 			}
 		case scopeTasks:
-			if cat != msgCatTask && cat != msgCatCouncilStage && cat != msgCatGoal && cat != msgCatCallback {
+			if cat != msgCatTask && cat != msgCatCouncilStage && cat != msgCatGoal && cat != msgCatCallback && !strings.EqualFold(msg.Intent, "council") {
 				continue
 			}
 		}
@@ -539,18 +657,10 @@ func (m *Model) rebuildFiltered() {
 }
 
 func (m *Model) filteredRailMembers() []appport.GroupMemberSummary {
-	q := strings.ToLower(strings.TrimSpace(m.railFilter))
-	if m.railTab != railTabManage || q == "" {
-		return m.members
-	}
-	out := make([]appport.GroupMemberSummary, 0, len(m.members))
-	for _, mem := range m.members {
-		if strings.Contains(strings.ToLower(mem.Alias), q) ||
-			strings.Contains(strings.ToLower(mem.DisplayName), q) ||
-			strings.Contains(strings.ToLower(mem.AgentID), q) ||
-			strings.Contains(strings.ToLower(mem.Role), q) {
-			out = append(out, mem)
-		}
+	rows := m.filteredRailRoster()
+	out := make([]appport.GroupMemberSummary, len(rows))
+	for i, r := range rows {
+		out[i] = r.member
 	}
 	return out
 }

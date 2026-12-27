@@ -39,7 +39,7 @@ func agentCfgSafetyExtraRows(e appport.EcosystemSnapshot) []agentCfgRow {
 		}
 		return strconv.Itoa(v)
 	}
-	compactVal := "0.78"
+	compactVal := "0.80"
 	if e.CompactionThreshold > 0 {
 		compactVal = strconv.FormatFloat(e.CompactionThreshold, 'f', 2, 64)
 	}
@@ -50,17 +50,17 @@ func agentCfgSafetyExtraRows(e appport.EcosystemSnapshot) []agentCfgRow {
 	return []agentCfgRow{
 		{id: "saf:enabled", label: "Native Agent Enabled", description: "Enable built-in native coding agent (nativeAgent.enabled)", value: boolOnOff(e.NativeAgentEnabled), tone: boolTone(e.NativeAgentEnabled), boolVal: e.NativeAgentEnabled, editable: true},
 		{id: "saf:timestamps", label: "Show Message Timestamps", description: "Display HH:MM timestamps on transcript headers", value: boolOnOff(e.ShowTimestamps), tone: boolTone(e.ShowTimestamps), boolVal: e.ShowTimestamps, editable: true},
-		{id: "saf:compact_thresh", label: "Compaction Threshold", description: "Context fraction triggering auto-compaction (0.40–0.95)", value: compactVal, tone: kit.ToneNeutral, editable: true},
+		{id: "saf:compact_thresh", label: "Compaction Threshold", description: "Context fraction triggering auto-compaction (0.40–0.95 or 40–95%)", value: compactVal, tone: kit.ToneNeutral, editable: true},
 		{id: "saf:web_to", label: "Web Request Timeout", description: "Timeout seconds for outbound web fetch/search (0 = default)", value: fmtIntZero(e.WebTimeoutSec, "(default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:web_max", label: "Web Search Max Results", description: "Maximum search results returned (0–10)", value: fmtIntZero(e.WebMaxResults, "(default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:ctx_win", label: "Context Window Override", description: "Global token limit override (0 = model default)", value: fmtIntZero(e.ContextWindowOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:max_in", label: "Max Input Tokens Override", description: "Global max input token cap (0 = match context window)", value: fmtIntZero(e.MaxInputTokensOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:max_out", label: "Max Output Tokens Override", description: "Global max completion tokens (0 = model default)", value: fmtIntZero(e.MaxOutputTokensOverride, "(model default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:max_steps", label: "Max Steps Per Turn", description: "Tool-call step cap per turn (0 = default)", value: fmtIntZero(e.MaxStepsPerTurn, "(default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:max_steps", label: "Max Steps Per Turn", description: "Tool-call step cap per turn (0 = unlimited, max 10000)", value: fmtIntZero(e.MaxStepsPerTurn, "(default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:max_cost", label: "Max Cost USD Per Turn", description: "Per-turn budget guard in USD (0 = unlimited)", value: maxCostVal, tone: kit.ToneNeutral, editable: true},
 		{id: "saf:goal_max", label: "Goal Max Iterations", description: "Default max iterations for /goal runs (0 = default)", value: fmtIntZero(e.GoalMaxIterations, "(default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:loop_max", label: "Loop Default Max Iters", description: "Default max iterations for continuous /loop (0 = default)", value: fmtIntZero(e.LoopDefaultMaxIters, "(default)"), tone: kit.ToneNeutral, editable: true},
-		{id: "saf:perm_to", label: "Permission Timeout Sec", description: "Auto-deny pending permission timeout (0 = default 300s)", value: fmtIntZero(e.PermissionTimeoutSec, "(default)"), tone: kit.ToneNeutral, editable: true},
+		{id: "saf:perm_to", label: "Permission Timeout Sec", description: "Auto-deny pending permission timeout (0 = default 600s)", value: fmtIntZero(e.PermissionTimeoutSec, "(default)"), tone: kit.ToneNeutral, editable: true},
 		{id: "saf:subagent_model", label: "Subagent Model Override", description: "Provider/model ID used for spawned subagents (blank = active)", value: nonEmpty(e.SubagentModel, "(inherit active)"), tone: kit.ToneNeutral, editable: true},
 	}
 }
@@ -77,7 +77,7 @@ func (m *Model) activateAgentSafetyExtraRow(row agentCfgRow) uirt.Cmd {
 		if e.CompactionThreshold > 0 {
 			val = strconv.FormatFloat(e.CompactionThreshold, 'f', 2, 64)
 		}
-		m.openSafetyValueForm(row.id, "Compaction Threshold", "Fraction (0.40 - 0.95)", val, "0.78")
+		m.openSafetyValueForm(row.id, "Compaction Threshold", "Fraction (0.40-0.95) or percent (40-95%, blank=default 80%)", val, "0.80")
 	case "saf:web_to":
 		m.openSafetyValueForm(row.id, "Web Request Timeout", "Timeout Seconds (0 - 60)", intToBlank(e.WebTimeoutSec), "15")
 	case "saf:web_max":
@@ -101,7 +101,7 @@ func (m *Model) activateAgentSafetyExtraRow(row agentCfgRow) uirt.Cmd {
 	case "saf:loop_max":
 		m.openSafetyValueForm(row.id, "Loop Default Max Iterations", "Iterations (0 = default)", intToBlank(e.LoopDefaultMaxIters), "0")
 	case "saf:perm_to":
-		m.openSafetyValueForm(row.id, "Permission Timeout Seconds", "Seconds (0 or 30 - 3600)", intToBlank(e.PermissionTimeoutSec), "300")
+		m.openSafetyValueForm(row.id, "Permission Timeout Seconds", "Seconds (0 = default 600s, or 30 - 3600)", intToBlank(e.PermissionTimeoutSec), "600")
 	case "saf:subagent_model":
 		m.openSafetyValueForm(row.id, "Subagent Model Override", "Provider/Model or Model ID (blank = active)", e.SubagentModel, "anthropic/claude-sonnet-4-6")
 	}
@@ -142,11 +142,22 @@ func (m *Model) submitSafetyValueForm(res kit.FormResult, ctx pane.Context) uirt
 	var op, key, reqVal, label string
 	switch rowID {
 	case "saf:compact_thresh":
-		f, err := strconv.ParseFloat(val, 64)
-		if err != nil || f < 0.40 || f > 0.95 {
-			return setErr("Threshold must be a number between 0.40 and 0.95")
+		raw := strings.TrimSpace(strings.TrimSuffix(val, "%"))
+		if raw == "" || raw == "0" {
+			op, key, reqVal, label = "set_agent_pref", "compaction_threshold", "0", "compaction threshold"
+		} else {
+			f, err := strconv.ParseFloat(raw, 64)
+			if err != nil {
+				return setErr("Threshold must be 0.40..0.95 or 40..95% (blank resets to 80%)")
+			}
+			if f > 1 {
+				f = f / 100.0
+			}
+			if f < 0.40 || f > 0.95 {
+				return setErr("Threshold must be between 40% (0.40) and 95% (0.95)")
+			}
+			op, key, reqVal, label = "set_agent_pref", "compaction_threshold", strconv.FormatFloat(f, 'f', -1, 64), "compaction threshold"
 		}
-		op, key, reqVal, label = "set_agent_pref", "compaction_threshold", strconv.FormatFloat(f, 'f', -1, 64), "compaction threshold"
 	case "saf:web_to":
 		if val == "" {
 			val = "0"
@@ -197,8 +208,8 @@ func (m *Model) submitSafetyValueForm(res kit.FormResult, ctx pane.Context) uirt
 			val = "0"
 		}
 		n, err := strconv.Atoi(val)
-		if err != nil || n < 0 || n > 500 {
-			return setErr("Max steps must be 0..500")
+		if err != nil || n < 0 || n > config.MaxStepsPerTurnLimit {
+			return setErr(fmt.Sprintf("Max steps must be 0..%d", config.MaxStepsPerTurnLimit))
 		}
 		op, key, reqVal, label = "set_agent_pref", "max_steps", strconv.Itoa(n), "max steps"
 	case "saf:max_cost":
@@ -431,4 +442,67 @@ func formatKeyValuePairs(kv map[string]string) string {
 		parts = append(parts, k+"="+kv[k])
 	}
 	return strings.Join(parts, "; ")
+}
+
+func formatKeyValueLines(kv map[string]string) string {
+	if len(kv) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(kv))
+	for k := range kv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+kv[k])
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (m *Model) resetSelectedAgentSafetyRow(ctx pane.Context) uirt.Cmd {
+	if m.cfgOverlay.selected < 0 || m.cfgOverlay.selected >= len(m.cfgOverlay.rows) {
+		return nil
+	}
+	row := m.cfgOverlay.rows[m.cfgOverlay.selected]
+	resetKeyMap := map[string]string{
+		"saf:mode":           "default_mode",
+		"saf:effort":         "reasoning_effort",
+		"saf:enabled":        "enabled",
+		"saf:sandbox":        "sandbox",
+		"saf:req_perm":       "require_cmd_permission",
+		"saf:sensitive":      "sensitive_file_policy",
+		"saf:web_en":         "web_enabled",
+		"saf:web_perm":       "web_require_permission",
+		"saf:web_prov":       "web_search_provider",
+		"saf:web_to":         "web_timeout_seconds",
+		"saf:web_max":        "web_max_results",
+		"saf:compact":        "auto_compact",
+		"saf:bg_compact":     "background_compaction",
+		"saf:compact_thresh": "compaction_threshold",
+		"saf:verify":         "auto_verify",
+		"saf:repomap":        "enable_repo_map",
+		"saf:think_ui":       "thinking_display",
+		"saf:tool_args":      "show_tool_args",
+		"saf:timestamps":     "show_timestamps",
+		"saf:tok_spd":        "show_token_speed",
+		"saf:ctx_win":        "context_window",
+		"saf:max_in":         "max_input_tokens",
+		"saf:max_out":        "max_output_tokens",
+		"saf:max_steps":      "max_steps",
+		"saf:max_cost":       "max_cost",
+		"saf:goal_max":       "goal_max_iters",
+		"saf:loop_max":       "loop_max_iters",
+		"saf:perm_to":        "permission_timeout",
+		"saf:subagent_model": "subagent_model",
+	}
+	key, ok := resetKeyMap[row.id]
+	if !ok {
+		m.setNotice("This entry cannot be reset individually", kit.ToneInfo, ctx)
+		return nil
+	}
+	return m.mutateAgentEcoCmd("reset "+row.label, appport.EcosystemMutationRequest{
+		Op:  "reset_agent_pref",
+		Key: key,
+	})
 }

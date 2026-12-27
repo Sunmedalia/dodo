@@ -289,8 +289,8 @@ func TestWave1DPagedScrollbackSearchPromptRowsQuickHintsAndExitErr(t *testing.T)
 		t.Fatalf("expected 2 quick hints (file + url), got %+v", h.m.hints)
 	}
 	h.sendKey(tcell.KeyRune, strings.ToUpper(h.m.hints[0].label), tcell.ModShift)
-	if len(sentAgent) != 1 || sentAgent[0] != "@pkg/foo.go:12" {
-		t.Fatalf("expected Shift+label on file hint to SendToAgent @pkg/foo.go:12, got %v", sentAgent)
+	if len(sentAgent) != 1 || sentAgent[0] != "@pkg/foo.go:L12" {
+		t.Fatalf("expected Shift+label on file hint to SendToAgent @pkg/foo.go:L12, got %v", sentAgent)
 	}
 	h.send(pane.FocusActionMsg{PaneUID: "pn_term_1", Action: "quick_hints"})
 	h.sendKey(tcell.KeyRune, strings.ToUpper(h.m.hints[1].label), tcell.ModShift)

@@ -3,8 +3,6 @@ package group
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -100,6 +98,83 @@ func (m *Model) loadRoundCmd(groupID, roundRef string) runtime.Cmd {
 		}
 		r, err := adv.GetGroupRound(ctx, groupID, roundRef)
 		return groupRoundLoadedMsg{paneUID: paneUID, groupID: groupID, roundRef: roundRef, round: r, err: err}
+	}
+}
+
+func (m *Model) loadLatestRoundCmd(groupID string) runtime.Cmd {
+	adv := m.advPort()
+	if adv == nil || groupID == "" {
+		return nil
+	}
+	paneUID := m.paneUID
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		r, err := adv.GetGroupRound(ctx, groupID, "")
+		return groupLatestRoundLoadedMsg{paneUID: paneUID, groupID: groupID, round: r, err: err}
+	}
+}
+
+func (m *Model) loadRetryRoundCmd(groupID, roundRef, alias string) runtime.Cmd {
+	adv := m.advPort()
+	if adv == nil || groupID == "" {
+		return nil
+	}
+	paneUID := m.paneUID
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		r, err := adv.GetGroupRound(ctx, groupID, roundRef)
+		return groupRetryRoundLoadedMsg{paneUID: paneUID, groupID: groupID, roundRef: roundRef, alias: alias, round: r, err: err}
+	}
+}
+
+func (m *Model) loadTaskRoundCmd(groupID, roundRef, agentID, spec string) runtime.Cmd {
+	adv := m.advPort()
+	if adv == nil || groupID == "" {
+		return nil
+	}
+	paneUID := m.paneUID
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		r, err := adv.GetGroupRound(ctx, groupID, roundRef)
+		var decs []appport.GroupMessageSummary
+		if err == nil {
+			decRef := roundRef
+			if decRef == "" && r.Root > 0 {
+				decRef = fmt.Sprintf("#%d", r.Root)
+			}
+			if list, derr := adv.ListGroupDecisions(ctx, groupID, decRef, 20, false); derr == nil {
+				decs = list
+			}
+		}
+		return groupTaskRoundLoadedMsg{paneUID: paneUID, groupID: groupID, agentID: agentID, spec: spec, round: r, decisions: decs, err: err}
+	}
+}
+
+func (m *Model) loadWorkspaceRootCmd() runtime.Cmd {
+	if m.filesPort == nil || m.workspaceRoot != "" {
+		return nil
+	}
+	paneUID := m.paneUID
+	wsID := m.workspaceID
+	port := m.filesPort
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		res, err := port.ListFilesTree(ctx, appport.FilesTreeRequest{
+			WorkspaceID: wsID,
+			Limit:       1,
+		})
+		if err != nil {
+			return nil
+		}
+		return groupWorkspaceRootLoadedMsg{paneUID: paneUID, root: strings.TrimSpace(res.Root)}
 	}
 }
 
@@ -234,6 +309,7 @@ func (m *Model) loadFilesTreeCmd(query string) runtime.Cmd {
 		res, err := port.ListFilesTree(ctx, appport.FilesTreeRequest{
 			WorkspaceID: wsID,
 			Filter:      query,
+			Flat:        true,
 			Limit:       60,
 		})
 		return groupFilesLoadedMsg{paneUID: paneUID, seq: seq, res: res, err: err}
@@ -440,63 +516,12 @@ func (m *Model) compactMembersCmd(groupID, alias string) runtime.Cmd {
 			ctx = context.Background()
 		}
 		n, err := collab.CompactGroupMembers(ctx, groupID, alias)
-		return groupActionDoneMsg{paneUID: paneUID, op: "compact", notice: fmt.Sprintf("Compacted %d member(s)", n), err: err}
-	}
-}
-
-func (m *Model) exportMarkdownCmd(groupID, rawPath string) runtime.Cmd {
-	adv := m.advPort()
-	if adv == nil || groupID == "" {
-		return nil
-	}
-	paneUID := m.paneUID
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
+		notice := fmt.Sprintf("Compacted %d member session(s)", n)
+		tone := kit.ToneSuccess
+		if n == 0 {
+			notice = "No eligible spawned member sessions ready to compact"
+			tone = kit.ToneInfo
 		}
-		md, err := adv.ExportGroupMarkdown(ctx, groupID)
-		return groupExportLoadedMsg{paneUID: paneUID, groupID: groupID, path: strings.TrimSpace(rawPath), markdown: md, err: err}
+		return groupActionDoneMsg{paneUID: paneUID, op: "compact", notice: notice, noticeTone: tone, err: err}
 	}
-}
-
-func (m *Model) handleExportLoaded(ev groupExportLoadedMsg, ctx pane.Context) {
-	if ev.err != nil {
-		m.setNotice(kit.ToneError, "Export failed: "+ev.err.Error(), ctx)
-		return
-	}
-	relPath := strings.TrimSpace(ev.path)
-	if relPath == "" {
-		relPath = "group-export.md"
-	}
-	dest := relPath
-	if !filepath.IsAbs(dest) && m.fileEntriesRoot != "" {
-		dest = filepath.Join(m.fileEntriesRoot, relPath)
-	}
-	if st, err := os.Stat(dest); err == nil && !st.IsDir() {
-		m.pendingExportPath = dest
-		m.pendingExportMarkdown = ev.markdown
-		m.activeModal = modalConfirmExportOverwrite
-		m.confirmModal = kit.NewConfirmModal(
-			m.paneUID+":export_overwrite",
-			"Overwrite Export File?",
-			fmt.Sprintf("%s already exists. Overwrite it with #%s transcript?", dest, m.activeGroup.Name),
-			kit.ConfirmOption{ID: "overwrite", Key: "y", Label: "Overwrite", Tone: kit.ToneWarning, Primary: true},
-			kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
-		)
-		return
-	}
-	m.writeExportFile(dest, ev.markdown, ctx)
-}
-
-func (m *Model) writeExportFile(dest, markdown string, ctx pane.Context) {
-	if err := os.WriteFile(dest, []byte(markdown), 0o644); err != nil {
-		if ctx.CopyText != nil {
-			ctx.CopyText(markdown)
-			m.setNotice(kit.ToneWarning, "Write failed ("+err.Error()+"); copied Markdown to clipboard", ctx)
-			return
-		}
-		m.setNotice(kit.ToneError, "Export write failed: "+err.Error(), ctx)
-		return
-	}
-	m.setNotice(kit.ToneSuccess, "Exported transcript to "+dest, ctx)
 }

@@ -246,6 +246,7 @@ func (m *Model) switchTerminalTabCmd(tabIndex int) runtime.Cmd {
 		for i := range m.tabs {
 			m.tabs[i].Active = i == tabIndex
 		}
+		m.ackActiveAlert()
 	}
 	m.forwardedMouseHeld = false
 	m.exitOverlayToLive()

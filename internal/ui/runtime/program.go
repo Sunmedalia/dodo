@@ -456,6 +456,10 @@ func (p *Program) handleMsg(runCtx context.Context, runCancel context.CancelFunc
 				p.hasLastMouse = true
 			}
 		}
+	case FocusMsg:
+		if m.Focused && p.colorTty != nil {
+			p.colorTty.RequestColors()
+		}
 	case ResizeMsg:
 		if m.Width <= 0 || m.Height <= 0 {
 			m.Width, m.Height = p.screen.Size()

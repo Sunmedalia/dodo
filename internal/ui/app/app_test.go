@@ -30,6 +30,8 @@ type fakeBackend struct {
 	splits          []appport.SplitRequest
 	focuses         []string
 	closes          []string
+	hides           []string
+	shows           []string
 	resizes         []appport.ResizePaneRequest
 	zooms           []struct{ target, mode string }
 	swaps           []struct{ src, dst string }
@@ -284,8 +286,18 @@ func (f *fakeBackend) BalanceLayout(_ context.Context, target string) error {
 	f.balances = append(f.balances, target)
 	return nil
 }
-func (f *fakeBackend) HidePane(context.Context, string) error           { return nil }
-func (f *fakeBackend) ShowPane(context.Context, string) error           { return nil }
+func (f *fakeBackend) HidePane(_ context.Context, target string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hides = append(f.hides, target)
+	return nil
+}
+func (f *fakeBackend) ShowPane(_ context.Context, target string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.shows = append(f.shows, target)
+	return nil
+}
 func (f *fakeBackend) RenamePane(context.Context, string, string) error { return nil }
 func (f *fakeBackend) RespawnPane(context.Context, string) error        { return nil }
 
@@ -475,6 +487,10 @@ func (fakeGroupPort) ListGroups(context.Context, bool) (appport.GroupListResult,
 type fakeGroupMemberPort struct{ appport.GroupMemberPort }
 type fakeScriptsPort struct{ appport.ScriptsPort }
 
+func (fakeScriptsPort) ListScripts(context.Context, string) (appport.ScriptsListResult, error) {
+	return appport.ScriptsListResult{}, nil
+}
+
 func (fakeScriptsPort) ListPorts(context.Context, string) (appport.PortsListResult, error) {
 	return appport.PortsListResult{}, nil
 }
@@ -546,15 +562,16 @@ func (f *fakeConfigPort) ReloadConfig(context.Context) (appport.ConfigSnapshot, 
 // --- Recording Fake Pane ---
 
 type recordingPane struct {
-	kind       string
-	uid        string
-	acceptsRaw bool
-	keys       []string
-	pastes     []string
-	actions    []string
-	mice       int
-	copyOnKey  string
-	openOnKey  string
+	kind        string
+	uid         string
+	acceptsRaw  bool
+	claimsCtrlP bool
+	keys        []string
+	pastes      []string
+	actions     []string
+	mice        int
+	copyOnKey   string
+	openOnKey   string
 }
 
 func (p *recordingPane) Kind() string         { return p.kind }
@@ -562,6 +579,7 @@ func (p *recordingPane) PaneUID() string      { return p.uid }
 func (p *recordingPane) Title() string        { return strings.ToUpper(p.kind) + ":" + p.uid }
 func (p *recordingPane) Badge() string        { return "" }
 func (p *recordingPane) AcceptsRawKeys() bool { return p.acceptsRaw }
+func (p *recordingPane) ClaimsCtrlP() bool    { return p.claimsCtrlP }
 func (p *recordingPane) FooterHints() []pane.Hint {
 	return []pane.Hint{{Key: "Enter", Label: "Send-" + p.kind}}
 }

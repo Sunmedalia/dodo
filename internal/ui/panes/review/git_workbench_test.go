@@ -199,11 +199,18 @@ func TestGitWorkbenchTabsStageCommitDiscardAndHistory(t *testing.T) {
 		t.Fatalf("expected staged diff to render after 'd':\n%s", th.ViewText())
 	}
 
-	// Discard confirmation modal ('x' -> 'y').
+	// Discard on staged-only staged.go is blocked with a warning; switch back to unstaged main.go to discard ('x' -> 'y').
+	th.SendKey(tcell.KeyRune, 'x', tcell.ModNone)
+	th.Draw()
+	if !strings.Contains(th.ViewText(), "only staged changes") {
+		t.Fatalf("expected staged-only discard guard warning after 'x' on staged.go:\n%s", th.ViewText())
+	}
+	th.SendKey(tcell.KeyRune, 'k', tcell.ModNone)
+	th.DrainCmds(ctx)
 	th.SendKey(tcell.KeyRune, 'x', tcell.ModNone)
 	th.Draw()
 	if !strings.Contains(th.ViewText(), "Discard") {
-		t.Fatalf("expected discard confirm modal after 'x':\n%s", th.ViewText())
+		t.Fatalf("expected discard confirm modal after 'x' on main.go:\n%s", th.ViewText())
 	}
 	th.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	th.DrainCmds(ctx)

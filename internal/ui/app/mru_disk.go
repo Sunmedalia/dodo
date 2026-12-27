@@ -6,11 +6,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/atomicfile"
 	"dodo/internal/ui/runtime"
+)
+
+var (
+	mruDiskMu sync.Mutex
+	uiStateMu sync.Mutex
 )
 
 const maxMRUFilesPerWorkspace = 64
@@ -110,12 +116,14 @@ func (m *WorkbenchModel) ensureMRULoaded() {
 	if mruPath == "" || wsRoot == "" {
 		return
 	}
+	mruDiskMu.Lock()
 	data, err := os.ReadFile(mruPath)
+	mruDiskMu.Unlock()
 	if err != nil {
 		return
 	}
 	var disk map[string][]string
-	if json.Unmarshal(data, &disk) != nil || disk == nil {
+	if json.Unmarshal(data, &disk) != nil {
 		return
 	}
 	loaded := disk[wsRoot]
@@ -147,13 +155,6 @@ func (m *WorkbenchModel) saveMRUFiles() {
 	if mruPath == "" || wsRoot == "" {
 		return
 	}
-	disk := map[string][]string{}
-	if data, err := os.ReadFile(mruPath); err == nil {
-		var parsed map[string][]string
-		if json.Unmarshal(data, &parsed) == nil && parsed != nil {
-			disk = parsed
-		}
-	}
 	cp := make([]string, 0, min(maxMRUFilesPerWorkspace, len(m.mruFiles)))
 	for _, p := range m.mruFiles {
 		if len(cp) >= maxMRUFilesPerWorkspace {
@@ -163,12 +164,87 @@ func (m *WorkbenchModel) saveMRUFiles() {
 			cp = append(cp, norm)
 		}
 	}
+	// Commit the small snapshot before a workspace switch or exit can
+	// observe an older list. Serialize read-modify-write across workbenches.
+	mruDiskMu.Lock()
+	defer mruDiskMu.Unlock()
+	disk := map[string][]string{}
+	if data, err := os.ReadFile(mruPath); err == nil {
+		if json.Unmarshal(data, &disk) != nil || disk == nil {
+			return
+		}
+	} else if !os.IsNotExist(err) {
+		return
+	}
 	disk[wsRoot] = cp
 	encoded, err := json.MarshalIndent(disk, "", "  ")
 	if err != nil || len(encoded) == 0 {
 		return
 	}
 	_ = atomicfile.WriteFile(mruPath, encoded, 0o600)
+}
+
+type persistedUIState struct {
+	SidebarOpen  *bool `json:"sidebarOpen,omitempty"`
+	SidebarWidth int   `json:"sidebarWidth,omitempty"`
+}
+
+func (m *WorkbenchModel) uiStateFilePath() string {
+	cfgPath := strings.TrimSpace(m.themeState.configPath)
+	if cfgPath == "" {
+		cfgPath = strings.TrimSpace(m.opts.ConfigPath)
+	}
+	if cfgPath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(cfgPath), "ui_state.json")
+}
+
+func (m *WorkbenchModel) loadSidebarState() {
+	if m == nil || m.store == nil {
+		return
+	}
+	path := m.uiStateFilePath()
+	if path == "" {
+		return
+	}
+	uiStateMu.Lock()
+	data, err := os.ReadFile(path)
+	uiStateMu.Unlock()
+	if err != nil {
+		return
+	}
+	var st persistedUIState
+	if json.Unmarshal(data, &st) != nil {
+		return
+	}
+	if st.SidebarOpen != nil {
+		m.store.SidebarOpen = *st.SidebarOpen
+	}
+	if st.SidebarWidth > 0 {
+		m.store.SetSidebarWidth(st.SidebarWidth)
+	}
+}
+
+func (m *WorkbenchModel) persistSidebarState() {
+	if m == nil || m.store == nil {
+		return
+	}
+	open := m.store.SidebarOpen
+	width := m.store.SidebarWidth
+	if m.opts.OnSaveSidebarState != nil {
+		m.opts.OnSaveSidebarState(open, width)
+	}
+	path := m.uiStateFilePath()
+	if path == "" {
+		return
+	}
+	uiStateMu.Lock()
+	defer uiStateMu.Unlock()
+	encoded, err := json.MarshalIndent(persistedUIState{SidebarOpen: &open, SidebarWidth: width}, "", "  ")
+	if err == nil {
+		_ = atomicfile.WriteFile(path, encoded, 0o600)
+	}
 }
 
 func (m *WorkbenchModel) persistUserNameCmd(name string) runtime.Cmd {

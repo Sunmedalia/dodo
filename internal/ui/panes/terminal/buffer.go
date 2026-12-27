@@ -135,6 +135,9 @@ func expandRuns(runs []appport.TerminalRun, width int, th theme.Theme) []termCel
 		st := theme.ApplyTermAttrs(tcell.StyleDefault.Foreground(fg).Background(bg), attrs)
 		if run.URL != "" {
 			st = st.Url(run.URL)
+			if run.LinkID != "" {
+				st = st.UrlId(run.LinkID)
+			}
 		}
 
 		if isPrintableASCII(run.Text) {

@@ -90,16 +90,43 @@ func (m *Model) finishPickerAction(act kit.PickerAction, ctx pane.Context) runti
 			m.openCreateGroupModal("")
 			return nil
 		}
+		if act.Item.ID == "__presets__" {
+			return m.openPresetsModalCmd()
+		}
 		if act.Item.ID == "__toggle_archived__" {
 			m.includeArchived = !m.includeArchived
+			m.reopenSwitcherPending = true
+			m.openSwitchGroupPicker()
 			return m.loadGroupsCmd()
+		}
+		if grp, ok := act.Item.Data.(appport.GroupSummary); ok && grp.ID != "" {
+			return m.switchActiveGroup(grp.ID, ctx)
 		}
 		if id, ok := act.Item.Data.(string); ok && id != "" {
 			return m.switchActiveGroup(id, ctx)
 		}
 	case modalAddMember:
 		if cand, ok := act.Item.Data.(appport.GroupCandidate); ok && m.activeGroupID != "" {
+			if cand.Unavailable != "" {
+				m.setNotice(kit.ToneWarning, cand.Unavailable, ctx)
+				return nil
+			}
 			return m.openAddMemberConfigForm(cand)
+		}
+	case modalManageMembers:
+		if act.Item.ID == "__add__" {
+			return m.openAddMemberPickerCmd(ctx)
+		}
+		if mem, ok := act.Item.Data.(appport.GroupMemberSummary); ok {
+			m.openMemberContextMenu(mem, max(2, m.lastWidth/3), max(4, m.lastHeight/4))
+			return nil
+		}
+	case modalHistory:
+		if raw, ok := act.Item.Data.(string); ok && raw != "" {
+			m.focus = focusComposer
+			m.composer.Focused = true
+			m.composer.SetValue(raw)
+			return m.syncTriggersCmd()
 		}
 	case modalSearch:
 		if msg, ok := act.Item.Data.(appport.GroupMessageSummary); ok {
@@ -146,8 +173,10 @@ func (m *Model) finishPickerAction(act kit.PickerAction, ctx pane.Context) runti
 			return m.summarizeRoundCmd(m.activeGroupID, m.focusedRoundRef, alias)
 		}
 	case modalRetryPicker:
-		if disp, ok := act.Item.Data.(appport.GroupDispatch); ok {
-			m.confirmRetryDispatch(disp)
+		if cand, ok := act.Item.Data.(retryCandidate); ok {
+			m.confirmRetryDispatch(cand.disp, cand.msg)
+		} else if disp, ok := act.Item.Data.(appport.GroupDispatch); ok {
+			m.confirmRetryDispatch(disp, m.messageByCode(disp.TriggerMsgCode))
 		}
 	case modalRemovePicker:
 		if mem, ok := act.Item.Data.(appport.GroupMemberSummary); ok {
@@ -160,15 +189,20 @@ func (m *Model) finishPickerAction(act kit.PickerAction, ctx pane.Context) runti
 		}
 	case modalPausedRounds:
 		if ref, ok := act.Item.Data.(string); ok && ref != "" {
-			return m.continueRoundCmd(m.activeGroupID, ref, 3)
+			// Focus paused round for review before resuming (matching legacy drawGroupPause).
+			m.focusedRoundRef = ref
+			return m.loadRoundCmd(m.activeGroupID, ref)
 		}
 	case modalHelp:
 		if sc, ok := act.Item.Data.(groupSlashSpec); ok {
-			m.focus = focusComposer
-			m.composer.Focused = true
-			if sc.directRun && sc.args == "" {
+			switch sc.cmd {
+			case "/add", "/members", "/wake", "/hide", "/reopen", "/policy", "/switch", "/new", "/round", "/filter", "/search",
+				"/council", "/topic", "/decision", "/decisions", "/task", "/tasks", "/goal",
+				"/summarize", "/remove", "/admin", "/retry", "/presets", "/archive", "/archived", "/clear", "/delete":
 				return m.executeSlashCommand(sc.cmd, ctx)
 			}
+			m.focus = focusComposer
+			m.composer.Focused = true
 			m.composer.SetValue(sc.cmd + " ")
 		}
 	}
@@ -181,6 +215,20 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 		m.formModal = nil
 		return nil
 	}
+	if m.activeModal == modalPasteEdit && res.ActionID != "" {
+		id := m.pasteEditID
+		m.activeModal = modalNone
+		m.formModal = nil
+		switch res.ActionID {
+		case "expand":
+			m.composer.ExpandPasteInline(id)
+			m.setNotice(kit.ToneInfo, "Expanded paste inline", ctx)
+		case "remove":
+			m.composer.RemovePaste(id)
+			m.setNotice(kit.ToneInfo, "Removed paste pill", ctx)
+		}
+		return m.syncTriggersCmd()
+	}
 	if !res.Submitted {
 		return nil
 	}
@@ -188,6 +236,9 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 	m.activeModal = modalNone
 	m.formModal = nil
 	switch mode {
+	case modalPasteEdit:
+		m.composer.UpdatePasteText(m.pasteEditID, res.Values["text"])
+		return m.syncTriggersCmd()
 	case modalCreateGroup:
 		name := strings.TrimSpace(res.Values["name"])
 		if name == "" {
@@ -197,11 +248,21 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 		if preset == "(none)" {
 			preset = ""
 		}
+		patch := &appport.GroupPolicyPatch{}
+		if rawH := strings.TrimSpace(res.Values["hops"]); rawH != "" {
+			if n, err := strconv.Atoi(rawH); err == nil && n >= 0 {
+				patch.MaxAgentHops = &n
+			}
+		}
+		if dm := strings.TrimSpace(res.Values["mode"]); dm != "" {
+			patch.DispatchMode = &dm
+		}
 		return m.createGroupCmd(appport.GroupCreateRequest{
 			Name:        name,
 			Preset:      preset,
 			Topic:       strings.TrimSpace(res.Values["topic"]),
 			WorkspaceID: m.workspaceID,
+			PolicyPatch: patch,
 		})
 	case modalEditTopic:
 		if m.activeGroupID != "" {
@@ -223,10 +284,10 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 			}
 			if cand.Kind != "running_pane" && cand.PaneUID == "" {
 				req.WorktreeMode = res.Values["worktree"]
-				if priv := res.Values["privilege"]; priv != "" && priv != "default" {
+				if priv := strings.TrimSpace(res.Values["privilege"]); priv != "" {
 					req.PrivilegeMode = priv
 				}
-				if eff := res.Values["effort"]; eff != "" && eff != "Default" {
+				if eff := strings.TrimSpace(res.Values["effort"]); eff != "" && eff != "Default" {
 					req.ReasoningEffort = eff
 				}
 				if mdl := strings.TrimSpace(res.Values["model"]); mdl != "" && mdl != "Default" {
@@ -259,21 +320,27 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 			}
 			if mem.Source != "attached" {
 				req.WorktreeMode = res.Values["worktree"]
-				req.PrivilegeMode = res.Values["privilege"]
-				eff := strings.TrimSpace(res.Values["effort"])
-				if eff == "" || eff == "Default" {
-					req.ClearEffort = true
-				} else {
-					req.ReasoningEffort = eff
+				if priv, ok := res.Values["privilege"]; ok && priv != "" {
+					req.PrivilegeMode = priv
 				}
-				mdl := strings.TrimSpace(res.Values["model"])
-				if mdl == "" || mdl == "Default" {
-					req.ClearModel = true
-				} else if mem.AgentID == "dodo" && strings.Contains(mdl, "/") {
-					p, id, _ := strings.Cut(mdl, "/")
-					req.ProviderOverride, req.ModelOverride = p, id
-				} else {
-					req.ModelOverride = mdl
+				if effVal, hasEff := res.Values["effort"]; hasEff {
+					eff := strings.TrimSpace(effVal)
+					if eff == "" || eff == "Default" {
+						req.ClearEffort = true
+					} else {
+						req.ReasoningEffort = eff
+					}
+				}
+				if mdlVal, hasMdl := res.Values["model"]; hasMdl {
+					mdl := strings.TrimSpace(mdlVal)
+					if mdl == "" || mdl == "Default" {
+						req.ClearModel = true
+					} else if mem.AgentID == "dodo" && strings.Contains(mdl, "/") {
+						p, id, _ := strings.Cut(mdl, "/")
+						req.ProviderOverride, req.ModelOverride = p, id
+					} else {
+						req.ModelOverride = mdl
+					}
 				}
 				req.Restart = strings.Contains(res.Values["apply"], "Restart")
 			}
@@ -284,16 +351,27 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 			modeVal := res.Values["mode"]
 			reqM := res.Bools["requireMention"]
 			allowM := res.Bools["allowAgentMentions"]
+			autoM := res.Bools["autoAgentMentions"]
+			allowBC := res.Bools["allowAgentBroadcast"]
+			allowPass := res.Bools["allowAgentPass"]
+			reportBack := res.Bools["reportBackOnHandoff"]
 			autoSum := res.Bools["autoSummary"]
 			autoCmp := res.Bools["autoCompact"]
 			patch := appport.GroupPolicyPatch{
-				DispatchMode:       &modeVal,
-				RequireMention:     &reqM,
-				AllowAgentMentions: &allowM,
-				AutoRoundSummary:   &autoSum,
-				AutoCompactMembers: &autoCmp,
+				DispatchMode:        &modeVal,
+				RequireMention:      &reqM,
+				AllowAgentMentions:  &allowM,
+				AutoAgentMentions:   &autoM,
+				AllowAgentBroadcast: &allowBC,
+				AllowAgentPass:      &allowPass,
+				ReportBackOnHandoff: &reportBack,
+				AutoRoundSummary:    &autoSum,
+				AutoCompactMembers:  &autoCmp,
 			}
-			if n, err := strconv.Atoi(strings.TrimSpace(res.Values["maxHops"])); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(res.Values["maxReportBackWaves"])); err == nil && n >= 0 {
+				patch.MaxReportBackWaves = &n
+			}
+			if n, err := strconv.Atoi(strings.TrimSpace(res.Values["maxHops"])); err == nil && n >= 0 {
 				patch.MaxAgentHops = &n
 			}
 			if n, err := strconv.Atoi(strings.TrimSpace(res.Values["maxParallel"])); err == nil && n > 0 {
@@ -301,6 +379,9 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 			}
 			if n, err := strconv.Atoi(strings.TrimSpace(res.Values["maxDispatches"])); err == nil && n > 0 {
 				patch.MaxDispatchesPerRound = &n
+			}
+			if n, err := strconv.Atoi(strings.TrimSpace(res.Values["roundTimeout"])); err == nil && n > 0 {
+				patch.RoundTimeoutSec = &n
 			}
 			if n, err := strconv.Atoi(strings.TrimSpace(res.Values["replyTimeout"])); err == nil && n > 0 {
 				patch.ReplyTimeoutSec = &n
@@ -364,6 +445,10 @@ func (m *Model) finishConfirmResult(res kit.ConfirmResult, ctx pane.Context) run
 	if res.OptionID == "" {
 		return nil
 	}
+	if m.activeModal == modalConfirmExportOverwrite {
+		m.finishExportConfirm(res.OptionID, ctx)
+		return nil
+	}
 	mode := m.activeModal
 	m.activeModal = modalNone
 	m.confirmModal = nil
@@ -399,11 +484,33 @@ func (m *Model) finishConfirmResult(res kit.ConfirmResult, ctx pane.Context) run
 				return m.retryDispatchCmd(disp.ID)
 			}
 		}
-	case modalConfirmExportOverwrite:
-		if res.OptionID == "overwrite" && m.pendingExportPath != "" {
-			dest, body := m.pendingExportPath, m.pendingExportMarkdown
-			m.pendingExportPath, m.pendingExportMarkdown = "", ""
-			m.writeExportFile(dest, body, ctx)
+	case modalConfirmTask:
+		if m.pendingTask != nil && m.activeGroupID != "" {
+			pt := m.pendingTask
+			m.pendingTask = nil
+			if res.OptionID == "start" || res.OptionID == "start_decisions" {
+				spec := pt.spec
+				if res.OptionID == "start_decisions" {
+					spec = formatGroupTaskSpec(spec, pt.decisions)
+				}
+				titleSpec := pt.spec
+				if rs := []rune(titleSpec); len(rs) > 60 {
+					titleSpec = string(rs[:59]) + "…"
+				}
+				title := titleSpec
+				if pt.roundRoot > 0 {
+					title = fmt.Sprintf("Round #%d · %s", pt.roundRoot, titleSpec)
+				}
+				return m.startTaskCmd(appport.GroupStartTaskRequest{
+					Group:     m.activeGroupID,
+					ReplyTo:   pt.rootCode,
+					RoundRef:  m.focusedRoundRef,
+					AgentID:   pt.agentID,
+					Title:     title,
+					Spec:      spec,
+					RequestID: newTaskRequestID(),
+				})
+			}
 		}
 	}
 	return nil

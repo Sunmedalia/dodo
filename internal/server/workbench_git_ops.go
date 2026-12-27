@@ -199,7 +199,11 @@ func (s *WorkbenchDomainService) WorkbenchGitCommit(ctx context.Context, req app
 		return appport.GitActionResult{}, mapWorkbenchBackendErr(err)
 	}
 	s.k.PublishEvent(events.Event{Type: "git.updated", WorkspaceID: wsID, Detail: "commit"})
-	return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: "commit", Message: "Committed changes"}, nil
+	commitMsg := "Committed changes"
+	if req.Amend {
+		commitMsg = "Amended commit"
+	}
+	return appport.GitActionResult{OK: true, WorkspaceID: wsID, Op: "commit", Message: commitMsg}, nil
 }
 
 func (s *WorkbenchDomainService) WorkbenchGitBranches(ctx context.Context, req appport.GitTargetRequest) (appport.GitBranchesResult, error) {
@@ -320,8 +324,8 @@ func (s *WorkbenchDomainService) WorkbenchGitLog(ctx context.Context, req apppor
 	if limit <= 0 {
 		limit = 30
 	}
-	if limit > 200 {
-		limit = 200
+	if limit > 5000 {
+		limit = 5000
 	}
 	revs, err := s.m.Git().Log(ctx, root, strings.TrimSpace(req.Path), limit)
 	if err != nil {

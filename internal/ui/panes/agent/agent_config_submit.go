@@ -375,6 +375,44 @@ func (m *Model) finishAgentCfgForm(res kit.FormResult, ctx pane.Context) uirt.Cm
 			HeadersSet: true,
 			IntVal:     toSec,
 		})
+	case agentCfgFormMCPSecret:
+		if m.cfgAdvPort() == nil {
+			m.setNotice("Advanced agent config unavailable", kit.ToneWarning, ctx)
+			return nil
+		}
+		secKey := strings.TrimSpace(res.Values["key"])
+		secVal := strings.TrimSpace(res.Values["value"])
+		if secKey == "" {
+			if fm != nil {
+				fm.Error = "Secret key is required"
+			}
+			return nil
+		}
+		st := m.cfgOverlay.mcpSecrets
+		if st == nil {
+			return nil
+		}
+		srvID := st.serverID
+		srvSource := st.source
+		m.cfgOverlay.form = nil
+		m.cfgOverlay.formKind = agentCfgFormNone
+		if secVal == "" {
+			return m.mutateAgentEcoCmd("MCP secret", appport.EcosystemMutationRequest{
+				Op:                 "delete_mcp_secret",
+				Key:                srvID,
+				Secondary:          secKey,
+				Tertiary:           srvSource,
+				ExpectedMCPBinding: st.bindingKey,
+			})
+		}
+		return m.mutateAgentEcoCmd("MCP secret", appport.EcosystemMutationRequest{
+			Op:                 "set_mcp_secret",
+			Key:                srvID,
+			Secondary:          secKey,
+			Value:              secVal,
+			Tertiary:           srvSource,
+			ExpectedMCPBinding: st.bindingKey,
+		})
 	case agentCfgFormSafetyVal:
 		return m.submitSafetyValueForm(res, ctx)
 	case agentCfgFormSkillDir:

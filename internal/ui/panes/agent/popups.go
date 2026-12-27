@@ -8,6 +8,7 @@ import (
 	"dodo/internal/appport"
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
+	"dodo/internal/ui/pane"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/theme"
@@ -76,7 +77,41 @@ func (m *Model) syncComposerTriggers() runtime.Cmd {
 	return nil
 }
 
+func (m *Model) recordLocalMRUFile(path string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	if m.mruFiles == nil {
+		m.mruFiles = make(map[string]int)
+	}
+	m.mruSeq++
+	m.mruFiles[path] = m.mruSeq
+}
+
+func (m *Model) fileMRUBoost(path string) int {
+	if len(m.mruFiles) == 0 {
+		return 0
+	}
+	seq, ok := m.mruFiles[path]
+	if !ok || seq <= 0 {
+		return 0
+	}
+	age := m.mruSeq - seq
+	if age < 0 {
+		age = 0
+	}
+	boost := 60 - age*4
+	if boost < 12 {
+		boost = 12
+	}
+	return boost
+}
+
 func (m *Model) handleFileTreeMsg(msg fileTreeMsg) {
+	if msg.err == nil && strings.TrimSpace(msg.res.Root) != "" {
+		m.depth.workspaceRoot = strings.TrimSpace(msg.res.Root)
+	}
 	if !m.atPopup.open || msg.seq != m.atPopup.seq {
 		return
 	}
@@ -101,13 +136,13 @@ func (m *Model) handleFileTreeMsg(msg fileTreeMsg) {
 			continue
 		}
 		var indices []int
-		score := 0
+		score := m.fileMRUBoost(path)
 		if q != "" {
 			sc, idx, matched := kit.FuzzyMatch(q, path, true)
 			if !matched {
 				continue
 			}
-			score = sc
+			score += sc
 			indices = idx
 		}
 		se := scoredEntry{entry: entry, score: score, indices: indices}
@@ -117,11 +152,17 @@ func (m *Model) handleFileTreeMsg(msg fileTreeMsg) {
 			filesList = append(filesList, se)
 		}
 	}
-	if q != "" {
+	if q != "" || len(m.mruFiles) > 0 {
 		sort.SliceStable(filesList, func(i, j int) bool { return filesList[i].score > filesList[j].score })
 		sort.SliceStable(dirsList, func(i, j int) bool { return dirsList[i].score > dirsList[j].score })
 	}
 	all := append(filesList, dirsList...)
+	if q != "" && len(all) == 1 && entryDisplayPath(all[0].entry) == q {
+		m.atPopup.open = false
+		m.atPopup.entries = nil
+		m.atPopup.matchedIdx = nil
+		return
+	}
 	m.atPopup.entries = make([]appport.FilesTreeEntry, len(all))
 	m.atPopup.matchedIdx = make([][]int, len(all))
 	for i, it := range all {
@@ -145,7 +186,7 @@ func entryDisplayPath(e appport.FilesTreeEntry) string {
 	return e.Name
 }
 
-func (m *Model) handleAtPopupKey(name string) (runtime.Cmd, bool) {
+func (m *Model) handleAtPopupKey(name string, ctx pane.Context) (runtime.Cmd, bool) {
 	switch name {
 	case "escape":
 		m.atPopup.open = false
@@ -162,7 +203,7 @@ func (m *Model) handleAtPopupKey(name string) (runtime.Cmd, bool) {
 		return nil, true
 	case "tab", "enter":
 		if m.atPopup.selected >= 0 && m.atPopup.selected < len(m.atPopup.entries) {
-			m.confirmAtSelection(m.atPopup.selected)
+			m.confirmAtSelection(m.atPopup.selected, ctx)
 			return nil, true
 		}
 		m.atPopup.open = false
@@ -171,7 +212,7 @@ func (m *Model) handleAtPopupKey(name string) (runtime.Cmd, bool) {
 	return nil, false
 }
 
-func (m *Model) confirmAtSelection(idx int) {
+func (m *Model) confirmAtSelection(idx int, ctx pane.Context) {
 	if idx < 0 || idx >= len(m.atPopup.entries) {
 		return
 	}
@@ -184,6 +225,10 @@ func (m *Model) confirmAtSelection(idx int) {
 		m.composer.ApplyTrigger(`@"` + path + `" `)
 	} else {
 		m.composer.ApplyTrigger("@" + path + " ")
+	}
+	m.recordLocalMRUFile(path)
+	if ctx.HostAction != nil {
+		ctx.HostAction(pane.HostAction{Kind: "mru_file", Target: path})
 	}
 	m.atPopup.open = false
 }
@@ -389,6 +434,12 @@ func (m *Model) updateSlashPopup(query string) {
 		matched[i] = s.spec
 		matchIdx[i] = s.indices
 	}
+	if q != "" && len(matched) == 1 && strings.EqualFold(matched[0].cmd, "/"+q) {
+		m.slashPopup.open = false
+		m.slashPopup.items = nil
+		m.slashPopup.matchedIdx = nil
+		return
+	}
 	m.slashPopup.open = true
 	m.slashPopup.query = query
 	m.slashPopup.items = matched
@@ -422,14 +473,16 @@ func (m *Model) handleSlashPopupKey(name string) (runtime.Cmd, bool) {
 			return nil, true
 		}
 	case "enter":
-		if m.slashPopup.userNavigated && m.slashPopup.selected >= 0 && m.slashPopup.selected < len(m.slashPopup.items) {
+		if m.slashPopup.selected >= 0 && m.slashPopup.selected < len(m.slashPopup.items) {
 			spec := m.slashPopup.items[m.slashPopup.selected]
-			if spec.args != "" {
+			isExact := strings.EqualFold(spec.cmd, "/"+strings.TrimSpace(m.slashPopup.query))
+			if m.slashPopup.userNavigated || !isExact {
 				m.applySlashSuggestion(m.slashPopup.selected)
-				return nil, true
+				if spec.args != "" {
+					return nil, true
+				}
+				return nil, false
 			}
-			m.applySlashSuggestion(m.slashPopup.selected)
-			return nil, false
 		}
 	}
 	return nil, false

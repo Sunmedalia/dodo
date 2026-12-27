@@ -55,6 +55,14 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		m.renderScopeBar(canvas, layout.Rect{X: bounds.X, Y: y, W: bounds.W, H: 1}, th, ctx)
 		y++
 	}
+	// Dedicated topic bar when custom topic is set and vertical room permits.
+	if m.activeGroupID != "" &&
+		strings.TrimSpace(m.activeGroup.Topic) != "" &&
+		!(strings.EqualFold(m.activeGroup.Name, "general") && m.activeGroup.Topic == "Default agent group channel") &&
+		bottomY-y >= 7 {
+		canvas.DrawTextEllipsis(bounds.X+1, y, max(1, bounds.W-2), m.activeGroup.Topic, th.MutedStyle())
+		y++
+	}
 	if bottomY-y >= 4 {
 		canvas.DrawHLine(bounds.X, y, bounds.W, '─', th.RuleStyle())
 		y++
@@ -75,8 +83,8 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	if bottomY-y <= 5 {
 		compH = 1
 	} else {
-		lines := max(1, min(6, len(render.WrapText(m.composer.DisplayText(), max(1, bounds.W-6)))))
-		compH = min(lines+2, max(3, (bottomY-y)/3))
+		lines := max(1, min(15, len(render.WrapText(m.composer.DisplayText(), max(1, bounds.W-6)))))
+		compH = min(lines+2, max(3, (bottomY-y)/2))
 	}
 	compRect := layout.Rect{X: bounds.X, Y: bottomY - compH, W: bounds.W, H: compH}
 	m.composerRect = compRect
@@ -120,6 +128,9 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 			m.renderTimeline(canvas, m.timelineRect, th, ctx)
 			divSt := th.DividerStyle(m.draggingRail)
 			canvas.DrawVLine(divX, bodyRect.Y, bodyRect.H, '│', divSt)
+			if bodyRect.H >= 5 {
+				canvas.SetCell(divX, bodyRect.Y+bodyRect.H/2, '⋮', th.MutedStyle())
+			}
 			m.hits.Add(render.HitTarget{
 				Rect:   layout.Rect{X: divX, Y: bodyRect.Y, W: 1, H: bodyRect.H},
 				Kind:   render.HitDivider,
@@ -135,9 +146,11 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		}
 	}
 
-	// 5. Autocomplete popup above composer.
+	// 5. Autocomplete popup or folded-paste hover bubble above composer.
 	if m.popupOpen && len(m.popupItems) > 0 && m.activeModal == modalNone {
 		m.renderAutocompletePopup(canvas, bounds, compRect.Y, th)
+	} else if m.activeModal == modalNone {
+		m.composer.RenderPasteHoverBubble(canvas, ctx.HasHover, ctx.HoverX, ctx.HoverY, bounds, th)
 	}
 
 	// 6. Active modal or context menu.
@@ -154,18 +167,18 @@ func (m *Model) renderActiveModal(canvas *render.Canvas, th theme.Theme, ctx pan
 		}
 	case modalSwitchGroup, modalAddMember, modalSearch, modalRounds, modalDecisions,
 		modalPresets, modalSummarize, modalRetryPicker, modalRemovePicker, modalAdminPicker,
-		modalPausedRounds, modalHelp:
+		modalPausedRounds, modalHelp, modalManageMembers, modalHistory:
 		if m.picker != nil {
 			m.picker.Focused = ctx.Focused
 			m.picker.RenderModal(canvas, m.hits, th)
 		}
 	case modalCreateGroup, modalEditTopic, modalAddMemberConfig, modalEditMember,
-		modalPolicy, modalGoal, modalCouncil, modalTask, modalRecordDecision:
+		modalPolicy, modalGoal, modalCouncil, modalTask, modalRecordDecision, modalPasteEdit:
 		if m.formModal != nil {
 			m.formModal.Render(canvas, m.hits, th)
 		}
 	case modalConfirmClear, modalConfirmArchive, modalConfirmDelete,
-		modalConfirmRemoveMember, modalConfirmRetryDispatch, modalConfirmExportOverwrite:
+		modalConfirmRemoveMember, modalConfirmRetryDispatch, modalConfirmExportOverwrite, modalConfirmTask:
 		if m.confirmModal != nil {
 			m.confirmModal.Render(canvas, m.hits, th)
 		}
@@ -248,6 +261,17 @@ func (m *Model) renderComposer(c *render.Canvas, rect layout.Rect, th theme.Them
 	if editorRect.W <= 0 || editorRect.H <= 0 {
 		return
 	}
+	if len(m.members) == 0 && m.activeGroupID != "" {
+		m.composer.Placeholder = "Use /add to invite agents, or write a note"
+	} else if m.focusedRoundRef != "" {
+		if m.focusedRound != nil && m.focusedRound.Root > 0 {
+			m.composer.Placeholder = fmt.Sprintf("Follow up in Round #%d (@member or @all) · / commands", m.focusedRound.Root)
+		} else {
+			m.composer.Placeholder = fmt.Sprintf("Follow up in Round %s (@member or @all) · / commands", m.focusedRoundRef)
+		}
+	} else {
+		m.composer.Placeholder = "Message @member or @all · @file · /help…"
+	}
 	m.composer.Focused = ctx.Focused && m.focus == focusComposer && m.activeModal == modalNone
 	m.composer.Render(c.Sub(editorRect), m.hits, editorRect, th)
 }
@@ -256,18 +280,28 @@ func (m *Model) renderAutocompletePopup(c *render.Canvas, bounds layout.Rect, an
 	if anchorY <= bounds.Y+2 || bounds.W < 20 {
 		return
 	}
-	rows := min(len(m.popupItems), min(8, anchorY-bounds.Y-2))
+	rows := min(len(m.popupItems), min(14, anchorY-bounds.Y-2))
 	if rows < 1 {
 		return
 	}
+	selectableTotal, selectablePos := 0, 0
+	for i, it := range m.popupItems {
+		if it.section {
+			continue
+		}
+		selectableTotal++
+		if i == m.popupSelected {
+			selectablePos = selectableTotal
+		}
+	}
 	boxH := rows + 2
-	boxW := min(bounds.W-2, 62)
+	boxW := min(bounds.W-2, 70)
 	boxRect := layout.Rect{X: bounds.X + 1, Y: anchorY - boxH, W: boxW, H: boxH}
 	bg := th.PopupBG()
 	fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
-	title := "@ Mentions & Files"
+	title := fmt.Sprintf("Complete (@) %d/%d", selectablePos, selectableTotal)
 	if m.popupKind == '/' {
-		title = "/ Group Commands"
+		title = fmt.Sprintf("Complete (/) %d/%d", selectablePos, selectableTotal)
 	}
 	inner := c.DrawBox(boxRect, render.BoxOptions{
 		Border:       render.BorderRounded,
@@ -283,20 +317,40 @@ func (m *Model) renderAutocompletePopup(c *render.Canvas, bounds layout.Rect, an
 	if m.popupSelected >= inner.H {
 		start = m.popupSelected - inner.H + 1
 	}
+	// Keep section header directly above selected item visible.
+	if inner.H > 1 && start > 0 && start == m.popupSelected && m.popupItems[start-1].section {
+		start--
+	}
 	for r := 0; r < inner.H && start+r < len(m.popupItems); r++ {
 		idx := start + r
 		it := m.popupItems[idx]
-		sel := idx == m.popupSelected
 		rowRect := layout.Rect{X: inner.X, Y: inner.Y + r, W: inner.W, H: 1}
+		if it.section {
+			c.Fill(rowRect, ' ', fillSt)
+			c.DrawTextEllipsis(inner.X+1, inner.Y+r, max(1, inner.W-2), "── "+it.label, tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true))
+			continue
+		}
+		sel := idx == m.popupSelected
 		st := fillSt
 		detSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+		hiSt := tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true)
 		if sel {
 			st = th.SelectionStyle()
 			detSt = tcell.StyleDefault.Foreground(th.TextSecondary).Background(th.SurfaceAccent)
+			hiSt = tcell.StyleDefault.Foreground(th.Accent).Background(th.SurfaceAccent).Bold(true)
 		}
 		c.Fill(rowRect, ' ', st)
-		used := c.DrawText(inner.X+1, inner.Y+r, max(1, inner.W-2), it.label, st.Bold(true))
-		if rem := inner.W - 3 - used; rem > 4 && it.detail != "" {
+		endX := inner.X + inner.W - 1
+		if it.category != "" && inner.W >= 46 {
+			cw := render.MeasureWidth(it.category)
+			cx := endX - cw
+			if cx > inner.X+18 {
+				c.DrawText(cx, inner.Y+r, cw, it.category, detSt)
+				endX = cx - 2
+			}
+		}
+		used := drawHighlightedLabel(c, inner.X+1, inner.Y+r, max(1, endX-(inner.X+1)), it.label, it.matches, st.Bold(true), hiSt)
+		if rem := endX - (inner.X + 2 + used); rem > 4 && it.detail != "" {
 			c.DrawTextEllipsis(inner.X+2+used, inner.Y+r, rem, it.detail, detSt)
 		}
 		m.hits.Add(render.HitTarget{
@@ -308,6 +362,32 @@ func (m *Model) renderAutocompletePopup(c *render.Canvas, bounds layout.Rect, an
 			ZIndex: 60,
 		})
 	}
+}
+
+func drawHighlightedLabel(c *render.Canvas, x, y, maxW int, text string, matches []int, baseSt, hiSt tcell.Style) int {
+	if len(matches) == 0 {
+		return c.DrawText(x, y, maxW, text, baseSt)
+	}
+	hi := make(map[int]bool, len(matches))
+	for _, pos := range matches {
+		hi[pos] = true
+	}
+	col := 0
+	for i, r := range []rune(text) {
+		if col >= maxW {
+			break
+		}
+		st := baseSt
+		if hi[i] {
+			st = hiSt
+		}
+		w := c.DrawText(x+col, y, maxW-col, string(r), st)
+		if w <= 0 {
+			break
+		}
+		col += w
+	}
+	return col
 }
 
 func (m *Model) drawBtn(c *render.Canvas, rightEdge, minX, y int, label string, tone kit.BadgeTone, active bool, id string, th theme.Theme, ctx pane.Context) int {

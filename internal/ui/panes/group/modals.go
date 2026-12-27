@@ -13,14 +13,31 @@ import (
 
 func (m *Model) openSwitchGroupPicker() {
 	p := kit.NewFuzzyPicker(m.paneUID+":switch", "Switch Group")
-	items := make([]kit.PickerItem, 0, len(m.groups)+2)
+	p.Modal.FooterHints = []kit.KeyHint{
+		{Key: "Enter", Label: "Open"},
+		{Key: "Ctrl+A", Label: "Archive/Unarchive"},
+		{Key: "Esc", Label: "Close"},
+	}
+	items := make([]kit.PickerItem, 0, len(m.groups)+3)
+	items = append(items,
+		kit.PickerItem{ID: "__new__", Title: "+ Create New Group…", Detail: "Create a new multi-agent channel (optional preset)", Category: "Action"},
+		kit.PickerItem{ID: "__presets__", Title: "Presets…", Detail: "Create a group from a built-in or configured preset", Category: "Action"},
+	)
+	archLabel := "Show Archived Groups"
+	if m.includeArchived {
+		archLabel = "Hide Archived Groups"
+	}
+	items = append(items, kit.PickerItem{ID: "__toggle_archived__", Title: archLabel, Category: "Filter"})
 	for _, g := range m.groups {
 		sub := fmt.Sprintf("%d members · %d msgs", g.MemberCount, g.MsgCount)
+		cat := "Group"
 		if g.LoopGuard.Paused {
 			sub = "⏸ paused · " + sub
+			cat = "Paused"
 		}
 		if g.Archived {
 			sub = "[archived] · " + sub
+			cat = "Archived"
 		}
 		if g.Topic != "" {
 			sub = g.Topic + " · " + sub
@@ -29,18 +46,11 @@ func (m *Model) openSwitchGroupPicker() {
 			ID:       g.ID,
 			Title:    "#" + g.Name,
 			Detail:   sub,
-			Category: "Group",
-			Data:     g.ID,
+			Category: cat,
+			Keywords: g.Name + " " + g.Topic,
+			Data:     g,
 		})
 	}
-	archLabel := "Show Archived Groups"
-	if m.includeArchived {
-		archLabel = "Hide Archived Groups"
-	}
-	items = append(items,
-		kit.PickerItem{ID: "__toggle_archived__", Title: archLabel, Category: "Filter"},
-		kit.PickerItem{ID: "__new__", Title: "+ Create New Group…", Category: "Action"},
-	)
 	p.SetItems(items)
 	m.picker = p
 	m.activeModal = modalSwitchGroup
@@ -55,25 +65,60 @@ func (m *Model) openCreateGroupModal(presetID string) {
 	}
 	selPreset := "(none)"
 	initTopic := ""
+	initHops := "3"
+	initMode := "parallel"
 	if p, ok := presetByID[presetID]; ok {
 		selPreset = p.ID
 		initTopic = p.Topic
+		if p.Policy != nil {
+			if p.Policy.MaxAgentHops != nil {
+				initHops = strconv.Itoa(*p.Policy.MaxAgentHops)
+			}
+			if p.Policy.DispatchMode != nil && *p.Policy.DispatchMode != "" {
+				initMode = strings.ToLower(strings.TrimSpace(*p.Policy.DispatchMode))
+			}
+		}
 	}
-	fm := kit.NewFormModal(m.paneUID+":create", "New Group")
+	fm := kit.NewFormModal(m.paneUID+":create", "Create Agent Group")
 	fm.Open("Create Group", "Create", []kit.FormField{
 		{ID: "name", Label: "Group Name", Kind: kit.FieldText, Required: true, Placeholder: "e.g. architecture, review-squad"},
 		{ID: "preset", Label: "Preset", Kind: kit.FieldSelect, Value: selPreset, Options: presetOpts},
 		{ID: "topic", Label: "Topic (optional)", Kind: kit.FieldText, Value: initTopic, Placeholder: "Goal or context for this room"},
+		{ID: "hops", Label: "Max Agent Hops (0-10)", Kind: kit.FieldText, Value: initHops, Placeholder: "3"},
+		{ID: "mode", Label: "Dispatch Mode", Kind: kit.FieldSelect, Value: initMode, Options: []string{"parallel", "sequential", "independent"}},
 	}, nil)
 	fm.OnChange = func(fieldID string, f *kit.FormModal) {
 		if fieldID != "preset" {
 			return
 		}
-		if p, ok := presetByID[f.FieldValue("preset")]; ok && p.Topic != "" {
-			if strings.TrimSpace(f.FieldValue("topic")) == "" {
-				f.SetFieldValue("topic", p.Topic)
+		if p, ok := presetByID[f.FieldValue("preset")]; ok {
+			f.SetFieldValue("topic", p.Topic)
+			hops := "3"
+			mode := "parallel"
+			if p.Policy != nil {
+				if p.Policy.MaxAgentHops != nil {
+					hops = strconv.Itoa(*p.Policy.MaxAgentHops)
+				}
+				if p.Policy.DispatchMode != nil && *p.Policy.DispatchMode != "" {
+					mode = strings.ToLower(strings.TrimSpace(*p.Policy.DispatchMode))
+				}
+			}
+			f.SetFieldValue("hops", hops)
+			f.SetFieldValue("mode", mode)
+		} else {
+			f.SetFieldValue("topic", "")
+			f.SetFieldValue("hops", "3")
+			f.SetFieldValue("mode", "parallel")
+		}
+	}
+	fm.Validate = func(values map[string]string, _ map[string]bool) string {
+		if raw := strings.TrimSpace(values["hops"]); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 || n > 10 {
+				return "Max Agent Hops must be an integer between 0 and 10"
 			}
 		}
+		return ""
 	}
 	m.formModal = fm
 	m.activeModal = modalCreateGroup
@@ -110,28 +155,87 @@ func (m *Model) openPolicyModal(ctx pane.Context) {
 	if maxDisp <= 0 {
 		maxDisp = 12
 	}
+	maxWaves := pol.MaxReportBackWaves
+	if maxWaves < 0 {
+		maxWaves = 3
+	}
+	roundTimeout := pol.RoundTimeoutSec
+	if roundTimeout <= 0 {
+		roundTimeout = 600
+	}
 	timeout := pol.ReplyTimeoutSec
 	if timeout <= 0 {
 		timeout = 300
 	}
 	fm := kit.NewFormModal(m.paneUID+":policy", "Group Policy — #"+m.activeGroup.Name)
 	fm.Open("Group Policy", "Save Policy", []kit.FormField{
-		{ID: "mode", Label: "Dispatch Mode", Kind: kit.FieldSelect, Value: mode, Options: []string{"parallel", "sequential", "independent"}},
-		{ID: "requireMention", Label: "Require @mention", Kind: kit.FieldToggle, BoolValue: pol.RequireMention},
-		{ID: "allowAgentMentions", Label: "Allow Agent-to-Agent Mentions", Kind: kit.FieldToggle, BoolValue: pol.AllowAgentMentions},
+		{ID: "requireMention", Label: "Require @mention to invoke agents", Kind: kit.FieldToggle, BoolValue: pol.RequireMention},
+		{ID: "allowAgentMentions", Label: "Allow agent handoffs", Kind: kit.FieldToggle, BoolValue: pol.AllowAgentMentions},
+		{ID: "autoAgentMentions", Label: "Route plain @mentions in explicit replies", Kind: kit.FieldToggle, BoolValue: pol.AutoAgentMentions},
+		{ID: "allowAgentBroadcast", Label: "Allow agent @all broadcasts", Kind: kit.FieldToggle, BoolValue: pol.AllowAgentBroadcast},
+		{ID: "allowAgentPass", Label: "Allow agents to pass (stay silent)", Kind: kit.FieldToggle, BoolValue: pol.AllowAgentPass},
+		{ID: "reportBackOnHandoff", Label: "Report back to delegating agent", Kind: kit.FieldToggle, BoolValue: pol.ReportBackOnHandoff},
+		{ID: "maxReportBackWaves", Label: "Max report-back waves (0-20)", Kind: kit.FieldText, Value: strconv.Itoa(maxWaves)},
+		{ID: "maxDispatches", Label: "Max Dispatches / Round", Kind: kit.FieldText, Value: strconv.Itoa(maxDisp), Required: true},
+		{ID: "maxParallel", Label: "Max Parallel Agents (1-16)", Kind: kit.FieldText, Value: strconv.Itoa(maxPar), Required: true},
+		{ID: "roundTimeout", Label: "Round Deadline (sec)", Kind: kit.FieldText, Value: strconv.Itoa(roundTimeout), Required: true},
 		{ID: "maxHops", Label: "Loop Guard Max Hops (0-10)", Kind: kit.FieldText, Value: strconv.Itoa(maxHops)},
-		{ID: "maxParallel", Label: "Max Parallel Agents (1-16)", Kind: kit.FieldText, Value: strconv.Itoa(maxPar)},
-		{ID: "maxDispatches", Label: "Max Dispatches / Round", Kind: kit.FieldText, Value: strconv.Itoa(maxDisp)},
+		{ID: "mode", Label: "Dispatch Mode", Kind: kit.FieldSelect, Value: mode, Options: []string{"parallel", "sequential", "independent"}},
 		{ID: "replyTimeout", Label: "Reply Timeout (sec)", Kind: kit.FieldText, Value: strconv.Itoa(timeout)},
 		{ID: "autoSummary", Label: "Auto Round Summary", Kind: kit.FieldToggle, BoolValue: pol.AutoRoundSummary},
 		{ID: "autoCompact", Label: "Auto Compact Members", Kind: kit.FieldToggle, BoolValue: pol.AutoCompactMembers},
 	}, nil)
+	fm.Validate = func(values map[string]string, _ map[string]bool) string {
+		checkRange := func(id, label string, minV, maxV int, optional bool) string {
+			raw := strings.TrimSpace(values[id])
+			if raw == "" && optional {
+				return ""
+			}
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < minV || (maxV > 0 && n > maxV) {
+				if maxV > 0 {
+					return fmt.Sprintf("%s must be between %d and %d", label, minV, maxV)
+				}
+				return fmt.Sprintf("%s must be >= %d", label, minV)
+			}
+			return ""
+		}
+		if msg := checkRange("maxReportBackWaves", "Max report-back waves", 0, 20, true); msg != "" {
+			return msg
+		}
+		if msg := checkRange("maxDispatches", "Max dispatches / round", 1, 0, false); msg != "" {
+			return msg
+		}
+		if msg := checkRange("maxParallel", "Max parallel agents", 1, 16, false); msg != "" {
+			return msg
+		}
+		if msg := checkRange("roundTimeout", "Round deadline", 1, 0, false); msg != "" {
+			return msg
+		}
+		if msg := checkRange("maxHops", "Max agent hops", 0, 10, true); msg != "" {
+			return msg
+		}
+		if msg := checkRange("replyTimeout", "Reply timeout", 1, 0, true); msg != "" {
+			return msg
+		}
+		return ""
+	}
 	m.formModal = fm
 	m.activeModal = modalPolicy
 }
 
-func (m *Model) openGoalModal() {
-	m.openGoalModalWith("", 6, "")
+func (m *Model) openGoalModal(ctx pane.Context) {
+	if len(m.members) == 0 {
+		m.setNotice(kit.ToneWarning, "Add at least one member first · use /add", ctx)
+		return
+	}
+	coord := m.members[0].Alias
+	for _, mem := range m.members {
+		if mem.Admin || strings.EqualFold(mem.AgentID, "dodo") {
+			coord = mem.Alias
+		}
+	}
+	m.openGoalModalWith(coord, 6, "")
 }
 
 func (m *Model) openGoalModalWith(coord string, maxWaves int, objective string) {
@@ -151,25 +255,44 @@ func (m *Model) openGoalModalWith(coord string, maxWaves int, objective string) 
 	fm := kit.NewFormModal(m.paneUID+":goal", "Start Group Goal")
 	fm.Open("Start Goal Round", "Start Goal", []kit.FormField{
 		{ID: "coordinator", Label: "Coordinator", Kind: kit.FieldSelect, Value: coord, Options: opts},
-		{ID: "maxWaves", Label: "Max Waves", Kind: kit.FieldText, Value: strconv.Itoa(maxWaves)},
+		{ID: "maxWaves", Label: "Max Waves (1-20)", Kind: kit.FieldText, Value: strconv.Itoa(maxWaves)},
 		{ID: "objective", Label: "Objective", Kind: kit.FieldMultiline, Required: true, Value: objective, Placeholder: "Describe goal & verification criteria…"},
 	}, nil)
+	fm.Validate = func(values map[string]string, _ map[string]bool) string {
+		if raw := strings.TrimSpace(values["maxWaves"]); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 || n > 20 {
+				return "Max Waves must be between 1 and 20"
+			}
+		}
+		return ""
+	}
 	m.formModal = fm
 	m.activeModal = modalGoal
 }
 
-func (m *Model) openCouncilModal() {
+func (m *Model) openCouncilModal(ctx pane.Context) {
+	if len(m.members) < 2 {
+		m.setNotice(kit.ToneWarning, "Council requires at least 2 members · use /add first", ctx)
+		return
+	}
+	chairIdx := len(m.members) - 1
+	for i, mem := range m.members {
+		if strings.EqualFold(mem.Alias, "dodo") || strings.EqualFold(mem.AgentID, "dodo") {
+			chairIdx = i
+			break
+		}
+	}
+	chair := m.members[chairIdx].Alias
 	var revs []string
-	chair := ""
-	for _, mem := range m.members {
-		if chair == "" && mem.Admin {
-			chair = mem.Alias
+	for i, mem := range m.members {
+		if i == chairIdx && len(m.members) > 2 {
 			continue
 		}
-		revs = append(revs, mem.Alias)
-	}
-	if chair == "" && len(revs) > 0 {
-		chair = revs[len(revs)-1]
+		revs = append(revs, "@"+mem.Alias)
+		if len(revs) == 2 {
+			break
+		}
 	}
 	m.openCouncilModalWith(revs, chair, true, "")
 }
@@ -187,11 +310,24 @@ func (m *Model) openCouncilModalWith(reviewers []string, chair string, anonymous
 	}
 	fm := kit.NewFormModal(m.paneUID+":council", "Start 3-Stage Council")
 	fm.Open("Start Council Review", "Start Council", []kit.FormField{
-		{ID: "reviewers", Label: "Reviewers (space/comma aliases)", Kind: kit.FieldText, Required: true, Value: strings.Join(reviewers, " "), Placeholder: "@claude @codex"},
+		{ID: "reviewers", Label: "Reviewers (≥2 @aliases)", Kind: kit.FieldText, Required: true, Value: strings.Join(reviewers, " "), Placeholder: "@claude @codex"},
 		{ID: "chair", Label: "Chair", Kind: kit.FieldSelect, Value: chair, Options: opts},
 		{ID: "anonymous", Label: "Blind / Anonymous Stage 1-2", Kind: kit.FieldToggle, BoolValue: anonymous},
 		{ID: "prompt", Label: "Review Prompt", Kind: kit.FieldMultiline, Required: true, Value: prompt, Placeholder: "Question or design for independent review…"},
 	}, nil)
+	fm.Validate = func(values map[string]string, _ map[string]bool) string {
+		rawRevs := strings.FieldsFunc(values["reviewers"], func(r rune) bool { return r == ' ' || r == ',' || r == '\t' })
+		count := 0
+		for _, r := range rawRevs {
+			if strings.TrimPrefix(strings.TrimSpace(r), "@") != "" {
+				count++
+			}
+		}
+		if count < 2 {
+			return "Specify at least 2 reviewers"
+		}
+		return ""
+	}
 	m.formModal = fm
 	m.activeModal = modalCouncil
 }
@@ -216,6 +352,11 @@ func (m *Model) openDecisionsModalCmd() runtime.Cmd {
 	}
 	p := kit.NewFuzzyPicker(m.paneUID+":decisions", "Confirmed Decisions — #"+m.activeGroup.Name)
 	p.Placeholder = "Loading decisions…"
+	p.Modal.FooterHints = []kit.KeyHint{
+		{Key: "Enter", Label: "Focus Round"},
+		{Key: "Ctrl+N", Label: "Record Decision"},
+		{Key: "Esc", Label: "Close"},
+	}
 	m.picker = p
 	m.activeModal = modalDecisions
 	if m.advPort() == nil {
@@ -241,14 +382,17 @@ func (m *Model) populateDecisionsPicker() {
 		supLbl = "Hide Superseded Decisions"
 	}
 	items = append(items, kit.PickerItem{ID: "__toggle_sup__", Title: supLbl, Category: "Filter"})
-	for _, msg := range m.decisions {
-		first := strings.SplitN(strings.TrimSpace(msg.Body), "\n", 2)[0]
+	// Newest-first order matching legacy decisions list.
+	for i := len(m.decisions) - 1; i >= 0; i-- {
+		msg := m.decisions[i]
+		first := strings.Join(strings.Fields(msg.Body), " ")
 		det := fmt.Sprintf("Round #%d · %s · %s", msg.RoundSeq, msg.CreatedAt.Format("01-02 15:04"), msg.Code)
 		items = append(items, kit.PickerItem{
 			ID:       msg.Code,
 			Title:    fmt.Sprintf("#%d · %s", msg.GroupSeq, first),
 			Detail:   det,
 			Category: "Decision",
+			Keywords: msg.Body + " " + msg.Code + fmt.Sprintf(" #%d", msg.GroupSeq),
 			Data:     msg,
 		})
 	}
@@ -272,6 +416,7 @@ func (m *Model) openSearchModalCmd(query string) runtime.Cmd {
 	}
 	p := kit.NewFuzzyPicker(m.paneUID+":search", "Search Group History — #"+m.activeGroup.Name)
 	p.Placeholder = "Search text, @alias, or gmsg_…"
+	p.DisableLocalFilter = m.advPort() != nil
 	if query != "" {
 		p.Input.SetValue(query)
 	}
@@ -294,13 +439,20 @@ func (m *Model) populateSearchPicker() {
 	}
 	items := make([]kit.PickerItem, 0, len(m.searchResults))
 	for _, msg := range m.searchResults {
-		first := strings.SplitN(strings.TrimSpace(msg.Body), "\n", 2)[0]
+		first := strings.Join(strings.Fields(msg.Body), " ")
+		if rs := []rune(first); len(rs) > 96 {
+			first = string(rs[:95]) + "…"
+		}
 		det := fmt.Sprintf("Round #%d · %s · %s", msg.RoundSeq, msg.CreatedAt.Format("01-02 15:04"), msg.Code)
+		// Include full message body in Keywords so FuzzyPicker.Refilter() never drops
+		// server-side matches that appear on line 2+ of a multiline message.
+		kw := msg.Body + " " + msg.SenderAlias + " " + msg.Code + fmt.Sprintf(" #%d", msg.GroupSeq)
 		items = append(items, kit.PickerItem{
 			ID:       msg.Code,
 			Title:    fmt.Sprintf("#%d · %s", msg.GroupSeq, first),
 			Detail:   det,
 			Category: "@" + msg.SenderAlias,
+			Keywords: kw,
 			Data:     msg,
 		})
 	}
@@ -381,13 +533,18 @@ func (m *Model) refreshPresetsModalIfOpen() {
 }
 
 func (m *Model) openPausedRoundsPicker() {
-	p := kit.NewFuzzyPicker(m.paneUID+":paused", "Resume Loop-Guard Paused Round")
+	p := kit.NewFuzzyPicker(m.paneUID+":paused", "Focus Loop-Guard Paused Round")
 	items := make([]kit.PickerItem, 0, len(m.activeGroup.LoopGuard.Pending))
+	seen := make(map[int64]bool)
 	for _, pt := range m.activeGroup.LoopGuard.Pending {
+		if seen[pt.RoundSeq] {
+			continue
+		}
+		seen[pt.RoundSeq] = true
 		items = append(items, kit.PickerItem{
 			ID:       fmt.Sprintf("#%d", pt.RoundSeq),
 			Title:    fmt.Sprintf("Round #%d · @%s → @%s", pt.RoundSeq, pt.SenderAlias, strings.Join(pt.TargetAliases, ", @")),
-			Detail:   pt.Reason,
+			Detail:   "Focus to review before resuming · " + pt.Reason,
 			Category: fmt.Sprintf("hop %d", pt.HopDepth),
 			Data:     fmt.Sprintf("#%d", pt.RoundSeq),
 		})
@@ -399,26 +556,39 @@ func (m *Model) openPausedRoundsPicker() {
 
 func (m *Model) openHelpModal() {
 	p := kit.NewFuzzyPicker(m.paneUID+":help", "Group Commands & Shortcuts")
-	items := make([]kit.PickerItem, 0, len(groupSlashCommands)+6)
+	p.Modal.WidthPct = 82
+	p.Modal.HeightPct = 78
+	items := make([]kit.PickerItem, 0, len(groupSlashCommands)+14)
+	for _, cat := range groupCmdCategories {
+		for _, sc := range groupSlashCommands {
+			if sc.category != cat.key || sc.cmd == "/help" {
+				continue
+			}
+			badge := cat.title
+			if sc.secondary {
+				badge = cat.title + " · alias"
+			}
+			items = append(items, kit.PickerItem{
+				ID:       sc.cmd,
+				Title:    strings.TrimSpace(sc.cmd + " " + sc.args),
+				Detail:   sc.desc,
+				Category: badge,
+				Keywords: sc.cmd + " " + sc.args + " " + sc.desc + " " + cat.title,
+				Data:     sc,
+			})
+		}
+	}
 	shortcuts := []struct{ k, d string }{
-		{"i / Esc", "Toggle composer / browse timeline"},
+		{"Tab / i / Esc", "Toggle composer / browse timeline"},
 		{"f", "Cycle timeline filter (All → Key → Tasks)"},
 		{"/", "Search group history across all messages"},
 		{"m / ]", "Open Manage members / Toggle right rail"},
 		{"a / p / s", "Add member / Edit policy / Switch group"},
-		{"r / y / G", "Reply to selected / Copy message / Latest"},
+		{"g / G / r / y", "Top / Latest / Reply to selected / Copy message"},
+		{"Ctrl+R / Ctrl+V / Alt+E", "History search / Paste clipboard / Edit folded paste"},
 	}
 	for _, sc := range shortcuts {
-		items = append(items, kit.PickerItem{ID: "key:" + sc.k, Title: sc.k, Detail: sc.d, Category: "Key"})
-	}
-	for _, sc := range groupSlashCommands {
-		items = append(items, kit.PickerItem{
-			ID:       sc.cmd,
-			Title:    strings.TrimSpace(sc.cmd + " " + sc.args),
-			Detail:   sc.desc,
-			Category: sc.category,
-			Data:     sc,
-		})
+		items = append(items, kit.PickerItem{ID: "key:" + sc.k, Title: sc.k, Detail: sc.d, Category: "Shortcuts"})
 	}
 	p.SetItems(items)
 	m.picker = p

@@ -150,14 +150,14 @@ func (m *Model) handleChangesFilterKey(ev *tcell.EventKey, name string, ctx pane
 		m.changesFilterInput.Clear()
 		m.applyChangesFilter("")
 		if f, ok := m.selectedGitFile(); ok {
-			return m.gitDiffCmd(m.effectiveWorkspaceID(ctx), f.Path, m.gitDiffStaged && f.Staged)
+			return m.gitDiffCmd(m.effectiveWorkspaceID(ctx), f.Path, m.effectiveChangesStaged(f))
 		}
 		return nil
 	case "enter":
 		m.changesFilterEditing = false
 		m.applyChangesFilter(m.changesFilterInput.Value())
 		if f, ok := m.selectedGitFile(); ok {
-			return m.gitDiffCmd(m.effectiveWorkspaceID(ctx), f.Path, m.gitDiffStaged && f.Staged)
+			return m.gitDiffCmd(m.effectiveWorkspaceID(ctx), f.Path, m.effectiveChangesStaged(f))
 		}
 		return nil
 	default:
@@ -265,7 +265,7 @@ func (m *Model) stepChangesHunk(delta int, ctx pane.Context) runtime.Cmd {
 			m.gitFileList.Select(cur + 1)
 			m.pendingGitHunk = 0
 			f := files[cur+1]
-			return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+			return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
 		}
 		return nil
 	}
@@ -277,7 +277,7 @@ func (m *Model) stepChangesHunk(delta int, ctx pane.Context) runtime.Cmd {
 		m.gitFileList.Select(cur - 1)
 		m.pendingGitHunk = -1
 		f := files[cur-1]
-		return m.gitDiffCmd(wsID, f.Path, m.gitDiffStaged && f.Staged)
+		return m.gitDiffCmd(wsID, f.Path, m.effectiveChangesStaged(f))
 	}
 	return nil
 }

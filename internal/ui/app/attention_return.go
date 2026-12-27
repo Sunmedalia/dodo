@@ -12,12 +12,14 @@ import (
 )
 
 type paneReturnState struct {
-	fromUID     string
-	fromLabel   string
-	fromWSID    int
-	fromTabID   int
-	fromZoomUID string
-	toUID       string
+	fromUID        string
+	fromLabel      string
+	fromWSID       int
+	fromTabID      int
+	fromZoomUID    string
+	toUID          string
+	toWasHidden    bool
+	toOwnerGroupID string
 }
 
 type projectsPolledMsg struct {
@@ -46,12 +48,14 @@ func (m *WorkbenchModel) jumpFromNotification(targetUID string) runtime.Cmd {
 			lbl = render.Truncate(lbl, 15) + "…"
 		}
 		m.attention.paneReturn = &paneReturnState{
-			fromUID:     fp.UID,
-			fromLabel:   lbl,
-			fromWSID:    fp.WorkspaceID,
-			fromTabID:   fp.TabID,
-			fromZoomUID: m.store.EffectiveZoomPaneUID(),
-			toUID:       targetUID,
+			fromUID:        fp.UID,
+			fromLabel:      lbl,
+			fromWSID:       fp.WorkspaceID,
+			fromTabID:      fp.TabID,
+			fromZoomUID:    m.store.EffectiveZoomPaneUID(),
+			toUID:          targetUID,
+			toWasHidden:    targetPane.Collapsed,
+			toOwnerGroupID: targetPane.OwnerGroupID,
 		}
 	}
 	m.clearTerminalProgressOnFocusChange()
@@ -59,7 +63,7 @@ func (m *WorkbenchModel) jumpFromNotification(targetUID string) runtime.Cmd {
 }
 
 // returnFromNotification restores the pane (and zoom state) active prior to a
-// notification/inbox jump.
+// notification/inbox jump, re-hiding a temporarily opened group member pane.
 func (m *WorkbenchModel) returnFromNotification() runtime.Cmd {
 	ret := m.attention.paneReturn
 	if ret == nil || ret.fromUID == "" {
@@ -69,15 +73,24 @@ func (m *WorkbenchModel) returnFromNotification() runtime.Cmd {
 	if m.lookupPaneInfo(ret.fromUID) == nil {
 		return m.pushToast(kit.ToastWarning, "Jump Back", "Previous pane is no longer open")
 	}
-	var focusCmd, zoomCmd runtime.Cmd
-	focusCmd = m.focusPaneByTarget(ret.fromUID)
+	var seq []runtime.Cmd
+	if ret.toWasHidden && ret.toOwnerGroupID != "" && ret.toUID != "" && ret.toUID != ret.fromUID {
+		if hideCmd := m.hidePaneWithGroupSupport(ret.toUID); hideCmd != nil {
+			seq = append(seq, hideCmd)
+		}
+	}
+	if focusCmd := m.focusPaneByTarget(ret.fromUID); focusCmd != nil {
+		seq = append(seq, focusCmd)
+	}
 	if ret.fromZoomUID != "" && m.store.EffectiveZoomPaneUID() != ret.fromZoomUID {
-		zoomCmd = m.toggleZoomPane(ret.fromZoomUID)
+		if zoomCmd := m.toggleZoomPane(ret.fromZoomUID); zoomCmd != nil {
+			seq = append(seq, zoomCmd)
+		}
 	}
-	if focusCmd != nil && zoomCmd != nil {
-		return runtime.Sequence(focusCmd, zoomCmd)
+	if len(seq) == 0 {
+		return nil
 	}
-	return runtime.Batch(focusCmd, zoomCmd)
+	return runtime.Sequence(seq...)
 }
 
 func (m *WorkbenchModel) prunePaneReturn() {
@@ -86,6 +99,11 @@ func (m *WorkbenchModel) prunePaneReturn() {
 		return
 	}
 	if m.lookupPaneInfo(ret.fromUID) == nil || m.store.FocusedPaneUID == ret.fromUID {
+		m.attention.paneReturn = nil
+		return
+	}
+	// Clear stale return state once focus moves away from the jumped-to target pane.
+	if m.store.FocusedPaneUID != "" && m.store.FocusedPaneUID != ret.toUID && m.pendingFocusUID != ret.toUID {
 		m.attention.paneReturn = nil
 	}
 }

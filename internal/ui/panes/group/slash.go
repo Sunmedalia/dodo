@@ -18,6 +18,7 @@ func (m *Model) submitComposerText(text string, ctx pane.Context) runtime.Cmd {
 		return nil
 	}
 	m.lastSubmitted = trimmed
+	m.persistPromptHistory(trimmed)
 	if strings.HasPrefix(trimmed, "/") {
 		return m.executeSlashCommand(trimmed, ctx)
 	}
@@ -28,6 +29,9 @@ func (m *Model) submitComposerText(text string, ctx pane.Context) runtime.Cmd {
 	targets := extractMentions(trimmed)
 	replyTo := m.replyToCode
 	m.replyToCode = ""
+	if replyTo == "" {
+		replyTo = m.focusedRoundRef
+	}
 	m.followBottom = true
 	return m.postMessageCmd(appport.GroupPostRequest{
 		Group:   m.activeGroupID,
@@ -54,12 +58,12 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			return nil
 		}
 		if arg == "" {
-			m.openGoalModal()
+			m.openGoalModal(ctx)
 			return nil
 		}
-		coord, maxWaves, obj := parseGoalSlashArgs(arg)
-		if coord == "" || obj == "" {
-			m.openGoalModalWith(coord, maxWaves, obj)
+		coord, maxWaves, obj, err := parseGoalSlashArgs(arg)
+		if err != nil {
+			m.setNotice(kit.ToneWarning, err.Error(), ctx)
 			return nil
 		}
 		return m.startGoalCmd(appport.GroupGoalRequest{
@@ -95,10 +99,16 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			m.setNotice(kit.ToneWarning, "Usage: /any @a @b <question>", ctx)
 			return nil
 		}
+		replyTo := m.replyToCode
+		m.replyToCode = ""
+		if replyTo == "" {
+			replyTo = m.focusedRoundRef
+		}
 		m.followBottom = true
 		return m.postMessageCmd(appport.GroupPostRequest{
 			Group:   m.activeGroupID,
 			Body:    arg,
+			ReplyTo: replyTo,
 			Targets: extractMentions(arg),
 			Any:     true,
 		}, false, line)
@@ -114,8 +124,26 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			m.setNotice(kit.ToneWarning, "No active group", ctx)
 			return nil
 		}
-		agentID, spec := m.parseTaskArgs(arg)
-		m.openTaskModal(agentID, spec)
+		rawAlias, spec, ok := strings.Cut(strings.TrimSpace(arg), " ")
+		spec = strings.TrimSpace(spec)
+		if !ok || spec == "" {
+			m.setNotice(kit.ToneWarning, "Usage: /task @alias <instructions>", ctx)
+			return nil
+		}
+		mem, found := m.memberByAlias(rawAlias)
+		if !found {
+			m.setNotice(kit.ToneWarning, "Unknown group member: @"+strings.TrimPrefix(rawAlias, "@"), ctx)
+			return nil
+		}
+		agentID := mem.AgentID
+		if !supportsWorkerAgent(agentID) {
+			m.setNotice(kit.ToneWarning, "Unsupported worker agent "+agentID+" · choose dodo, codex, claude or gemini", ctx)
+			return nil
+		}
+		if m.advPort() != nil {
+			return m.loadTaskRoundCmd(m.activeGroupID, m.focusedRoundRef, agentID, spec)
+		}
+		m.openTaskConfirmModal(agentID, 0, "", spec, nil)
 		return nil
 
 	case "/tasks":
@@ -136,17 +164,27 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			return nil
 		}
 		if arg == "" {
+			if m.advPort() != nil {
+				return m.loadRetryRoundCmd(m.activeGroupID, m.focusedRoundRef, "")
+			}
 			m.openRetryPickerModal(ctx)
 			return nil
 		}
 		fields := strings.Fields(arg)
+		if len(fields) > 2 {
+			m.setNotice(kit.ToneWarning, "Usage: /retry @alias [seq|code]", ctx)
+			return nil
+		}
 		alias := strings.TrimPrefix(fields[0], "@")
-		roundRef := ""
-		if len(fields) > 1 {
+		roundRef := m.focusedRoundRef
+		if len(fields) == 2 {
 			roundRef = fields[1]
 		}
+		if m.advPort() != nil {
+			return m.loadRetryRoundCmd(m.activeGroupID, roundRef, alias)
+		}
 		if disp, ok := m.findLatestFailedDispatch(alias, roundRef); ok {
-			m.confirmRetryDispatch(disp)
+			m.confirmRetryDispatch(disp, m.messageByCode(disp.TriggerMsgCode))
 			return nil
 		}
 		m.setNotice(kit.ToneWarning, "No retryable failed/timeout dispatch found for @"+alias, ctx)
@@ -178,12 +216,12 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			return nil
 		}
 		if arg == "" {
-			m.openCouncilModal()
+			m.openCouncilModal(ctx)
 			return nil
 		}
-		reviewers, chair, anon, prompt := parseCouncilSlashArgs(arg)
-		if len(reviewers) < 2 || chair == "" || prompt == "" {
-			m.openCouncilModalWith(reviewers, chair, anon, prompt)
+		reviewers, chair, anon, prompt, err := parseCouncilSlashArgs(arg)
+		if err != nil {
+			m.setNotice(kit.ToneWarning, err.Error(), ctx)
 			return nil
 		}
 		a := anon
@@ -199,9 +237,10 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 		if m.activeGroupID == "" {
 			return nil
 		}
-		targets, roundRef, anon := parseCritiqueSlashArgs(arg)
-		if roundRef == "" {
-			roundRef = m.focusedRoundRef
+		targets, roundRef, anon, err := parseCritiqueSlashArgs(arg, m.focusedRoundRef)
+		if err != nil {
+			m.setNotice(kit.ToneWarning, err.Error(), ctx)
+			return nil
 		}
 		a := anon
 		return m.critiqueRoundCmd(appport.GroupCritiqueRequest{
@@ -216,10 +255,14 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			return nil
 		}
 		if arg == "" {
-			m.openSummarizePickerModal()
+			m.openSummarizePickerModal(ctx)
 			return nil
 		}
 		fields := strings.Fields(arg)
+		if len(fields) > 2 {
+			m.setNotice(kit.ToneWarning, "Usage: /summarize @alias [seq|code]", ctx)
+			return nil
+		}
 		alias := strings.TrimPrefix(fields[0], "@")
 		roundRef := m.focusedRoundRef
 		if len(fields) > 1 {
@@ -234,9 +277,13 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 		if arg == "" {
 			return m.openDecisionsModalCmd()
 		}
-		supersede, body := parseDecisionSlashArgs(arg)
+		supersede, body, err := parseDecisionSlashArgs(arg)
+		if err != nil {
+			m.setNotice(kit.ToneWarning, err.Error(), ctx)
+			return nil
+		}
 		if body == "" {
-			m.openRecordDecisionModal(strings.Join(supersede, " "))
+			m.openRecordDecisionModal(strings.Join(supersede, ","))
 			return nil
 		}
 		return m.postDecisionCmd(appport.GroupDecisionRequest{
@@ -286,15 +333,26 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 			return nil
 		}
 		if arg == "" {
-			m.openAdminPickerModal()
+			m.openAdminPickerModal(ctx)
 			return nil
 		}
 		fields := strings.Fields(arg)
+		if len(fields) > 2 {
+			m.setNotice(kit.ToneWarning, "Usage: /admin @alias [on|off]", ctx)
+			return nil
+		}
 		alias := strings.TrimPrefix(fields[0], "@")
 		grant := true
-		if len(fields) > 1 {
-			v := strings.ToLower(fields[1])
-			grant = v != "off" && v != "false" && v != "0" && v != "no"
+		if len(fields) == 2 {
+			switch strings.ToLower(strings.TrimSpace(fields[1])) {
+			case "on", "true", "1", "yes", "enable", "enabled":
+				grant = true
+			case "off", "false", "0", "no", "disable", "disabled":
+				grant = false
+			default:
+				m.setNotice(kit.ToneWarning, "Usage: /admin @alias [on|off]", ctx)
+				return nil
+			}
 		}
 		return m.updateMemberCmd(appport.GroupUpdateMemberRequest{
 			Group:  m.activeGroupID,
@@ -402,7 +460,8 @@ func (m *Model) executeSlashCommand(line string, ctx pane.Context) runtime.Cmd {
 		}
 		low := strings.ToLower(strings.TrimSpace(arg))
 		if low == "show" || low == "list" {
-			m.includeArchived = !m.includeArchived
+			m.includeArchived = true
+			m.reopenSwitcherPending = true
 			m.openSwitchGroupPicker()
 			return m.loadGroupsCmd()
 		}

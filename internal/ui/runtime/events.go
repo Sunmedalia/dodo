@@ -108,11 +108,11 @@ func (p *Program) readScreenEvents(runCtx context.Context, evQ chan tcell.Event)
 			case colorSchemeEvent:
 				switch e.ColorScheme() {
 				case tty.ColorSchemeDark:
-					if !sendHigh(ColorSchemeMsg{Dark: true}) {
+					if !sendHigh(ColorSchemeMsg{Dark: true, Scheme: tty.ColorSchemeDark}) {
 						return
 					}
 				case tty.ColorSchemeLight:
-					if !sendHigh(ColorSchemeMsg{Dark: false}) {
+					if !sendHigh(ColorSchemeMsg{Dark: false, Scheme: tty.ColorSchemeLight}) {
 						return
 					}
 				}
@@ -135,9 +135,9 @@ func (p *Program) handleInterruptEvent(e *tcell.EventInterrupt, sendHigh func(Ms
 	case tty.ColorScheme:
 		switch d {
 		case tty.ColorSchemeDark:
-			return sendHigh(ColorSchemeMsg{Dark: true})
+			return sendHigh(ColorSchemeMsg{Dark: true, Scheme: tty.ColorSchemeDark})
 		case tty.ColorSchemeLight:
-			return sendHigh(ColorSchemeMsg{Dark: false})
+			return sendHigh(ColorSchemeMsg{Dark: false, Scheme: tty.ColorSchemeLight})
 		}
 	case Msg:
 		if d != nil {
@@ -209,26 +209,45 @@ func (p *Program) attachColorTty(runCtx context.Context) {
 	}
 	p.colorTty = ct
 	var (
-		mu       sync.Mutex
-		hasLast  bool
-		lastDark bool
+		mu         sync.Mutex
+		hasLast    bool
+		lastDark   bool
+		lastScheme tty.ColorScheme
+		lastColors tty.DefaultColors
 	)
 	check := func() {
-		isLight, known := tty.DetectedLightMode(ct.ColorScheme(), ct.DefaultColors(), tty.ColorsFromEnv())
-		if !known {
+		scheme := ct.ColorScheme()
+		colors := ct.DefaultColors()
+		hasColors := colors.Foreground.Valid() || colors.Background.Valid()
+		isLight, known := tty.DetectedLightMode(scheme, colors, tty.ColorsFromEnv())
+		if !known && !hasColors {
 			return
 		}
-		dark := !isLight
 		mu.Lock()
-		changed := !hasLast || lastDark != dark
+		dark := !isLight
+		if !known {
+			if hasLast {
+				dark = lastDark
+			} else {
+				dark = true
+			}
+		}
+		changed := !hasLast || lastDark != dark || lastScheme != scheme || lastColors != colors
 		hasLast = true
 		lastDark = dark
+		lastScheme = scheme
+		lastColors = colors
 		mu.Unlock()
 		if !changed {
 			return
 		}
 		select {
-		case p.highPrioCh <- ColorSchemeMsg{Dark: dark}:
+		case p.highPrioCh <- ColorSchemeMsg{
+			Dark:      dark,
+			Colors:    colors,
+			HasColors: hasColors,
+			Scheme:    scheme,
+		}:
 		case <-runCtx.Done():
 		}
 	}

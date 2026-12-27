@@ -174,14 +174,14 @@ func TestWaveD1GitAdvancedSyncHunkStashHistoryPRsAndIssues(t *testing.T) {
 	ctx := context.Background()
 	th.DrainCmds(ctx)
 
-	// Switch to Changes tab (2): test fetch (f), pull (P), push (p->y confirm), abort merge (A->y confirm), hunk stage (Tab->diff, S; h must not hijack).
+	// Switch to Changes tab (2): test fetch (f), pull (F), push (P->y confirm), abort merge (A->y confirm), hunk stage (Tab->diff, S; h must not hijack).
 	th.SendKey(tcell.KeyRune, '2', tcell.ModNone)
 	th.DrainCmds(ctx)
 	th.SendKey(tcell.KeyRune, 'f', tcell.ModNone)
 	th.DrainCmds(ctx)
-	th.SendKey(tcell.KeyRune, 'P', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'F', tcell.ModShift)
 	th.DrainCmds(ctx)
-	th.SendKey(tcell.KeyRune, 'p', tcell.ModNone)
+	th.SendKey(tcell.KeyRune, 'P', tcell.ModShift)
 	th.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	th.DrainCmds(ctx)
 	th.SendKey(tcell.KeyRune, 'A', tcell.ModNone)

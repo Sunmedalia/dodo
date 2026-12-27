@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"dodo/internal/appport"
-	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
+
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -282,7 +282,7 @@ func (m *WorkbenchModel) handleOverlayKey(ev *tcell.EventKey) runtime.Cmd {
 		if act.Confirmed {
 			m.closeOverlay()
 			if act.Item.ID == "new_workspace" {
-				m.openPrompt(promptNewWorkspace)
+				m.openNewWorkspaceForm(false)
 				return nil
 			}
 			if ws, ok := act.Item.Data.(appport.WorkspaceInfo); ok {
@@ -451,7 +451,7 @@ func (m *WorkbenchModel) handleOverlayMouse(ev *tcell.EventMouse, justPressed bo
 		if act.Confirmed {
 			m.closeOverlay()
 			if act.Item.ID == "new_workspace" {
-				m.openPrompt(promptNewWorkspace)
+				m.openNewWorkspaceForm(false)
 				return nil
 			}
 			if ws, ok := act.Item.Data.(appport.WorkspaceInfo); ok {
@@ -618,105 +618,4 @@ func (m *WorkbenchModel) executeQuitOption(opt quitOption) runtime.Cmd {
 		m.closeOverlay()
 		return runtime.Quit("detach")
 	}
-}
-
-func (m *WorkbenchModel) renderOverlay(c *render.Canvas, hm *render.HitMap) {
-	switch m.overlay {
-	case overlayPalette:
-		m.palette.RenderModal(c, hm, m.theme)
-	case overlayWorkspaces:
-		m.wsPicker.RenderModal(c, hm, m.theme)
-	case overlayNewTab:
-		m.newTabPicker.RenderModal(c, hm, m.theme)
-	case overlayHelp:
-		m.renderHelpModal(c, hm)
-	case overlayPrompt:
-		m.renderPromptModal(c, hm)
-	case overlayQuit:
-		m.renderQuitModal(c, hm)
-	case overlayMenu:
-		m.contextMenu.Render(c, hm, m.theme)
-	default:
-		m.renderWorkbenchOverlay(c, hm)
-	}
-}
-
-func (m *WorkbenchModel) renderPromptModal(c *render.Canvas, hm *render.HitMap) {
-	m.promptModal.Render(c, hm, m.theme, func(body *render.Canvas, _ *render.HitMap, rect layout.Rect) {
-		th := m.theme
-		bg := th.PopupBG()
-		fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
-		body.Fill(rect, ' ', fillSt)
-		x := rect.X + 1
-		w := max(1, rect.W-2)
-		lblSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(bg)
-		body.DrawTextEllipsis(x, rect.Y, w, m.promptLabel, lblSt)
-		if rect.H < 2 {
-			return
-		}
-		inY := rect.Y + 1
-		inSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2)
-		if m.promptInput.SelectedAll() {
-			inSt = th.SelectionStyle()
-		}
-		body.Fill(layout.Rect{X: x, Y: inY, W: w, H: 1}, ' ', tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2))
-		val := m.promptInput.Value()
-		body.DrawTextEllipsis(x, inY, w, val, inSt)
-		cursorCol := render.MeasureWidth(string(m.promptInput.Runes()[:m.promptInput.Cursor()]))
-		body.SetIMEAnchor(x+min(cursorCol, max(0, w-1)), inY)
-	})
-}
-
-func (m *WorkbenchModel) renderQuitModal(c *render.Canvas, hm *render.HitMap) {
-	opts := m.quitOptions()
-	bodyZ := m.quitModal.BodyZIndex()
-	m.quitModal.Render(c, hm, m.theme, func(body *render.Canvas, hm *render.HitMap, rect layout.Rect) {
-		th := m.theme
-		bg := th.PopupBG()
-		fillSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
-		body.Fill(rect, ' ', fillSt)
-		for i, opt := range opts {
-			y := rect.Y + i
-			if y >= rect.Y+rect.H {
-				break
-			}
-			rowRect := layout.Rect{X: rect.X, Y: y, W: rect.W, H: 1}
-			selected := i == m.quitSelection
-			rowSt := fillSt
-			rowBG := bg
-			if selected {
-				rowSt = th.SelectionStyle()
-				rowBG = th.SurfaceAccent
-			}
-			body.Fill(rowRect, ' ', rowSt)
-			x := rect.X + 1
-			if selected {
-				body.SetCell(rect.X, y, '▎', tcell.StyleDefault.Foreground(th.Accent).Background(rowBG).Bold(true))
-			}
-			keyLbl := " " + strings.ToUpper(opt.Key) + " "
-			keySt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2).Bold(true)
-			if opt.Tone == kit.ToneError && selected {
-				keySt = tcell.StyleDefault.Foreground(th.Error).Background(th.Surface2).Bold(true)
-			}
-			bw := body.DrawText(x, y, max(0, rect.X+rect.W-x), keyLbl, keySt)
-			x += bw + 1
-			if x < rect.X+rect.W {
-				lw := body.DrawTextEllipsis(x, y, rect.X+rect.W-x, opt.Label, rowSt)
-				x += lw + 2
-			}
-			if x < rect.X+rect.W && opt.Detail != "" {
-				detSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(rowBG)
-				body.DrawTextEllipsis(x, y, rect.X+rect.W-x, opt.Detail, detSt)
-			}
-			if hm != nil {
-				hm.Add(render.HitTarget{
-					Rect:   rowRect,
-					Kind:   render.HitButton,
-					ID:     "quit:" + opt.ID,
-					Index:  i,
-					ZIndex: bodyZ,
-				})
-			}
-		}
-	})
 }

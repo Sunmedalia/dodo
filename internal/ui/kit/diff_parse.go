@@ -37,8 +37,9 @@ type DiffLine struct {
 	NewLine      int
 	Text         string
 	Spans        []syntax.Span
-	ChangedStart int // optional intraline diff highlight start byte offset
-	ChangedEnd   int // optional intraline diff highlight end byte offset
+	ChangedStart int      // optional intraline diff highlight start byte offset
+	ChangedEnd   int      // optional intraline diff highlight end byte offset
+	ChangedSpans [][2]int // optional multi-span intraline word-diff byte intervals
 }
 
 // SplitDiffRow pairs old-side and new-side DiffLines for Side-by-Side rendering.

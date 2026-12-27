@@ -2,7 +2,9 @@ package group
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/core/layout"
@@ -16,6 +18,133 @@ import (
 type memberHitAction struct {
 	kind   string // "open" | "reopen" | "reopen_bg" | "hide" | "edit" | "remove" | "menu"
 	member appport.GroupMemberSummary
+}
+
+type rosterRow struct {
+	member  appport.GroupMemberSummary
+	status  string
+	started time.Time
+}
+
+func memberPriority(status string) int {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "permission", "waiting":
+		return 0
+	case "working", "busy", "running", "thinking", "delivering":
+		return 1
+	case "queued":
+		return 2
+	case "error":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func (r rosterRow) needsAttention() bool { return memberPriority(r.status) < 4 }
+
+func (r rosterRow) statusLabel() string {
+	switch strings.ToLower(strings.TrimSpace(r.status)) {
+	case "permission", "waiting":
+		return "perm"
+	case "working", "busy", "running", "thinking":
+		if r.member.Tool != "" {
+			return r.member.Tool
+		}
+		return "working"
+	case "delivering":
+		return "delivering"
+	case "queued":
+		return "queued"
+	case "error":
+		return "error"
+	case "offline", "":
+		if strings.TrimSpace(r.member.PaneUID) == "" {
+			return "offline"
+		}
+		return "ready"
+	default:
+		return "ready"
+	}
+}
+
+func effectiveMemberModel(mem appport.GroupMemberSummary) string {
+	if s := strings.TrimSpace(mem.EffectiveModel); s != "" {
+		return s
+	}
+	return strings.TrimSpace(mem.ModelOverride)
+}
+
+func effectiveMemberEffort(mem appport.GroupMemberSummary) string {
+	if s := strings.TrimSpace(mem.EffectiveEffort); s != "" {
+		return s
+	}
+	return strings.TrimSpace(mem.ReasoningEffort)
+}
+
+// buildRoster merges member snapshots with active dispatch status & elapsed time,
+// sorted by attention priority (permission > working/delivering > queued > error > idle).
+func (m *Model) buildRoster() []rosterRow {
+	activeByMember := make(map[string]appport.GroupDispatch)
+	for _, d := range m.dispatches {
+		if isTerminalDispatch(d.Status) {
+			continue
+		}
+		if prev, ok := activeByMember[d.MemberID]; !ok || memberPriority(d.Status) < memberPriority(prev.Status) {
+			activeByMember[d.MemberID] = d
+		}
+	}
+	liveByAlias := make(map[string]appport.GroupDispatchLive)
+	for _, ls := range m.liveStates {
+		key := strings.ToLower(ls.MemberAlias)
+		liveByAlias[key] = ls
+	}
+	rows := make([]rosterRow, 0, len(m.members))
+	for _, mem := range m.members {
+		row := rosterRow{member: mem, status: mem.Status}
+		if d, ok := activeByMember[mem.ID]; ok && !strings.EqualFold(mem.Status, "permission") {
+			row.status = d.Status
+			row.started = d.StartedAt
+		}
+		if ls, ok := liveByAlias[strings.ToLower(mem.Alias)]; ok {
+			if ls.Phase == "permission" || ls.Status == "permission" {
+				row.status = "permission"
+			} else if row.started.IsZero() && !ls.StartedAt.IsZero() {
+				row.started = ls.StartedAt
+			}
+		}
+		rows = append(rows, row)
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		return memberPriority(rows[i].status) < memberPriority(rows[j].status)
+	})
+	return rows
+}
+
+func (m *Model) filteredRailRoster() []rosterRow {
+	rows := m.buildRoster()
+	q := strings.ToLower(strings.TrimSpace(m.railFilter))
+	if m.railTab != railTabManage || q == "" {
+		return rows
+	}
+	out := make([]rosterRow, 0, len(rows))
+	for _, r := range rows {
+		mem := r.member
+		hay := strings.ToLower(strings.Join([]string{
+			mem.Alias, mem.DisplayName, mem.AgentID, mem.Role,
+			effectiveMemberModel(mem), effectiveMemberEffort(mem), r.statusLabel(),
+		}, " "))
+		if mem.Hidden {
+			hay += " hidden bg"
+		}
+		if mem.Admin {
+			hay += " admin"
+		}
+		if strings.Contains(hay, q) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func (m *Model) showMembersRail(width int) bool {
@@ -106,6 +235,8 @@ func (m *Model) renderInlineActivityStrip(c *render.Canvas, rect layout.Rect, th
 
 func (m *Model) renderMembersRail(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
 	c.Fill(rect, ' ', th.PanelStyle())
+	m.railScrollbarRect = layout.Rect{}
+	m.railTotalH, m.railViewH = 0, 0
 	if rect.W <= 0 || rect.H <= 0 {
 		return
 	}
@@ -113,10 +244,35 @@ func (m *Model) renderMembersRail(c *render.Canvas, rect layout.Rect, th theme.T
 	y := rect.Y
 	bottomY := rect.Y + rect.H
 
-	// Row 0: Tabs (Members N | Manage) + Collapse button.
+	// Row 0: Tabs (Members N | Manage) + attention badge (⚠N / ●N) + Collapse button.
 	rx := rect.X + rect.W - 1
 	lx := rect.X + 1
 	rx = m.drawBtn(c, rx, lx, y, "◨", kit.ToneNeutral, false, m.btnID("members"), th, ctx)
+
+	rosterAll := m.buildRoster()
+	permN, activeN := 0, 0
+	for _, rr := range rosterAll {
+		if strings.EqualFold(rr.status, "permission") {
+			permN++
+		} else if rr.needsAttention() {
+			activeN++
+		}
+	}
+	if permN > 0 {
+		badge := fmt.Sprintf("⚠%d", permN)
+		bw := render.MeasureWidth(badge)
+		if rx-bw-1 > lx+12 {
+			rx -= bw + 1
+			c.DrawText(rx, y, bw, badge, tcell.StyleDefault.Foreground(th.Warning).Background(th.Surface0).Bold(true))
+		}
+	} else if activeN > 0 {
+		badge := fmt.Sprintf("●%d", activeN)
+		bw := render.MeasureWidth(badge)
+		if rx-bw-1 > lx+12 {
+			rx -= bw + 1
+			c.DrawText(rx, y, bw, badge, tcell.StyleDefault.Foreground(th.Info).Background(th.Surface0))
+		}
+	}
 
 	memLbl := fmt.Sprintf("Members %d", len(m.members))
 	mw := kit.MeasureButton(memLbl)
@@ -143,12 +299,17 @@ func (m *Model) renderMembersRail(c *render.Canvas, rect layout.Rect, th theme.T
 		return
 	}
 
-	// Optional bulk Wake / Hide strip.
+	// Optional bulk Wake / Hide strip (with waking spinner).
 	offline, visible := m.memberVisibilityCounts()
-	if (offline > 0 || visible > 0) && bottomY-y >= 4 {
+	waking := m.wakingGroups[m.activeGroupID]
+	if (offline > 0 || visible > 0 || waking) && bottomY-y >= 4 {
 		bx := rect.X + 1
-		if offline > 0 {
+		if offline > 0 || waking {
 			lbl := fmt.Sprintf("⚡Wake %d", offline)
+			if waking {
+				spin := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}[m.liveTickIdx%10]
+				lbl = spin + " Waking…"
+			}
 			w := kit.MeasureButton(lbl)
 			if bx+w < rect.X+rect.W {
 				kit.DrawButton(c, m.hits, bx, y, w, kit.ButtonSpec{ID: m.btnID("wake"), Label: lbl, Tone: kit.ToneSuccess}, th)
@@ -219,7 +380,7 @@ func (m *Model) renderMembersRail(c *render.Canvas, rect layout.Rect, th theme.T
 	if listRect.H <= 0 {
 		return
 	}
-	list := m.filteredRailMembers()
+	list := m.filteredRailRoster()
 	if len(list) == 0 {
 		msg := "Press a to add agent"
 		if m.railTab == railTabManage && m.railFilter != "" {
@@ -234,44 +395,84 @@ func (m *Model) renderMembersRail(c *render.Canvas, rect layout.Rect, th theme.T
 		cardH = 1
 	}
 	totalH := len(list) * cardH
-	maxScroll := max(0, totalH-listRect.H)
+	overflow := totalH > listRect.H
+	viewH := listRect.H
+	if overflow && m.railTab == railTabMembers && listRect.H >= 2 {
+		viewH = listRect.H - 1
+	}
+	cardW := listRect.W
+	if overflow && listRect.W > 2 {
+		cardW = listRect.W - 1
+	}
+	m.railTotalH = totalH
+	m.railViewH = viewH
+	maxScroll := max(0, totalH-viewH)
 	m.railListScroll = max(0, min(m.railListScroll, maxScroll))
 
-	// Keep keyboard-selected member visible.
+	// Keep keyboard-selected member visible when members rail is focused.
 	selIdx := m.memberList.Selection
 	if selIdx < 0 || selIdx >= len(list) {
 		selIdx = 0
 		m.memberList.Selection = 0
 	}
-	selTop := selIdx * cardH
-	if selTop < m.railListScroll {
-		m.railListScroll = selTop
-	} else if selTop+cardH > m.railListScroll+listRect.H {
-		m.railListScroll = max(0, selTop+cardH-listRect.H)
+	if m.focus == focusMembers {
+		selTop := selIdx * cardH
+		if selTop < m.railListScroll {
+			m.railListScroll = selTop
+		} else if selTop+cardH > m.railListScroll+viewH {
+			m.railListScroll = max(0, selTop+cardH-viewH)
+		}
 	}
 
-	for i, mem := range list {
+	visibleCards := 0
+	for i, row := range list {
 		cy := listRect.Y + i*cardH - m.railListScroll
-		if cy+cardH <= listRect.Y || cy >= listRect.Y+listRect.H {
+		if cy+cardH <= listRect.Y || cy >= listRect.Y+viewH {
 			continue
 		}
+		visibleCards++
 		cardRect := layout.Rect{
 			X: listRect.X,
 			Y: max(listRect.Y, cy),
-			W: listRect.W,
-			H: min(cardH, listRect.Y+listRect.H-max(listRect.Y, cy)),
+			W: cardW,
+			H: min(cardH, listRect.Y+viewH-max(listRect.Y, cy)),
 		}
 		isSel := m.focus == focusMembers && i == selIdx
 		hovered := ctx.HasHover && cardRect.Contains(ctx.HoverX, ctx.HoverY)
 		if m.railTab == railTabManage {
-			m.renderManageMemberCard(c, cardRect, mem, i, isSel, hovered, th)
+			m.renderManageMemberCard(c, cardRect, row, i, isSel, hovered, th)
 		} else {
-			m.renderRichMemberCard(c, cardRect, mem, i, isSel, hovered, th)
+			m.renderRichMemberCard(c, cardRect, row, i, isSel, hovered, th)
+		}
+	}
+
+	if overflow && listRect.W > 2 && viewH > 0 {
+		sbRect := layout.Rect{X: listRect.X + listRect.W - 1, Y: listRect.Y, W: 1, H: viewH}
+		m.railScrollbarRect = sbRect
+		c.DrawScrollbar(sbRect, totalH, viewH, m.railListScroll,
+			tcell.StyleDefault.Foreground(th.BorderSubtle).Background(th.Surface0),
+			tcell.StyleDefault.Foreground(th.Accent).Background(th.Surface0),
+		)
+		m.hits.Add(render.HitTarget{Rect: sbRect, Kind: render.HitScrollTrack, ID: m.btnID("rail_scroll"), ZIndex: 20})
+	}
+	if overflow && m.railTab == railTabMembers && viewH < listRect.H {
+		moreY := listRect.Y + listRect.H - 1
+		hiddenN := max(1, len(list)-visibleCards)
+		lbl := fmt.Sprintf("+%d more ▸", hiddenN)
+		mw := c.DrawTextEllipsis(listRect.X+2, moreY, max(1, listRect.W-3), lbl, th.AccentStyle().Bold(true))
+		if mw > 0 {
+			m.hits.Add(render.HitTarget{
+				Rect:   layout.Rect{X: listRect.X + 2, Y: moreY, W: mw, H: 1},
+				Kind:   render.HitButton,
+				ID:     m.btnID("rail_more"),
+				ZIndex: 18,
+			})
 		}
 	}
 }
 
-func (m *Model) renderRichMemberCard(c *render.Canvas, rect layout.Rect, mem appport.GroupMemberSummary, idx int, selected, hovered bool, th theme.Theme) {
+func (m *Model) renderRichMemberCard(c *render.Canvas, rect layout.Rect, row rosterRow, idx int, selected, hovered bool, th theme.Theme) {
+	mem := row.member
 	bg := th.Surface0
 	st := th.PanelStyle()
 	if selected {
@@ -280,22 +481,42 @@ func (m *Model) renderRichMemberCard(c *render.Canvas, rect layout.Rect, mem app
 	} else if hovered {
 		bg = th.Surface2
 		st = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2)
+	} else if row.needsAttention() {
+		bg = th.Surface1
+		st = tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	}
 	c.Fill(rect, ' ', st)
 
-	dotColor, statusLbl := memberSemanticStatus(mem, th)
+	dotColor, statusLbl := rosterSemanticStatus(row, th)
+	if row.needsAttention() {
+		for ry := rect.Y; ry < rect.Y+rect.H; ry++ {
+			c.SetCell(rect.X, ry, '▎', tcell.StyleDefault.Foreground(dotColor).Background(bg))
+		}
+	}
 	x := rect.X + 1
 	endX := rect.X + rect.W - 1
 
-	// Row 0: dot + @alias + ★ + agentId + right-aligned semantic status.
-	sw := render.MeasureWidth(statusLbl)
-	statStart := endX - sw
-	if statStart > x+6 && sw > 0 {
-		c.DrawText(statStart, rect.Y, sw, statusLbl, tcell.StyleDefault.Foreground(dotColor).Background(bg))
-	} else {
-		statStart = endX
+	// Row 0: dot + @alias + ★ + agentId + quick [×] remove button.
+	remW := 3
+	if endX-remW > x+6 {
+		rx := endX - remW
+		remRect := layout.Rect{X: rx, Y: rect.Y, W: remW, H: 1}
+		c.DrawText(rx, rect.Y, remW, " × ", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+		m.hits.Add(render.HitTarget{
+			Rect:   remRect,
+			Kind:   render.HitButton,
+			ID:     fmt.Sprintf("%s:memrem:%d", m.paneUID, idx),
+			Data:   memberHitAction{kind: "remove", member: mem},
+			ZIndex: 20,
+		})
+		endX = rx - 1
 	}
-	x += c.DrawText(x, rect.Y, max(0, statStart-x), "● ", tcell.StyleDefault.Foreground(dotColor).Background(bg))
+	x += c.DrawText(x, rect.Y, max(0, endX-x), "● ", tcell.StyleDefault.Foreground(dotColor).Background(bg))
+	aliasCol := m.aliasColor(mem.Alias, "agent", th)
+	aliasSt := tcell.StyleDefault.Foreground(aliasCol).Background(bg).Bold(true)
+	if selected {
+		aliasSt = st.Bold(true)
+	}
 	lbl := "@" + mem.Alias
 	if mem.Admin {
 		lbl += " ★"
@@ -303,16 +524,13 @@ func (m *Model) renderRichMemberCard(c *render.Canvas, rect layout.Rect, mem app
 	if mem.AgentID != "" && !strings.EqualFold(mem.AgentID, mem.Alias) {
 		lbl += " " + mem.AgentID
 	}
-	if x < statStart {
-		c.DrawTextEllipsis(x, rect.Y, statStart-x-1, lbl, st.Bold(true))
+	if x < endX {
+		c.DrawTextEllipsis(x, rect.Y, endX-x, lbl, aliasSt)
 	}
 
 	// Row 1: effective model + effort badge.
 	if rect.H >= 2 {
-		mdl := strings.TrimSpace(mem.EffectiveModel)
-		if mdl == "" {
-			mdl = strings.TrimSpace(mem.ModelOverride)
-		}
+		mdl := effectiveMemberModel(mem)
 		if mdl == "" {
 			mdl = mem.DisplayName
 		}
@@ -322,9 +540,21 @@ func (m *Model) renderRichMemberCard(c *render.Canvas, rect layout.Rect, mem app
 		c.DrawTextEllipsis(rect.X+3, rect.Y+1, max(1, rect.W-4), mdl, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
 	}
 
-	// Row 2: tokens + tags (admin, role, bg, wt).
+	// Row 2: semantic status + role/tokens/bg/wt + right-aligned live elapsed timer.
 	if rect.H >= 3 {
+		innerX := rect.X + 3
+		innerEnd := rect.X + rect.W - 1
+		if !row.started.IsZero() && !strings.EqualFold(row.status, "permission") {
+			if el := formatLiveElapsed(row.started, m.lastNow); el != "" {
+				ew := render.MeasureWidth(el)
+				if innerEnd-ew > innerX+4 {
+					c.DrawText(innerEnd-ew, rect.Y+2, ew, el, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+					innerEnd -= ew + 1
+				}
+			}
+		}
 		var tags []string
+		tags = append(tags, statusLbl)
 		if mem.Role != "" {
 			tags = append(tags, mem.Role)
 		}
@@ -337,9 +567,11 @@ func (m *Model) renderRichMemberCard(c *render.Canvas, rect layout.Rect, mem app
 		if mem.WorktreeMode == "worktree" {
 			tags = append(tags, "wt")
 		}
-		if len(tags) > 0 {
-			c.DrawTextEllipsis(rect.X+3, rect.Y+2, max(1, rect.W-4), strings.Join(tags, " · "), tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+		tagSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
+		if row.needsAttention() {
+			tagSt = tcell.StyleDefault.Foreground(dotColor).Background(bg).Bold(strings.EqualFold(row.status, "permission"))
 		}
+		c.DrawTextEllipsis(innerX, rect.Y+2, max(1, innerEnd-innerX), strings.Join(tags, " · "), tagSt)
 	}
 
 	m.hits.Add(render.HitTarget{
@@ -352,7 +584,8 @@ func (m *Model) renderRichMemberCard(c *render.Canvas, rect layout.Rect, mem app
 	})
 }
 
-func (m *Model) renderManageMemberCard(c *render.Canvas, rect layout.Rect, mem appport.GroupMemberSummary, idx int, selected, hovered bool, th theme.Theme) {
+func (m *Model) renderManageMemberCard(c *render.Canvas, rect layout.Rect, row rosterRow, idx int, selected, hovered bool, th theme.Theme) {
+	mem := row.member
 	bg := th.Surface0
 	st := th.PanelStyle()
 	if selected {
@@ -364,7 +597,7 @@ func (m *Model) renderManageMemberCard(c *render.Canvas, rect layout.Rect, mem a
 	}
 	c.Fill(rect, ' ', st)
 
-	dotColor, _ := memberSemanticStatus(mem, th)
+	dotColor, _ := rosterSemanticStatus(row, th)
 	endX := rect.X + rect.W - 1
 	x := rect.X + 1
 
@@ -384,15 +617,20 @@ func (m *Model) renderManageMemberCard(c *render.Canvas, rect layout.Rect, mem a
 		endX = rx - 1
 	}
 	x += c.DrawText(x, rect.Y, max(0, endX-x), "● ", tcell.StyleDefault.Foreground(dotColor).Background(bg))
+	aliasCol := m.aliasColor(mem.Alias, "agent", th)
+	aliasSt := tcell.StyleDefault.Foreground(aliasCol).Background(bg).Bold(true)
+	if selected {
+		aliasSt = st.Bold(true)
+	}
 	lbl := "@" + mem.Alias
 	if mem.Admin {
 		lbl += " ★"
 	}
-	c.DrawTextEllipsis(x, rect.Y, max(1, endX-x), lbl, st.Bold(true))
+	c.DrawTextEllipsis(x, rect.Y, max(1, endX-x), lbl, aliasSt)
 
 	// Row 1: model & effort.
 	if rect.H >= 2 {
-		info := mem.EffectiveModel
+		info := effectiveMemberModel(mem)
 		if info == "" {
 			info = mem.AgentID
 		}
@@ -453,8 +691,9 @@ func (m *Model) renderManageMemberCard(c *render.Canvas, rect layout.Rect, mem a
 	})
 }
 
-func memberSemanticStatus(mem appport.GroupMemberSummary, th theme.Theme) (tcell.Color, string) {
-	st := strings.ToLower(strings.TrimSpace(mem.Status))
+func rosterSemanticStatus(row rosterRow, th theme.Theme) (tcell.Color, string) {
+	mem := row.member
+	st := strings.ToLower(strings.TrimSpace(row.status))
 	bgSuffix := ""
 	if mem.Hidden {
 		bgSuffix = "·bg"

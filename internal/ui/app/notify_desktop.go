@@ -45,6 +45,11 @@ func wrapMultiplexerPassthrough(seq string) string {
 			for end < len(seq) && end > i && !utf8.RuneStart(seq[end]) {
 				end--
 			}
+			// Never leave a trailing ESC byte at the end of a DCS chunk, which
+			// collides with the \x1b\\ ST terminator in GNU screen.
+			for end < len(seq) && end-1 > i && seq[end-1] == '\x1b' {
+				end--
+			}
 			if end == i {
 				_, sz := utf8.DecodeRuneInString(seq[i:])
 				end = min(len(seq), i+max(1, sz))
@@ -60,8 +65,8 @@ func wrapMultiplexerPassthrough(seq string) string {
 }
 
 // encodeDesktopNotification formats a host terminal notification sequence
-// (OSC 99 for Kitty with explicit p=title/p=body, OSC 777 for Ghostty/VTE/Foot/cmux,
-// OSC 9 for iTerm2/WezTerm/Windows Terminal), wrapped in tmux or GNU screen
+// (OSC 99 for Kitty with explicit p=title/p=body, OSC 777 for Ghostty/VTE/Foot,
+// OSC 9 for cmux/iTerm2/WezTerm/Windows Terminal), wrapped in tmux or GNU screen
 // DCS passthrough when nested inside a multiplexer.
 func encodeDesktopNotification(title, body string) string {
 	t := sanitizeOSCField(title, 80)
@@ -88,14 +93,9 @@ func encodeDesktopNotification(title, body string) string {
 		} else {
 			seq = fmt.Sprintf("\x1b]99;i=dodo:d=0:p=title;%s%s\x1b]99;i=dodo:d=1:p=body;%s%s", t, oscEnd, b, oscEnd)
 		}
-	case os.Getenv("GHOSTTY_RESOURCES_DIR") != "" ||
-		os.Getenv("CMUX_SURFACE_ID") != "" ||
-		strings.Contains(termProg, "ghostty") ||
-		strings.Contains(termEnv, "foot") ||
-		strings.Contains(termEnv, "rxvt") ||
-		os.Getenv("VTE_VERSION") != "":
-		seq = fmt.Sprintf("\x1b]777;notify;%s;%s\x07", t, b)
-	case os.Getenv("ITERM_SESSION_ID") != "" ||
+	case os.Getenv("CMUX_SURFACE_ID") != "" ||
+		strings.Contains(termProg, "cmux") ||
+		os.Getenv("ITERM_SESSION_ID") != "" ||
 		os.Getenv("WEZTERM_EXECUTABLE") != "" ||
 		os.Getenv("WT_SESSION") != "":
 		msg := t
@@ -103,6 +103,12 @@ func encodeDesktopNotification(title, body string) string {
 			msg = t + ": " + b
 		}
 		seq = fmt.Sprintf("\x1b]9;%s\x07", msg)
+	case os.Getenv("GHOSTTY_RESOURCES_DIR") != "" ||
+		strings.Contains(termProg, "ghostty") ||
+		strings.Contains(termEnv, "foot") ||
+		strings.Contains(termEnv, "rxvt") ||
+		os.Getenv("VTE_VERSION") != "":
+		seq = fmt.Sprintf("\x1b]777;notify;%s;%s\x07", t, b)
 	default:
 		msg := t
 		if b != "" {

@@ -187,8 +187,11 @@ func (m *Model) handlePreviewKey(ev *tcell.EventKey, name string, ctx pane.Conte
 	case "Y", "shift+y":
 		m.copyFullFileContent(ctx)
 		return nil
-	case "enter", "@":
-		m.sendPreviewRefToAgent(ctx)
+	case "enter":
+		m.sendPreviewRefToAgent(ctx, false)
+		return nil
+	case "@":
+		m.sendPreviewRefToAgent(ctx, true)
 		return nil
 	case "ctrl+r":
 		if p := previewDisplayPath(m.preview); p != "" {
@@ -298,15 +301,15 @@ func formatAgentFileRef(relPath string, startLine, endLine int) string {
 		refPath = `"` + refPath + `"`
 	}
 	if startLine > 0 && endLine > startLine {
-		return fmt.Sprintf("@%s:%d-%d", refPath, startLine, endLine)
+		return fmt.Sprintf("@%s:L%d-L%d", refPath, startLine, endLine)
 	}
 	if startLine > 0 {
-		return fmt.Sprintf("@%s:%d", refPath, startLine)
+		return fmt.Sprintf("@%s:L%d", refPath, startLine)
 	}
 	return "@" + refPath
 }
 
-func (m *Model) sendPreviewRefToAgent(ctx pane.Context) {
+func (m *Model) sendPreviewRefToAgent(ctx pane.Context, includeCursorLine bool) {
 	if !m.previewLoaded {
 		return
 	}
@@ -319,7 +322,7 @@ func (m *Model) sendPreviewRefToAgent(ctx pane.Context) {
 		if s, e, ok := m.codeView.SelectedRange(); ok {
 			ref = formatAgentFileRef(p, s, e)
 			m.codeView.ClearSelection()
-		} else if len(m.preview.Lines) > 0 {
+		} else if includeCursorLine && len(m.preview.Lines) > 0 {
 			curLine := max(1, m.preview.StartLine) + max(0, m.codeView.CursorLine)
 			ref = formatAgentFileRef(p, curLine, curLine)
 		} else {
@@ -352,6 +355,7 @@ func (m *Model) reloadPreviewFromStartCmd(wsID, targetLine int) runtime.Cmd {
 	req := appport.FilePreviewRequest{
 		WorkspaceID: wsID,
 		Path:        filePath,
+		MaxBytes:    defaultPreviewMaxBytes,
 		StartLine:   1,
 	}
 	paneUID := m.paneUID

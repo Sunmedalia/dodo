@@ -39,6 +39,17 @@ func (m *Model) syncTriggers() {
 	}
 	var results []scored
 
+	shiftMatches := func(indices []int) []int {
+		if len(indices) == 0 {
+			return nil
+		}
+		out := make([]int, len(indices))
+		for i, pos := range indices {
+			out[i] = pos + 1
+		}
+		return out
+	}
+
 	switch tr.Kind {
 	case '@':
 		looksLikeFile := strings.ContainsAny(q, `/\.`)
@@ -50,7 +61,7 @@ func (m *Model) syncTriggers() {
 				})
 			} else if res := fuzzy.Score(q, "all", false); res.Matched {
 				results = append(results, scored{
-					item:  popupItem{label: "@all", detail: "Notify all group members", category: "member", insert: "@all "},
+					item:  popupItem{label: "@all", detail: "Notify all group members", category: "member", insert: "@all ", matches: shiftMatches(res.Indices)},
 					score: res.Score + 100,
 				})
 			}
@@ -60,9 +71,10 @@ func (m *Model) syncTriggers() {
 					continue
 				}
 				sc, matched := 0, q == ""
+				var matchIdx []int
 				if !matched {
 					if res := fuzzy.Score(q, alias, false); res.Matched {
-						sc, matched = res.Score+40, true
+						sc, matched, matchIdx = res.Score+40, true, shiftMatches(res.Indices)
 					} else if strings.Contains(strings.ToLower(mem.AgentID), q) || strings.Contains(strings.ToLower(mem.DisplayName), q) {
 						sc, matched = 20, true
 					}
@@ -83,7 +95,7 @@ func (m *Model) syncTriggers() {
 					det += " · " + mem.Role
 				}
 				results = append(results, scored{
-					item:  popupItem{label: "@" + alias, detail: det, category: "member", insert: "@" + alias + " "},
+					item:  popupItem{label: "@" + alias, detail: det, category: "member", insert: "@" + alias + " ", matches: matchIdx},
 					score: sc + 60,
 				})
 			}
@@ -104,12 +116,14 @@ func (m *Model) syncTriggers() {
 				continue
 			}
 			sc := 10
+			var matchIdx []int
 			if q != "" {
 				res := fuzzy.Score(q, rel, true)
 				if !res.Matched {
 					continue
 				}
 				sc = res.Score
+				matchIdx = shiftMatches(res.Indices)
 			}
 			if idx := slices.Index(m.mruFiles, rel); idx >= 0 {
 				sc += max(5, 30-idx*3)
@@ -121,6 +135,7 @@ func (m *Model) syncTriggers() {
 					category: "file",
 					insert:   formatMentionPath(rel) + " ",
 					filePath: rel,
+					matches:  matchIdx,
 				},
 				score: sc,
 			})
@@ -143,37 +158,66 @@ func (m *Model) syncTriggers() {
 			m.popupOpen = false
 			return
 		}
-		for _, sc := range groupSlashCommands {
-			cmdName := strings.TrimPrefix(sc.cmd, "/")
-			score := 10
-			if q != "" {
-				res := fuzzy.Score(q, cmdName, false)
-				if !res.Matched {
+		// Bare "/" shows primary commands grouped under 4 category section headers.
+		if q == "" {
+			var grouped []popupItem
+			firstSelectable := -1
+			for _, cat := range groupCmdCategories {
+				var catItems []popupItem
+				for _, sc := range groupSlashCommands {
+					if sc.category != cat.key || sc.secondary {
+						continue
+					}
+					catItems = append(catItems, popupItem{
+						label:     fmt.Sprintf("%-11s", sc.cmd),
+						detail:    sc.desc,
+						category:  sc.category,
+						insert:    sc.cmd + " ",
+						directRun: sc.directRun,
+					})
+				}
+				if len(catItems) == 0 {
 					continue
 				}
-				score = res.Score
-				if strings.HasPrefix(cmdName, q) {
-					score += 40
+				grouped = append(grouped, popupItem{label: cat.title, section: true})
+				if firstSelectable < 0 {
+					firstSelectable = len(grouped)
 				}
+				grouped = append(grouped, catItems...)
+			}
+			if len(grouped) == 0 {
+				m.popupOpen = false
+				return
+			}
+			m.popupOpen = true
+			m.popupKind = '/'
+			m.popupItems = grouped
+			m.popupSelected = max(0, firstSelectable)
+			return
+		}
+		for _, sc := range groupSlashCommands {
+			cmdName := strings.TrimPrefix(sc.cmd, "/")
+			res := fuzzy.Score(q, cmdName, false)
+			if !res.Matched {
+				continue
+			}
+			score := res.Score
+			if cmdName == q {
+				score += 200
+			} else if strings.HasPrefix(cmdName, q) {
+				score += 40
 			}
 			if !sc.secondary {
 				score += 5
 			}
-			ins := sc.cmd
-			if !sc.directRun || sc.args != "" {
-				ins += " "
-			}
-			lbl := sc.cmd
-			if sc.args != "" {
-				lbl += " " + sc.args
-			}
 			results = append(results, scored{
 				item: popupItem{
-					label:     lbl,
+					label:     fmt.Sprintf("%-11s", sc.cmd),
 					detail:    sc.desc,
 					category:  sc.category,
-					insert:    ins,
+					insert:    sc.cmd + " ",
 					directRun: sc.directRun,
+					matches:   shiftMatches(res.Indices),
 				},
 				score: score,
 			})
@@ -194,9 +238,7 @@ func (m *Model) syncTriggers() {
 	m.popupOpen = true
 	m.popupKind = tr.Kind
 	m.popupItems = items
-	if m.popupSelected < 0 || m.popupSelected >= len(items) {
-		m.popupSelected = 0
-	}
+	m.popupSelected = 0
 }
 
 func formatMentionPath(path string) string {
@@ -222,17 +264,15 @@ func (m *Model) recordMRUFile(path string, ctx pane.Context) {
 }
 
 func (m *Model) acceptPopupItem(it popupItem, ctx pane.Context) runtime.Cmd {
+	if it.section {
+		return nil
+	}
 	m.popupOpen = false
 	if it.filePath != "" {
 		m.recordMRUFile(it.filePath, ctx)
 	}
-	if m.popupKind == '/' && it.directRun {
-		cmdTok := strings.TrimSpace(strings.Fields(it.label)[0])
-		if strings.TrimSpace(it.insert) == cmdTok {
-			m.composer.Clear()
-			return m.executeSlashCommand(cmdTok, ctx)
-		}
-	}
+	// Never execute a slash command on partial completion; direct-run occurs only
+	// when the full command is already typed in handleComposerKey.
 	m.composer.ApplyTrigger(it.insert)
 	return nil
 }
@@ -241,7 +281,7 @@ func (m *Model) acceptPopupItem(it popupItem, ctx pane.Context) runtime.Cmd {
 // matching legacy TUI v1's groupPreview semantics.
 func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 	if m.focus == focusTimeline {
-		return "i Write   f Filter   / Search   m Members   a Add   p Policy   s Switch   G Latest", kit.ToneNeutral
+		return "i Write   f Filter   / Search   m Members   a Add   p Policy   s Switch   g Top   G Latest", kit.ToneNeutral
 	}
 	if m.focus == focusMembers {
 		if m.railFilterFocus {
@@ -249,19 +289,32 @@ func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 		}
 		return "Enter open/reopen · e Edit · w Wake · H Hide · d Remove · m Manage", kit.ToneNeutral
 	}
+	raw := strings.TrimSpace(m.composer.FullText())
 	if m.popupOpen && len(m.popupItems) > 0 {
-		if m.popupKind == '/' && m.popupSelected >= 0 && m.popupSelected < len(m.popupItems) && m.popupItems[m.popupSelected].directRun {
-			return "Enter run · Tab complete · Esc dismiss", kit.ToneInfo
+		if m.popupKind == '/' && m.popupSelected >= 0 && m.popupSelected < len(m.popupItems) {
+			it := m.popupItems[m.popupSelected]
+			if !it.section && it.directRun && strings.EqualFold(strings.TrimSpace(it.insert), raw) {
+				return "Enter run · Esc dismiss", kit.ToneInfo
+			}
 		}
 		return "Tab/Enter complete · Esc dismiss", kit.ToneInfo
 	}
 
-	raw := strings.TrimSpace(m.composer.FullText())
 	if raw == "" {
-		if m.activeGroup.Policy.RequireMention {
-			return "Mention @alias or @all to notify agents · /help for commands", kit.ToneNeutral
+		if m.focusedRoundRef != "" {
+			rLbl := "Round " + m.focusedRoundRef
+			if m.focusedRound != nil && m.focusedRound.Root > 0 {
+				rLbl = fmt.Sprintf("Round #%d", m.focusedRound.Root)
+			}
+			if width < 58 {
+				return rLbl + " · @ Mention · / Cmds", kit.ToneInfo
+			}
+			return rLbl + " · @ Mention   / Commands   Tab Browse", kit.ToneNeutral
 		}
-		return "Send to group · @file to attach · /help for commands", kit.ToneNeutral
+		if width < 58 {
+			return "@ Mention   / Commands", kit.ToneNeutral
+		}
+		return "@ Mention   / Commands   Tab Browse   Shift+Enter New line", kit.ToneNeutral
 	}
 
 	if strings.HasPrefix(raw, "/") {
@@ -270,14 +323,14 @@ func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 		rest := strings.TrimSpace(strings.TrimPrefix(raw, fields[0]))
 		switch cmd {
 		case "/goal":
-			coord, maxWaves, obj := parseGoalSlashArgs(rest)
-			if coord == "" || obj == "" {
-				return "Usage: /goal @coordinator [--max-waves N] <objective>", kit.ToneWarning
+			coord, maxWaves, obj, err := parseGoalSlashArgs(rest)
+			if err != nil {
+				return err.Error(), kit.ToneWarning
 			}
-			if maxWaves > 0 {
-				return fmt.Sprintf("Goal → @%s (max %d waves) · %s", coord, maxWaves, obj), kit.ToneInfo
+			if maxWaves <= 0 {
+				maxWaves = 6
 			}
-			return fmt.Sprintf("Goal → @%s · %s", coord, obj), kit.ToneInfo
+			return fmt.Sprintf("Goal → @%s (max %d waves) · %s", coord, maxWaves, obj), kit.ToneInfo
 		case "/discuss":
 			if m.activeGroup.Policy.DispatchMode == "independent" {
 				return "/discuss is disabled in independent dispatch mode", kit.ToneWarning
@@ -388,99 +441,161 @@ func extractMentions(text string) []string {
 	return out
 }
 
-func parseGoalSlashArgs(arg string) (coord string, maxWaves int, objective string) {
-	fields := strings.Fields(arg)
+func parseGoalSlashArgs(arg string) (coord string, maxWaves int, objective string, err error) {
+	fields := strings.Fields(strings.TrimSpace(arg))
+	if len(fields) == 0 {
+		return "", 0, "", fmt.Errorf("usage: /goal @lead [--max-waves N] <objective>")
+	}
+	coord = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(fields[0]), "@"))
+	if coord == "" {
+		return "", 0, "", fmt.Errorf("goal requires a @coordinator alias")
+	}
 	var rest []string
-	for i := 0; i < len(fields); i++ {
+	for i := 1; i < len(fields); i++ {
 		f := fields[i]
-		if coord == "" && strings.HasPrefix(f, "@") {
-			coord = strings.TrimPrefix(f, "@")
-			continue
-		}
-		if f == "--max-waves" && i+1 < len(fields) {
-			if n, err := strconv.Atoi(fields[i+1]); err == nil && n > 0 {
-				maxWaves = n
-			}
+		if len(rest) == 0 && f == "--max-waves" && i+1 < len(fields) {
 			i++
+			n, perr := strconv.Atoi(fields[i])
+			if perr != nil || n < 1 || n > 20 {
+				return "", 0, "", fmt.Errorf("--max-waves must be between 1 and 20")
+			}
+			maxWaves = n
 			continue
 		}
-		if strings.HasPrefix(f, "--max-waves=") {
-			if n, err := strconv.Atoi(strings.TrimPrefix(f, "--max-waves=")); err == nil && n > 0 {
-				maxWaves = n
+		if len(rest) == 0 && strings.HasPrefix(f, "--max-waves=") {
+			n, perr := strconv.Atoi(strings.TrimPrefix(f, "--max-waves="))
+			if perr != nil || n < 1 || n > 20 {
+				return "", 0, "", fmt.Errorf("--max-waves must be between 1 and 20")
 			}
+			maxWaves = n
 			continue
 		}
 		rest = append(rest, f)
 	}
 	objective = strings.TrimSpace(strings.Join(rest, " "))
-	return coord, maxWaves, objective
-}
-
-func parseDecisionSlashArgs(arg string) (supersede []string, body string) {
-	fields := strings.Fields(arg)
-	var rest []string
-	for i := 0; i < len(fields); i++ {
-		f := fields[i]
-		if (f == "--supersede" || f == "-s") && i+1 < len(fields) {
-			supersede = append(supersede, strings.TrimSpace(fields[i+1]))
-			i++
-			continue
-		}
-		if strings.HasPrefix(f, "--supersede=") {
-			if v := strings.TrimSpace(strings.TrimPrefix(f, "--supersede=")); v != "" {
-				supersede = append(supersede, v)
-			}
-			continue
-		}
-		rest = append(rest, f)
+	if objective == "" {
+		return "", 0, "", fmt.Errorf("usage: /goal @lead [--max-waves N] <objective>")
 	}
-	return supersede, strings.TrimSpace(strings.Join(rest, " "))
+	return coord, maxWaves, objective, nil
 }
 
-func parseCritiqueSlashArgs(arg string) (targets []string, roundRef string, anonymous bool) {
+func parseDecisionSlashArgs(arg string) (supersede []string, body string, err error) {
+	rest := strings.TrimSpace(arg)
+	nextToken := func(s string) (tok, tail string) {
+		s = strings.TrimLeft(s, " \t\r\n")
+		if s == "" {
+			return "", ""
+		}
+		for i, r := range s {
+			if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+				return s[:i], strings.TrimLeft(s[i:], " \t\r\n")
+			}
+		}
+		return s, ""
+	}
+	appendRefs := func(raw string) error {
+		for _, part := range strings.Split(raw, ",") {
+			ref := strings.TrimSpace(part)
+			if ref == "" {
+				return fmt.Errorf("Usage: /decision [--supersede <ref[,ref...]>] <outcome>")
+			}
+			supersede = append(supersede, ref)
+		}
+		return nil
+	}
+	for rest != "" {
+		tok, afterTok := nextToken(rest)
+		switch {
+		case tok == "--supersede" || tok == "-s":
+			val, afterVal := nextToken(afterTok)
+			if val == "" {
+				return nil, "", fmt.Errorf("Usage: /decision [--supersede <ref[,ref...]>] <outcome>")
+			}
+			if aerr := appendRefs(val); aerr != nil {
+				return nil, "", aerr
+			}
+			rest = afterVal
+		case strings.HasPrefix(tok, "--supersede="):
+			val := strings.TrimPrefix(tok, "--supersede=")
+			if aerr := appendRefs(val); aerr != nil {
+				return nil, "", aerr
+			}
+			rest = afterTok
+		default:
+			return supersede, strings.TrimSpace(rest), nil
+		}
+	}
+	if len(supersede) > 0 {
+		return nil, "", fmt.Errorf("Usage: /decision [--supersede <ref[,ref...]>] <outcome>")
+	}
+	return nil, "", nil
+}
+
+func parseCritiqueSlashArgs(arg, defaultRound string) (targets []string, roundRef string, anonymous bool, err error) {
 	anonymous = true
+	roundRef = defaultRound
+	roundSet := false
 	for _, f := range strings.Fields(arg) {
 		switch {
-		case f == "--no-anonymous":
+		case f == "--no-anonymous" || f == "--attributed":
 			anonymous = false
 		case f == "--anonymous":
 			anonymous = true
 		case strings.HasPrefix(f, "@"):
-			if a := strings.TrimPrefix(f, "@"); a != "" {
-				targets = append(targets, a)
+			for _, part := range strings.Split(f, ",") {
+				if a := strings.TrimPrefix(strings.TrimSpace(part), "@"); a != "" {
+					targets = append(targets, a)
+				}
 			}
-		case roundRef == "":
+		case !roundSet && !strings.HasPrefix(f, "-"):
 			roundRef = f
+			roundSet = true
+		default:
+			return nil, "", false, fmt.Errorf("Usage: /critique [@a @b] [round] [--no-anonymous]")
 		}
 	}
-	return targets, roundRef, anonymous
+	return targets, roundRef, anonymous, nil
 }
 
-func parseCouncilSlashArgs(arg string) (reviewers []string, chair string, anonymous bool, prompt string) {
+func parseCouncilSlashArgs(arg string) (reviewers []string, chair string, anonymous bool, prompt string, err error) {
 	anonymous = true
 	fields := strings.Fields(arg)
 	var rest []string
+	inPrompt := false
 	for i := 0; i < len(fields); i++ {
 		f := fields[i]
-		switch {
-		case f == "--no-anonymous":
-			anonymous = false
-		case f == "--anonymous":
-			anonymous = true
-		case f == "--chair" && i+1 < len(fields):
-			chair = strings.TrimPrefix(fields[i+1], "@")
-			i++
-		case strings.HasPrefix(f, "--chair="):
-			chair = strings.TrimPrefix(strings.TrimPrefix(f, "--chair="), "@")
-		case strings.HasPrefix(f, "@") && len(rest) == 0:
-			if a := strings.TrimPrefix(f, "@"); a != "" {
-				reviewers = append(reviewers, a)
+		if !inPrompt {
+			switch {
+			case f == "--no-anonymous" || f == "--attributed":
+				anonymous = false
+				continue
+			case f == "--anonymous":
+				anonymous = true
+				continue
+			case f == "--chair" && i+1 < len(fields):
+				chair = strings.ToLower(strings.TrimPrefix(fields[i+1], "@"))
+				i++
+				continue
+			case strings.HasPrefix(f, "--chair="):
+				chair = strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(f, "--chair="), "@"))
+				continue
+			case strings.HasPrefix(f, "@"):
+				for _, part := range strings.Split(f, ",") {
+					if a := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(part), "@")); a != "" {
+						reviewers = append(reviewers, a)
+					}
+				}
+				continue
 			}
-		default:
-			rest = append(rest, f)
 		}
+		inPrompt = true
+		rest = append(rest, f)
 	}
-	return reviewers, chair, anonymous, strings.TrimSpace(strings.Join(rest, " "))
+	prompt = strings.TrimSpace(strings.Join(rest, " "))
+	if len(reviewers) < 2 || chair == "" || prompt == "" {
+		return nil, "", false, "", fmt.Errorf("Usage: /council @a @b --chair @c <prompt>")
+	}
+	return reviewers, chair, anonymous, prompt, nil
 }
 
 func parseNewGroupSlashArgs(arg string) (name, preset, topic string) {

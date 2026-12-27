@@ -12,9 +12,48 @@ import (
 )
 
 type groupsLoadedMsg struct {
+	paneUID    string
+	seq        uint64
+	skipDetail bool
+	res        appport.GroupListResult
+	err        error
+}
+
+type groupLatestRoundLoadedMsg struct {
 	paneUID string
-	seq     uint64
-	res     appport.GroupListResult
+	groupID string
+	round   appport.GroupRound
+	err     error
+}
+
+type groupRetryRoundLoadedMsg struct {
+	paneUID  string
+	groupID  string
+	roundRef string
+	alias    string
+	round    appport.GroupRound
+	err      error
+}
+
+type groupTaskRoundLoadedMsg struct {
+	paneUID   string
+	groupID   string
+	agentID   string
+	spec      string
+	round     appport.GroupRound
+	decisions []appport.GroupMessageSummary
+	err       error
+}
+
+type groupWorkspaceRootLoadedMsg struct {
+	paneUID string
+	root    string
+}
+
+type groupWakeDoneMsg struct {
+	paneUID string
+	groupID string
+	res     appport.GroupWakeResult
 	err     error
 }
 
@@ -111,17 +150,19 @@ type groupFilesLoadedMsg struct {
 }
 
 type groupExportLoadedMsg struct {
-	paneUID  string
-	groupID  string
-	path     string
-	markdown string
-	err      error
+	generation uint64
+	paneUID    string
+	groupID    string
+	path       string
+	markdown   string
+	err        error
 }
 
 type groupActionDoneMsg struct {
 	paneUID       string
 	op            string
 	notice        string
+	noticeTone    kit.BadgeTone
 	selectGroupID string
 	focusRoundRef string
 	restoreDraft  string
@@ -131,6 +172,10 @@ type groupActionDoneMsg struct {
 }
 
 func (m *Model) loadGroupsCmd() runtime.Cmd {
+	return m.loadGroupsCmdWith(false)
+}
+
+func (m *Model) loadGroupsCmdWith(skipDetail bool) runtime.Cmd {
 	if m.groupsPort == nil {
 		return nil
 	}
@@ -145,7 +190,7 @@ func (m *Model) loadGroupsCmd() runtime.Cmd {
 			ctx = context.Background()
 		}
 		res, err := port.ListGroups(ctx, includeArchived)
-		return groupsLoadedMsg{paneUID: paneUID, seq: seq, res: res, err: err}
+		return groupsLoadedMsg{paneUID: paneUID, seq: seq, skipDetail: skipDetail, res: res, err: err}
 	}
 }
 
@@ -199,8 +244,10 @@ func (m *Model) createGroupCmd(req appport.GroupCreateRequest) runtime.Cmd {
 		if req.Preset != "" && adv != nil {
 			res, err := adv.CreateGroupFromPreset(ctx, req)
 			notice := "Created #" + res.Group.Name
-			if len(res.Added) > 0 {
-				notice = fmt.Sprintf("Created #%s (%d members)", res.Group.Name, len(res.Added))
+			if len(res.Skipped) > 0 {
+				notice = fmt.Sprintf("Created #%s (%d added, %d skipped)", res.Group.Name, len(res.Added), len(res.Skipped))
+			} else if len(res.Added) > 0 {
+				notice = fmt.Sprintf("Created #%s (%d member(s))", res.Group.Name, len(res.Added))
 			}
 			return groupActionDoneMsg{paneUID: paneUID, op: "create", notice: notice, selectGroupID: res.Group.ID, reloadList: true, err: err}
 		}
@@ -278,8 +325,12 @@ func (m *Model) clearGroupCmd(groupRef string) runtime.Cmd {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		_, err := port.ClearGroup(ctx, groupRef)
-		return groupActionDoneMsg{paneUID: paneUID, op: "clear", notice: "Cleared group history", err: err}
+		resetCount, err := port.ClearGroup(ctx, groupRef)
+		notice := "Cleared group history"
+		if resetCount > 0 {
+			notice = fmt.Sprintf("Cleared group history · reset %d member(s)", resetCount)
+		}
+		return groupActionDoneMsg{paneUID: paneUID, op: "clear", notice: notice, err: err}
 	}
 }
 
@@ -367,8 +418,21 @@ func (m *Model) deleteGroupCmd(groupRef string) runtime.Cmd {
 }
 
 func (m *Model) wakeMembersCmd(groupRef string, aliases []string, hidden *bool) runtime.Cmd {
-	if m.membersPort == nil {
+	if m.membersPort == nil || groupRef == "" {
 		return nil
+	}
+	if m.wakingGroups == nil {
+		m.wakingGroups = make(map[string]bool)
+	}
+	if m.wakingGroups[groupRef] {
+		m.noticeTone = kit.ToneInfo
+		m.noticeText = "Already waking offline member(s)…"
+		return nil
+	}
+	m.wakingGroups[groupRef] = true
+	if hidden == nil {
+		t := true
+		hidden = &t
 	}
 	paneUID := m.paneUID
 	collab := m.collabPort()
@@ -379,16 +443,12 @@ func (m *Model) wakeMembersCmd(groupRef string, aliases []string, hidden *bool) 
 		}
 		var res appport.GroupWakeResult
 		var err error
-		if hidden != nil && collab != nil {
+		if collab != nil {
 			res, err = collab.WakeGroupMembersWithOpts(ctx, groupRef, aliases, hidden)
 		} else {
 			res, err = port.WakeGroupMembers(ctx, groupRef, aliases)
 		}
-		notice := fmt.Sprintf("Woke %d member(s)", len(res.Woken))
-		if len(res.Failed) > 0 {
-			notice = fmt.Sprintf("Woke %d, %d failed (%s)", len(res.Woken), len(res.Failed), res.Failed[0].Error)
-		}
-		return groupActionDoneMsg{paneUID: paneUID, op: "wake", notice: notice, err: err}
+		return groupWakeDoneMsg{paneUID: paneUID, groupID: groupRef, res: res, err: err}
 	}
 }
 
@@ -403,7 +463,23 @@ func (m *Model) hideMembersCmd(groupRef string, aliases []string) runtime.Cmd {
 			ctx = context.Background()
 		}
 		res, err := port.HideGroupMembers(ctx, groupRef, aliases)
-		return groupActionDoneMsg{paneUID: paneUID, op: "hide", notice: fmt.Sprintf("Hid %d member(s)", len(res.Hidden)), err: err}
+		notice := "No visible online member panes to hide"
+		tone := kit.ToneInfo
+		switch {
+		case len(res.Hidden) > 0 && len(res.Failed) > 0:
+			notice = fmt.Sprintf("Hidden %d member pane(s), %d failed (@%s: %s)", len(res.Hidden), len(res.Failed), res.Failed[0].Alias, res.Failed[0].Error)
+			tone = kit.ToneWarning
+		case len(res.Hidden) > 0:
+			notice = fmt.Sprintf("Hidden %d member pane(s) · still running", len(res.Hidden))
+			tone = kit.ToneSuccess
+		case len(res.Failed) > 0:
+			notice = fmt.Sprintf("Hide failed for %d member(s) (@%s: %s)", len(res.Failed), res.Failed[0].Alias, res.Failed[0].Error)
+			tone = kit.ToneError
+		case res.AlreadyHidden > 0:
+			notice = fmt.Sprintf("All %d online member(s) are already hidden", res.AlreadyHidden)
+			tone = kit.ToneInfo
+		}
+		return groupActionDoneMsg{paneUID: paneUID, op: "hide", notice: notice, noticeTone: tone, err: err}
 	}
 }
 

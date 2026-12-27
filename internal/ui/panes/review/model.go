@@ -120,6 +120,7 @@ type Model struct {
 	gitForm              *kit.FormModal
 	gitConfirm           *kit.ConfirmModal
 	gitExt               gitExtState
+	gitWorkspaceGen      uint64
 	gitStatusSeq         uint64
 	gitDiffSeq           uint64
 	gitLogSeq            uint64
@@ -127,6 +128,8 @@ type Model struct {
 	gitMutating          bool
 	gitPushing           bool
 	pendingGitHunk       int
+	gitDiffBinary        bool
+	lastDiffRect         layout.Rect
 
 	initialized bool
 	loading     bool
@@ -304,17 +307,103 @@ func (m *Model) FooterHints() []pane.Hint {
 	if m == nil {
 		return nil
 	}
+	if m.queueFilterEditing || m.changesFilterEditing || m.historyFilterEditing {
+		return []pane.Hint{
+			{Key: "Enter", Label: "Apply"},
+			{Key: "Esc", Label: "Clear"},
+		}
+	}
+	if m.gitExt.prSearchEditing || m.gitExt.issueSearchEditing {
+		return []pane.Hint{
+			{Key: "Enter", Label: "Search"},
+			{Key: "Esc", Label: "Clear"},
+		}
+	}
 	if m.searchEditing {
 		return []pane.Hint{
 			{Key: "Enter", Label: "Find"},
 			{Key: "Esc", Label: "Cancel"},
 		}
 	}
-	if m.searchQuery != "" {
+	if m.searchQuery != "" && (m.activeTab == tabReview || m.activeTab == tabGitChanges) {
 		return []pane.Hint{
 			{Key: "n/N", Label: "Match"},
 			{Key: "]/[", Label: "Hunk"},
 			{Key: "Esc", Label: "Clear search"},
+		}
+	}
+	switch m.activeTab {
+	case tabGitChanges:
+		return []pane.Hint{
+			{Key: "j/k", Label: "Nav"},
+			{Key: "s/S/U", Label: "Stage"},
+			{Key: "d", Label: "Staged"},
+			{Key: "x", Label: "Discard"},
+			{Key: "c", Label: "Commit"},
+			{Key: "P/F/f", Label: "Push/Pull/Fetch"},
+			{Key: "z", Label: "Stash"},
+			{Key: "v/w", Label: "Split/Wrap"},
+			{Key: "/", Label: "Filter"},
+		}
+	case tabGitHistory:
+		switch m.historySub {
+		case histSubBranches:
+			return []pane.Hint{
+				{Key: "j/k", Label: "Nav"},
+				{Key: "Enter", Label: "Switch"},
+				{Key: "n", Label: "New"},
+				{Key: "m", Label: "Merge"},
+				{Key: "R/D", Label: "Ren/Del"},
+				{Key: "{/}", Label: "Subtab"},
+				{Key: "/", Label: "Filter"},
+			}
+		case histSubStashes:
+			return []pane.Hint{
+				{Key: "j/k", Label: "Nav"},
+				{Key: "s", Label: "Stash"},
+				{Key: "p/a/d", Label: "Pop/Apply/Drop"},
+				{Key: "{/}", Label: "Subtab"},
+				{Key: "/", Label: "Filter"},
+			}
+		default:
+			return []pane.Hint{
+				{Key: "j/k", Label: "Nav"},
+				{Key: "Tab/h/l", Label: "Focus"},
+				{Key: "m", Label: "+50"},
+				{Key: "{/}", Label: "Subtab"},
+				{Key: "v/w", Label: "Split/Wrap"},
+				{Key: "/", Label: "Filter"},
+			}
+		}
+	case tabGitPRs:
+		if m.gitExt.prShowDiff {
+			return []pane.Hint{
+				{Key: "j/k", Label: "Nav"},
+				{Key: "Tab", Label: "Focus"},
+				{Key: "]/[", Label: "File"},
+				{Key: "v/w", Label: "Split/Wrap"},
+				{Key: "d/Esc", Label: "Back"},
+			}
+		}
+		return []pane.Hint{
+			{Key: "j/k", Label: "Nav"},
+			{Key: "Tab", Label: "Focus"},
+			{Key: "d", Label: "Diff"},
+			{Key: "r/M", Label: "Rev/Merge"},
+			{Key: "C/c", Label: "Co/Branch"},
+			{Key: "n", Label: "New"},
+			{Key: "F//", Label: "State/Find"},
+			{Key: "#/o", Label: "Jump/Web"},
+		}
+	case tabGitIssues:
+		return []pane.Hint{
+			{Key: "j/k", Label: "Nav"},
+			{Key: "Tab", Label: "Focus"},
+			{Key: "n", Label: "New"},
+			{Key: "r/x", Label: "Comment/State"},
+			{Key: "F//", Label: "State/Find"},
+			{Key: "#/o", Label: "Jump/Web"},
+			{Key: "y/A", Label: "URL/Agent"},
 		}
 	}
 	return []pane.Hint{
@@ -379,7 +468,16 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		m.workspaceID = ctx.WorkspaceID
 		m.resetWorkspaceState()
 		m.initialized = true
-		initCmd = runtime.Batch(m.refreshCmd(m.workspaceID), m.gitStatusCmd(m.workspaceID))
+		wsReload := []runtime.Cmd{m.refreshCmd(m.workspaceID), m.gitStatusCmd(m.workspaceID)}
+		switch m.activeTab {
+		case tabGitHistory:
+			wsReload = append(wsReload, m.gitLogCmd(m.workspaceID), m.gitBranchesCmd(m.workspaceID), m.gitListStashesCmd(m.workspaceID))
+		case tabGitPRs:
+			wsReload = append(wsReload, m.gitListPRsCmd(m.workspaceID))
+		case tabGitIssues:
+			wsReload = append(wsReload, m.gitListIssuesCmd(m.workspaceID))
+		}
+		initCmd = runtime.Batch(wsReload...)
 	} else if !m.initialized {
 		m.initialized = true
 		wsID := m.effectiveWorkspaceID(ctx)
@@ -428,6 +526,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		} else if m.historyFilterEditing && m.historyFilterInput.Insert(ev.Text) {
 			m.historyFilterQuery = m.historyFilterInput.Value()
 			m.clampHistorySelections()
+			cmd = m.syncHistoryCommitFilesCmd(m.effectiveWorkspaceID(ctx))
 		} else if m.gitExt.prSearchEditing && m.gitExt.prSearchInput.Insert(ev.Text) {
 			// Wait for Enter in remote PR search
 		} else if m.gitExt.issueSearchEditing && m.gitExt.issueSearchInput.Insert(ev.Text) {
@@ -503,6 +602,7 @@ func (m *Model) resetWorkspaceState() {
 	if idPrefix == "" {
 		idPrefix = "review"
 	}
+	m.gitWorkspaceGen++
 	m.gitExt = gitExtState{}
 	m.initGitExtWidgets(idPrefix)
 }
@@ -574,15 +674,15 @@ func (m *Model) handleFocusAction(act pane.FocusActionMsg, ctx pane.Context) run
 		}
 	case "git.fetch":
 		if m.gitAdv() != nil {
-			return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "fetch"})
+			return m.gitSyncCmdCtx(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "fetch"}, ctx)
 		}
 	case "git.pull":
 		if m.gitAdv() != nil {
-			return m.gitSyncCmd(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "pull"})
+			return m.gitSyncCmdCtx(wsID, appport.GitSyncRequest{WorkspaceID: wsID, Op: "pull"}, ctx)
 		}
 	case "git.push":
 		if m.gitAdv() != nil {
-			m.openPushConfirm()
+			m.openPushConfirmCtx(ctx)
 		}
 	case "git.stash":
 		if m.gitAdv() != nil {

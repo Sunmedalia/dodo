@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/appport"
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/inputbuf"
 	"dodo/internal/ui/kit"
@@ -32,6 +31,7 @@ const (
 	overlayForm
 	overlayQuickOpen
 	overlayJumpPane
+	overlayJoinPane
 	overlayHiddenPanes
 	overlayAgentSwitcher
 	overlayOps
@@ -63,6 +63,8 @@ func (o overlayKind) String() string {
 		return "quick_open"
 	case overlayJumpPane:
 		return "jump_pane"
+	case overlayJoinPane:
+		return "join_pane"
 	case overlayHiddenPanes:
 		return "hidden_panes"
 	case overlayAgentSwitcher:
@@ -186,6 +188,7 @@ type WorkbenchModel struct {
 	formModal                                                               *kit.FormModal
 	quickOpenPicker                                                         *kit.FuzzyPicker
 	jumpPanePicker                                                          *kit.FuzzyPicker
+	joinPanePicker                                                          *kit.FuzzyPicker
 	hiddenPanePicker                                                        *kit.FuzzyPicker
 	agentSwitcher                                                           *kit.FuzzyPicker
 	branchPicker                                                            branchPickerState
@@ -234,6 +237,15 @@ func New(opts Options) *WorkbenchModel {
 		nowFn:              time.Now,
 	}
 	m.prefs.reviewDefaultMode = strings.ToLower(strings.TrimSpace(opts.ReviewDefaultViewMode))
+	if opts.SidebarOpen != nil {
+		m.store.SidebarOpen = *opts.SidebarOpen
+	}
+	if opts.SidebarWidth > 0 {
+		m.store.SetSidebarWidth(opts.SidebarWidth)
+	}
+	if opts.SidebarOpen == nil && opts.SidebarWidth <= 0 {
+		m.loadSidebarState()
+	}
 	m.initThemeState()
 	m.initOverlays()
 	m.initBranchPicker()
@@ -271,6 +283,10 @@ func (m *WorkbenchModel) Init() runtime.Cmd {
 		store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
 		m.loadShellConfigCmd(), m.refreshInboxUnreadCmd(), m.loadSidebarGroupsCmd(),
 		m.refreshProjectsCmd(), m.refreshLaunchToolsCmd(), m.checkStartupRestoreCmd(),
+		m.loadOpsScriptsSilentCmd(), m.loadActiveWorkspaceGitStatusCmd(),
+	}
+	if m.keys != nil && len(m.keys.warnings) > 0 {
+		cmds = append(cmds, m.pushToast(kit.ToastWarning, "Keybindings", strings.Join(m.keys.warnings, "; ")))
 	}
 	if msg := strings.TrimSpace(m.opts.StartupToast); msg != "" {
 		cmds = append(cmds, m.pushToast(kit.ToastInfo, "Session", msg))
@@ -350,22 +366,38 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, m.broadcastToVisiblePanes(ev)
 
 	case runtime.ColorSchemeMsg:
-		m.setTerminalLight(!ev.Dark)
+		if ev.HasColors {
+			m.setTerminalEnv(ev.Colors, ev.Scheme, m.themeState.noColor, m.themeState.lowColor)
+		} else {
+			m.setTerminalLight(!ev.Dark)
+		}
 		return m, nil
 
 	case runtime.FocusMsg:
 		m.windowFocused = ev.Focused
-		var dragCmd runtime.Cmd
+		var extraCmds []runtime.Cmd
 		if !ev.Focused {
 			m.primaryDown = false
 			m.prefixArmed = false
 			m.keys.reset()
 			m.restoreThemePreview()
-			dragCmd = m.finishActiveDrags()
-		} else if m.store.FocusedPaneUID != "" && !m.sidebarFocused && m.overlay == overlayNone {
-			m.clearUnreadDone(m.store.FocusedPaneUID)
+			if dragCmd := m.finishActiveDrags(); dragCmd != nil {
+				extraCmds = append(extraCmds, dragCmd)
+			}
+		} else {
+			if m.store.FocusedPaneUID != "" && !m.sidebarFocused && m.overlay == overlayNone {
+				m.clearUnreadDone(m.store.FocusedPaneUID)
+			}
+			// Re-sync workspace branch and ahead/behind counts on terminal focus gain.
+			if m.store.HasSnapshot {
+				extraCmds = append(extraCmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
+			}
+			if gitCmd := m.loadActiveWorkspaceGitStatusCmd(); gitCmd != nil {
+				extraCmds = append(extraCmds, gitCmd)
+			}
 		}
-		return m, runtime.Batch(dragCmd, m.broadcastToVisiblePanes(ev))
+		extraCmds = append(extraCmds, m.broadcastToVisiblePanes(ev))
+		return m, runtime.Batch(extraCmds...)
 
 	case runtime.FrameTickMsg:
 		m.attention.spinIdx++
@@ -411,6 +443,15 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		}
 		return m, nil
 
+	case shellConfigReloadedMsg:
+		if ev.err != nil {
+			return m, m.pushToast(kit.ToastError, "Config", "Reload failed: "+ev.err.Error())
+		}
+		return m, runtime.Batch(
+			m.applyShellConfigSnapshot(ev.snap),
+			m.pushToast(kit.ToastSuccess, "Config", "Reloaded configuration"),
+		)
+
 	case gitBranchesLoadedMsg:
 		m.handleGitBranchesLoaded(ev)
 		return m, nil
@@ -419,9 +460,18 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		if ev.err != nil {
 			return m, m.pushToast(kit.ToastError, "Git Branch", ev.err.Error())
 		}
+		msgText := strings.TrimSpace(ev.res.Message)
+		if msgText == "" {
+			if ev.op == "create" {
+				msgText = "Created branch " + ev.branch
+			} else {
+				msgText = "Switched to " + ev.branch
+			}
+		}
 		return m, runtime.Batch(
-			m.pushToast(kit.ToastSuccess, "Git Branch", "Switched to "+ev.branch),
+			m.pushToast(kit.ToastSuccess, "Git Branch", msgText),
 			store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
+			m.loadActiveWorkspaceGitStatusCmd(),
 		)
 
 	case quickOpenFilesMsg:
@@ -493,257 +543,5 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 
 	default:
 		return m, m.forwardToFocusedPane(msg)
-	}
-}
-
-func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg) runtime.Cmd {
-	prevFocused := m.store.FocusedPaneUID
-	applied := m.store.ApplyWorkspaceSnapshotMsg(msg)
-	if msg.Err != nil {
-		return m.pushToast(kit.ToastError, "Sync", msg.Err.Error())
-	}
-	if !applied {
-		return nil
-	}
-	if m.pendingFocusUID != "" {
-		if m.store.FocusPane(m.pendingFocusUID) {
-			m.pendingFocusUID = ""
-		} else if p := m.findPaneByTarget(m.pendingFocusUID); p != nil {
-			if m.store.FocusPane(p.UID) {
-				m.pendingFocusUID = ""
-			}
-		}
-	}
-	if m.store.FocusedPaneUID != prevFocused {
-		m.restoreThemePreview()
-		m.clearTerminalProgressOnFocusChange()
-	}
-	m.reconcileLiveAgentOverlays(msg.Seq)
-	m.pruneClosedPanes()
-	if ws := m.store.ActiveWorkspace(); ws != nil {
-		m.recordRecentWorkspace(ws.ID)
-	}
-	m.syncAttentionAndNotify()
-	m.syncSplitTreeFromStore()
-	if m.overlay == overlayWorkspaces {
-		m.populateWorkspacePicker()
-	}
-	geoCmd := m.syncPaneGeometries(false)
-	bcastCmd := m.broadcastToVisiblePanes(msg)
-	openCmd := m.flushPendingOpenFile()
-	diffCmd := m.flushPendingDiffAction()
-	grpCmd := m.flushPendingGroupSelect()
-	var initFileCmd runtime.Cmd
-	if m.pendingInitialFile != "" && len(m.store.Snapshot.Workspaces) > 0 {
-		target := m.pendingInitialFile
-		m.pendingInitialFile = ""
-		initFileCmd = m.openFileInFilesPane(target, 0)
-	}
-	return runtime.Batch(geoCmd, bcastCmd, openCmd, diffCmd, grpCmd, initFileCmd)
-}
-
-func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {
-	needsRefresh := m.store.ApplyEvent(msg.Event)
-	var cmds []runtime.Cmd
-	if msg.Event.Type == "pane.bell" && msg.Event.PaneUID != "" {
-		isFocused := msg.Event.PaneUID == m.store.FocusedPaneUID && m.windowFocused && !m.sidebarFocused && m.overlay == overlayNone
-		title := "Dodo · Bell"
-		body := "Terminal bell"
-		if p := m.lookupPaneInfo(msg.Event.PaneUID); p != nil {
-			lbl := displayPaneTitle(*p, m.panes[p.UID])
-			title = "Dodo · " + lbl
-			body = lbl + " rang terminal bell"
-		}
-		m.sendDesktopNotificationFor(notifyBell, "bell:"+msg.Event.PaneUID, title, body, isFocused, !isFocused)
-	}
-	if msg.Event.PaneUID != "" {
-		if cmd := m.forwardToPaneUID(msg.Event.PaneUID, msg); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
-	if msg.Event.PaneUID == "" ||
-		strings.HasPrefix(msg.Event.Type, "inbox.") ||
-		strings.HasPrefix(msg.Event.Type, "config.") ||
-		strings.HasPrefix(msg.Event.Type, "group.") ||
-		strings.HasPrefix(msg.Event.Type, "task.") {
-		if cmd := m.handleGlobalDomainEvent(msg); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
-	if needsRefresh {
-		cmds = append(cmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
-	}
-	return runtime.Batch(cmds...)
-}
-
-func (m *WorkbenchModel) handleTerminalFrame(msg store.TerminalFrameMsg) runtime.Cmd {
-	var cmds []runtime.Cmd
-	if msg.Frame.ClipboardOSC52 != "" {
-		if cmd := m.copyText(msg.Frame.ClipboardOSC52); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
-	if msg.Frame.NotifyBody != "" || msg.Frame.NotifyTitle != "" {
-		title := msg.Frame.NotifyTitle
-		if title == "" {
-			title = "Terminal"
-		}
-		m.sendDesktopNotification("term:"+msg.PaneUID, title, msg.Frame.NotifyBody)
-		if cmd := m.pushToast(kit.ToastInfo, title, msg.Frame.NotifyBody); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
-	m.forwardTerminalProgress(msg.PaneUID, msg.Frame.ProgressState, msg.Frame.ProgressValue)
-	forwarded := msg
-	forwarded.Frame.ClipboardOSC52 = ""
-	forwarded.Frame.NotifyTitle = ""
-	forwarded.Frame.NotifyBody = ""
-	if cmd := m.forwardToPaneUID(msg.PaneUID, forwarded); cmd != nil {
-		cmds = append(cmds, cmd)
-	}
-	return runtime.Batch(cmds...)
-}
-
-func (m *WorkbenchModel) handleAgentStream(msg store.AgentStreamMsg) runtime.Cmd {
-	stale := false
-	if msg.PaneUID != "" {
-		if msg.Event.ResyncRequired || msg.Event.Kind == "resync_required" {
-			m.agentRevisions[msg.PaneUID] = 0
-		} else {
-			rev := msg.Event.Revision
-			if msg.Event.Snapshot != nil && msg.Event.Snapshot.Revision > rev {
-				rev = msg.Event.Snapshot.Revision
-			}
-			if rev > 0 && rev < m.agentRevisions[msg.PaneUID] {
-				stale = true
-			} else if rev > m.agentRevisions[msg.PaneUID] {
-				m.agentRevisions[msg.PaneUID] = rev
-			}
-		}
-	}
-	if !stale {
-		m.syncAgentStreamIntoStore(msg)
-	}
-	return m.forwardToPaneUID(msg.PaneUID, msg)
-}
-
-func (m *WorkbenchModel) handleActionResult(msg store.ActionResultMsg) runtime.Cmd {
-	if msg.Err != nil {
-		toastCmd := m.pushToast(kit.ToastError, msg.Action, msg.Err.Error())
-		if msg.Action == "set_split_ratio" || msg.Action == "move_tab" {
-			return runtime.Batch(toastCmd, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
-		}
-		return toastCmd
-	}
-	var cmds []runtime.Cmd
-	if msg.Notice != "" && msg.Action != "set_split_ratio" && msg.Action != "focus_pane" && msg.Action != "resize_pane" {
-		cmds = append(cmds, m.pushToast(kit.ToastSuccess, "", msg.Notice))
-	}
-	switch msg.Action {
-	case "zoom_pane":
-		if msg.Zoomed != nil {
-			if *msg.Zoomed {
-				if msg.PaneUID != "" {
-					m.store.SetLocalZoom(msg.PaneUID)
-				}
-			} else {
-				m.store.SetLocalZoom("")
-				if !m.isMultiClient() {
-					m.clearActiveTabServerZoom()
-				}
-			}
-		}
-	case "toggle_popup":
-		if msg.Popup != nil {
-			m.applyOptimisticPopup(msg.Popup)
-			if msg.Popup.Visible && msg.PaneUID != "" {
-				m.pendingFocusUID = msg.PaneUID
-				m.store.FocusPane(msg.PaneUID)
-				m.sidebarFocused = false
-			}
-			if geoCmd := m.syncPaneGeometries(false); geoCmd != nil {
-				cmds = append(cmds, geoCmd)
-			}
-		}
-	case "close_popup":
-		m.applyOptimisticPopup(&appport.PopupResult{OK: true, Visible: false})
-	case "split_pane":
-		if m.store.EffectiveZoomPaneUID() != "" {
-			m.store.SetLocalZoom("")
-			m.clearActiveTabServerZoom()
-		}
-		if msg.PaneUID != "" {
-			m.pendingFocusUID = msg.PaneUID
-		}
-	case "new_tab", "new_workspace":
-		if msg.PaneUID != "" {
-			m.pendingFocusUID = msg.PaneUID
-		}
-	}
-	if actionRequiresRefresh(msg.Action) && !m.isDragActive() {
-		cmds = append(cmds, store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()))
-	}
-	return runtime.Batch(cmds...)
-}
-
-func actionRequiresRefresh(action string) bool {
-	switch action {
-	case "split_pane", "close_pane", "resize_pane", "set_split_ratio",
-		"zoom_pane", "swap_pane", "apply_preset", "balance_layout",
-		"hide_pane", "show_pane", "rename_pane", "respawn_pane",
-		"new_workspace", "switch_workspace", "kill_workspace", "rename_workspace",
-		"new_tab", "switch_tab", "close_tab", "rename_tab", "move_tab",
-		"break_pane", "join_pane", "move_pane_root", "merge_tab",
-		"toggle_popup", "close_popup", "toggle_sync_input":
-		return true
-	}
-	return false
-}
-
-func (m *WorkbenchModel) applyOptimisticPopup(res *appport.PopupResult) {
-	if res == nil {
-		return
-	}
-	ws := m.store.ActiveWorkspace()
-	if ws == nil {
-		return
-	}
-	for i := range m.store.Snapshot.Workspaces {
-		if m.store.Snapshot.Workspaces[i].ID == ws.ID {
-			if !res.Visible {
-				if m.store.Snapshot.Workspaces[i].Floating != nil {
-					m.store.Snapshot.Workspaces[i].Floating.Visible = false
-				}
-			} else if res.Floating != nil {
-				cp := *res.Floating
-				cp.Visible = true
-				m.store.Snapshot.Workspaces[i].Floating = &cp
-			}
-			break
-		}
-	}
-}
-
-func (m *WorkbenchModel) clearActiveTabServerZoom() {
-	ws := m.store.ActiveWorkspace()
-	tab := m.store.ActiveTab()
-	if ws == nil {
-		return
-	}
-	for i := range m.store.Snapshot.Workspaces {
-		w := &m.store.Snapshot.Workspaces[i]
-		if w.ID != ws.ID {
-			continue
-		}
-		w.ZoomedPaneID = 0
-		if tab != nil {
-			for j := range w.Tabs {
-				if w.Tabs[j].ID == tab.ID {
-					w.Tabs[j].ZoomedPaneID = 0
-					break
-				}
-			}
-		}
-		break
 	}
 }

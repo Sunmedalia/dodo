@@ -13,6 +13,7 @@ import (
 	"dodo/internal/ui/runtime"
 	"dodo/internal/ui/store"
 	"dodo/internal/ui/theme"
+
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -133,15 +134,18 @@ type Model struct {
 	permissions   []appport.PermissionItem
 
 	// Interactive client-local view state.
-	composer        *kit.MultilineComposer
-	composerFocused bool
-	mdCache         *kit.MarkdownCache
-	expandedItems   map[string]bool
-	toolDiffs       map[string]*kit.DiffView
-	cards           []cardLayout
-	cardOffsets     []int
-	totalRows       int
-	selectedItem    int
+	composer           *kit.MultilineComposer
+	composerFocused    bool
+	mdCache            *kit.MarkdownCache
+	expandedItems      map[string]bool
+	toolDiffs          map[string]*kit.DiffView
+	cards              []cardLayout
+	cardOffsets        []int
+	totalRows          int
+	selectedItem       int
+	selectedTarget     string
+	visibleAssistantID string
+	visibleCodeTarget  string
 
 	scrollOffset int
 	followBottom bool
@@ -183,6 +187,10 @@ type Model struct {
 	modelMRU            []string
 	modelMRULoaded      bool
 	modelPickerProvTabs []string
+	mruFiles            map[string]int
+	mruSeq              int
+	pendingSendDraft    *kit.ComposerDraft
+	pendingSendImages   []appport.PromptAttachment
 	depth               depthState
 	cfgOverlay          agentCfgState
 
@@ -195,6 +203,7 @@ type Model struct {
 	lastEffortRect   layout.Rect
 	lastUsageRect    layout.Rect
 	lastCardWidth    int
+	lastASCII        bool
 	lastTheme        theme.Theme
 	lastThemeFP      uint64
 	lastHits         *render.HitMap
@@ -410,11 +419,30 @@ func (m *Model) FooterHints() []pane.Hint {
 		}
 	}
 	return []pane.Hint{
-		{Key: "↑/↓", Label: "Select"},
-		{Key: "Enter", Label: "Toggle Card"},
+		{Key: "j/k", Label: "Scroll"},
+		{Key: "[/]", Label: "Cards"},
+		{Key: "y/Y", Label: "Yank"},
 		{Key: "/", Label: "Search"},
 		{Key: "i", Label: "Composer"},
 	}
+}
+
+// ClaimsCtrlP reports whether the Agent pane currently owns Ctrl+P for inline
+// search or an active popup/picker modal (so shell Quick Open yields to it).
+func (m *Model) ClaimsCtrlP() bool {
+	if m == nil {
+		return false
+	}
+	return m.search.active || m.activePicker != pickerNone || m.atPopup.open || m.slashPopup.open || m.cfgOverlay.open
+}
+
+// SelectionViewport returns the transcript viewport bounds above the composer
+// and footer so shell mouse drag-selection clips cleanly to transcript rows.
+func (m *Model) SelectionViewport() layout.Rect {
+	if m == nil {
+		return layout.Rect{}
+	}
+	return m.lastViewportRect
 }
 
 // Update implements pane.Model.
@@ -433,11 +461,13 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 	var cmd runtime.Cmd
 	switch ev := msg.(type) {
 	case store.AgentStreamMsg:
-		cmd = m.handleStreamMsg(ev)
+		cmd = m.handleStreamMsg(ev, ctx)
 	case agentSnapshotMsg:
 		cmd = m.handleSnapshotMsg(ev, ctx)
 	case agentActionMsg:
 		cmd = m.handleActionMsg(ev, ctx)
+	case takeDraftMsg:
+		cmd = m.finishDraft(ev, ctx)
 	case approvalResolvedMsg:
 		cmd = m.handleApprovalResolvedMsg(ev, ctx)
 	case rewindPointsMsg:
@@ -456,14 +486,19 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		if ev.Event.NeedsResync() || strings.HasPrefix(ev.Event.Type, "config.") {
 			m.cachedModels = nil
 			m.welcomeChecked = false
+			var cmds []runtime.Cmd
 			if m.cfgOverlay.open {
-				cmd = m.reloadAgentCfgCmd("load")
-			} else if len(m.items) == 0 {
-				cmd = m.maybeFetchWelcomeTools()
+				if c := m.reloadAgentCfgCmd("load"); c != nil {
+					cmds = append(cmds, c)
+				}
 			}
+			if c := m.maybeFetchWelcomeTools(); c != nil {
+				cmds = append(cmds, c)
+			}
+			cmd = runtime.Batch(cmds...)
 		}
 	case pane.FocusActionMsg:
-		cmd = m.handleFocusAction(ev)
+		cmd = m.handleFocusAction(ev, ctx)
 	case pane.InsertTextMsg:
 		if ev.PaneUID == "" || ev.PaneUID == m.paneUID {
 			m.search.active = false
@@ -493,6 +528,12 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		}
 	case runtime.PasteMsg:
 		cmd = m.handlePaste(ev.Text, ctx)
+	case runtime.PasteOverflowMsg:
+		if ev.Bytes > 0 {
+			m.setNotice(fmt.Sprintf("Paste too large (%d KiB); truncated/dropped", ev.Bytes/1024), kit.ToneWarning, ctx)
+		} else {
+			m.setNotice("Paste exceeded size limit", kit.ToneWarning, ctx)
+		}
 	case runtime.KeyMsg:
 		if ev.EventKey != nil {
 			cmd = m.handleKey(ev.EventKey, ctx)
@@ -510,182 +551,4 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 	}
 
 	return runtime.Batch(initCmd, cmd)
-}
-
-func (m *Model) maybeInitialFetch() runtime.Cmd {
-	if m == nil {
-		return nil
-	}
-	var cmds []runtime.Cmd
-	if m.agent != nil && !m.hasSnapshot && !m.snapshotFetched && !m.snapshotLoading {
-		m.snapshotLoading = true
-		m.snapshotFetched = true
-		cmds = append(cmds, m.fetchSnapshotCmd())
-	}
-	if wcmd := m.maybeFetchWelcomeTools(); wcmd != nil {
-		cmds = append(cmds, wcmd)
-	}
-	return runtime.Batch(cmds...)
-}
-
-func (m *Model) handleFrameTick(now time.Time) {
-	if m.notice != nil && !m.notice.expiresAt.IsZero() && !now.Before(m.notice.expiresAt) {
-		m.notice = nil
-	}
-	if !m.turnActive && !m.hasRunningTool() {
-		return
-	}
-	if m.lastTickAt.IsZero() || now.Sub(m.lastTickAt) >= spinnerTickInterval {
-		m.lastTickAt = now
-		m.spinIdx = (m.spinIdx + 1) % len(spinnerFrames)
-		// Invalidate currently running tool cards and unfinished streaming cards
-		// so spinner glyphs animate smoothly while historical cards stay cached.
-		for i, it := range m.items {
-			if (it.Kind == "tool" && isToolRunning(it)) ||
-				(m.turnActive && !it.Finished && (it.Kind == "assistant" || it.Kind == "thinking")) {
-				m.invalidateCard(i)
-			}
-		}
-	}
-}
-
-func (m *Model) hasRunningTool() bool {
-	for _, it := range m.items {
-		if it.Kind == "tool" && isToolRunning(it) {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *Model) spinnerGlyph() string {
-	return spinnerFrames[m.spinIdx%len(spinnerFrames)]
-}
-
-func (m *Model) handleFocusAction(msg pane.FocusActionMsg) runtime.Cmd {
-	if msg.PaneUID != "" && m.paneUID != "" && msg.PaneUID != m.paneUID {
-		return nil
-	}
-	switch msg.Action {
-	case "search":
-		m.openSearch()
-		return nil
-	case "focus_composer":
-		m.search.active = false
-		m.search.editing = false
-		m.activePicker = pickerNone
-		m.composerFocused = true
-		m.composer.Focused = true
-		return nil
-	case "literal_ctrl_b":
-		m.composerFocused = true
-		m.composer.Focused = true
-		m.composer.MoveLeft()
-		return m.syncComposerTriggers()
-	}
-	return nil
-}
-
-func (m *Model) setNotice(text string, tone kit.BadgeTone, ctx pane.Context) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return
-	}
-	m.notice = &statusNotice{
-		text:      text,
-		tone:      tone,
-		expiresAt: time.Now().Add(defaultNoticeDuration),
-	}
-	if ctx.Notify != nil {
-		kind := "info"
-		switch tone {
-		case kit.ToneSuccess:
-			kind = "success"
-		case kit.ToneWarning:
-			kind = "warning"
-		case kit.ToneError:
-			kind = "error"
-		}
-		ctx.Notify(kind, text)
-	}
-}
-
-func (m *Model) clampSelection() {
-	if len(m.items) == 0 {
-		m.selectedItem = -1
-		return
-	}
-	if m.selectedItem >= len(m.items) {
-		m.selectedItem = len(m.items) - 1
-	}
-}
-
-func (m *Model) hasOverlayFocus() bool {
-	return m.activePicker != pickerNone || m.dropdownKind != dropdownNone || m.search.active || m.hasDepthModal() || m.hasAgentCfgOverlay() || (m.permDetailOpen && len(m.permissions) > 0)
-}
-
-// MarkdownCacheStats exposes cache hit/miss/incremental telemetry for diagnostics and tests.
-func (m *Model) MarkdownCacheStats() kit.MarkdownCacheStats {
-	if m == nil || m.mdCache == nil {
-		return kit.MarkdownCacheStats{}
-	}
-	return m.mdCache.Stats()
-}
-
-func resolveTheme(th theme.Theme) theme.Theme {
-	if th.Name == "" && !th.IsDark {
-		return theme.DarkTheme()
-	}
-	return th
-}
-
-func itemKey(idx int, item appport.TranscriptItem) string {
-	if item.ID != "" {
-		return item.ID
-	}
-	return fmt.Sprintf("#%d:%s", idx, item.Kind)
-}
-
-func isToolRunning(item appport.TranscriptItem) bool {
-	st := strings.ToLower(strings.TrimSpace(item.ToolStatus))
-	if st == "running" || st == "pending" || st == "in_progress" {
-		return true
-	}
-	return st == "" && !item.Finished
-}
-
-func (m *Model) toggleItemExpanded(key string) bool {
-	if key == "" {
-		return false
-	}
-	rawKey := strings.TrimPrefix(key, "group:")
-	isGroup := strings.HasPrefix(key, "group:")
-	cur, hasManual := m.expandedItems[key]
-	if !hasManual && !isGroup {
-		for i, it := range m.items {
-			if itemKey(i, it) == rawKey {
-				if it.Kind == "thinking" && m.depth.thinkingDisplay == "expanded" {
-					cur = true
-				}
-				break
-			}
-		}
-	}
-	m.expandedItems[key] = !cur
-	for i, it := range m.items {
-		if itemKey(i, it) == rawKey {
-			if gs, ge, grouped := m.exploratoryGroupRunAt(i); grouped {
-				for j := gs; j <= ge; j++ {
-					m.invalidateCard(j)
-				}
-			} else {
-				m.invalidateCard(i)
-			}
-			break
-		}
-	}
-	if m.search.active && m.search.query != "" {
-		m.search.dirty = true
-	}
-	return m.expandedItems[key]
 }

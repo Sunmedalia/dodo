@@ -246,7 +246,7 @@ func (m *Model) openProviderFormCore(existing *appport.ProviderSummary, preset *
 		}
 		insecure = existing.AllowInsecureHTTP
 		disabled = existing.Disabled
-		hdrVal = formatKeyValuePairs(existing.Headers)
+		hdrVal = formatKeyValueLines(existing.Headers)
 		focusIdx = 0
 	}
 
@@ -264,7 +264,7 @@ func (m *Model) openProviderFormCore(existing *appport.ProviderSummary, preset *
 		{ID: "api_key", Label: "API Key (Ctrl+T reveal, 0600 store)", Kind: kit.FieldText, Secret: true, Placeholder: "leave blank to keep existing / use env"},
 		{ID: "models", Label: "Model IDs (comma-sep, or Ctrl+F Fetch)", Kind: kit.FieldText, Placeholder: "gpt-5.4, claude-sonnet-4-6"},
 		{ID: "timeout", Label: "Timeout Seconds (optional)", Kind: kit.FieldText, Value: timeoutVal, Placeholder: "180"},
-		{ID: "headers", Label: "Custom Headers (K=V; semicolon-sep)", Kind: kit.FieldText, Value: hdrVal},
+		{ID: "headers", Label: "Custom Headers (one Key=Value per line)", Kind: kit.FieldMultiline, Value: hdrVal, Placeholder: "X-Org=acme"},
 		{ID: "ctx_win", Label: "Default Context Window (optional)", Kind: kit.FieldText, Value: ctxVal, Placeholder: "0 = auto"},
 		{ID: "max_in", Label: "Default Max Input Tokens (optional)", Kind: kit.FieldText, Value: maxInVal, Placeholder: "0 = match context"},
 		{ID: "max_out", Label: "Default Max Output Tokens (optional)", Kind: kit.FieldText, Value: outVal, Placeholder: "0 = auto"},
@@ -369,8 +369,8 @@ func (m *Model) openMCPForm(existing *appport.EcosystemMCPInfo) {
 		} else {
 			val = textutil.FormatShellCommand(existing.Command, existing.Args)
 		}
-		envVal = formatKeyValuePairs(existing.Env)
-		hdrVal = formatKeyValuePairs(existing.Headers)
+		envVal = formatKeyValueLines(existing.Env)
+		hdrVal = formatKeyValueLines(existing.Headers)
 		if existing.TimeoutSec > 0 {
 			toVal = strconv.Itoa(existing.TimeoutSec)
 		}
@@ -380,8 +380,8 @@ func (m *Model) openMCPForm(existing *appport.EcosystemMCPInfo) {
 		{ID: "id", Label: "Server ID", Kind: kit.FieldText, Required: true, Value: idVal, Placeholder: "github, filesystem"},
 		{ID: "transport", Label: "Transport", Kind: kit.FieldSelect, Options: []string{"stdio", "http"}, Value: trVal},
 		{ID: "target", Label: "Command (stdio) or URL (http)", Kind: kit.FieldText, Required: true, Value: val, Placeholder: "npx -y @modelcontextprotocol/server-github"},
-		{ID: "env", Label: "Env Vars (K=V; ${secret:...} ok)", Kind: kit.FieldText, Value: envVal, Placeholder: "GITHUB_TOKEN=${secret:github_token}"},
-		{ID: "headers", Label: "HTTP Headers (K=V; ${secret:...} ok)", Kind: kit.FieldText, Value: hdrVal, Placeholder: "Authorization=Bearer ${secret:mcp_tok}"},
+		{ID: "env", Label: "Env Vars (one KEY=VALUE per line; ${secret:...} ok)", Kind: kit.FieldMultiline, Value: envVal, Placeholder: "GITHUB_TOKEN=${secret:github_token}"},
+		{ID: "headers", Label: "HTTP Headers (one Key=Value per line; ${secret:...} ok)", Kind: kit.FieldMultiline, Value: hdrVal, Placeholder: "Authorization=Bearer ${secret:mcp_tok}"},
 		{ID: "timeout", Label: "Timeout Seconds (optional, 0-300)", Kind: kit.FieldText, Value: toVal, Placeholder: "30"},
 	}, nil)
 	m.cfgOverlay.form = fm
@@ -425,7 +425,7 @@ func (m *Model) activateAgentCfgSelected(ctx pane.Context) uirt.Cmd {
 			id := strings.TrimPrefix(row.id, "mcp:")
 			for _, srv := range m.cfgOverlay.eco.MCPServers {
 				if srv.ID == id && srv.Source != "" && srv.Source != "global" {
-					m.setNotice("MCP '"+srv.ID+"' is from "+srv.Source+" config and cannot be toggled globally", kit.ToneInfo, ctx)
+					m.openMCPDetailModal(srv)
 					return nil
 				}
 			}
@@ -607,18 +607,21 @@ func (m *Model) syncSelectedProviderModelsCmd(ctx pane.Context) uirt.Cmd {
 }
 
 func parseHeaderPairs(raw string) (map[string]string, error) {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return map[string]string{}, nil
 	}
-	sep := ","
+	var parts []string
 	if strings.Contains(raw, "\n") {
-		sep = "\n"
-	} else if strings.Contains(raw, ";") {
-		sep = ";"
+		parts = strings.Split(raw, "\n")
+	} else if strings.Contains(raw, ";") && allSegmentsLookLikeKVPairs(strings.Split(raw, ";")) {
+		parts = strings.Split(raw, ";")
+	} else {
+		parts = []string{raw}
 	}
 	out := map[string]string{}
-	for _, part := range strings.Split(raw, sep) {
+	for _, part := range parts {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
@@ -626,11 +629,28 @@ func parseHeaderPairs(raw string) (map[string]string, error) {
 		k, v, ok := strings.Cut(part, "=")
 		k = strings.TrimSpace(k)
 		if !ok || k == "" {
-			return nil, fmt.Errorf("headers must be Key=Value pairs")
+			return nil, fmt.Errorf("entries must be Key=Value (one per line)")
 		}
 		out[k] = strings.TrimSpace(v)
 	}
 	return out, nil
+}
+
+func allSegmentsLookLikeKVPairs(segs []string) bool {
+	valid := 0
+	for _, seg := range segs {
+		s := strings.TrimSpace(seg)
+		if s == "" {
+			continue
+		}
+		k, _, ok := strings.Cut(s, "=")
+		k = strings.TrimSpace(k)
+		if !ok || k == "" || strings.ContainsAny(k, " \t") {
+			return false
+		}
+		valid++
+	}
+	return valid > 0
 }
 
 func (m *Model) upsertAgentProviderCmd(label string, req appport.ProviderUpsertRequest) uirt.Cmd {

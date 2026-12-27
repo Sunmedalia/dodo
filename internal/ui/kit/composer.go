@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -55,6 +56,7 @@ type MultilineComposer struct {
 	cursor         int
 	preferredCol   int
 	scrollY        int
+	scrollManual   bool
 	lastTextW      int
 	lastViewH      int
 	lastEditorRect layout.Rect
@@ -113,6 +115,7 @@ func (m *MultilineComposer) SetCursor(pos int) {
 	}
 	m.cursor = pos
 	m.preferredCol = -1
+	m.scrollManual = false
 }
 
 // SetValue replaces the buffer contents with plain text and places the cursor at the end.
@@ -126,6 +129,7 @@ func (m *MultilineComposer) SetValue(text string) {
 	m.cursor = len(m.runes)
 	m.preferredCol = -1
 	m.scrollY = 0
+	m.scrollManual = false
 	m.pastes = nil
 	m.histIdx = len(m.history)
 }
@@ -142,6 +146,7 @@ func (m *MultilineComposer) Clear() {
 	m.cursor = 0
 	m.preferredCol = -1
 	m.scrollY = 0
+	m.scrollManual = false
 	m.pastes = nil
 	m.histIdx = len(m.history)
 }
@@ -168,6 +173,7 @@ func (m *MultilineComposer) Insert(text string) bool {
 	m.runes = out
 	m.cursor += len(ins)
 	m.preferredCol = -1
+	m.scrollManual = false
 	m.histIdx = len(m.history)
 	return true
 }
@@ -209,6 +215,7 @@ func (m *MultilineComposer) Backspace() bool {
 	m.runes = append(m.runes[:prev], m.runes[m.cursor:]...)
 	m.cursor = prev
 	m.preferredCol = -1
+	m.scrollManual = false
 	m.pruneUnusedPastes()
 	return true
 }
@@ -226,20 +233,17 @@ func (m *MultilineComposer) Delete() bool {
 	}
 	m.runes = append(m.runes[:m.cursor], m.runes[next:]...)
 	m.preferredCol = -1
+	m.scrollManual = false
 	m.pruneUnusedPastes()
 	return true
 }
 
-// DeleteWordBackward deletes backward to the previous word boundary on the current line.
+// DeleteWordBackward deletes backward to the previous word boundary across lines.
 func (m *MultilineComposer) DeleteWordBackward() bool {
 	if m == nil || m.cursor <= 0 {
 		return false
 	}
-	lineStart := m.currentLineStart()
-	if m.cursor == lineStart {
-		return m.Backspace()
-	}
-	target := lineStart + inputbuf.PrevWordBoundary(m.runes[lineStart:m.cursor], m.cursor-lineStart)
+	target := inputbuf.PrevWordBoundary(m.runes, m.cursor)
 	if target >= m.cursor {
 		return false
 	}
@@ -247,23 +251,28 @@ func (m *MultilineComposer) DeleteWordBackward() bool {
 	m.runes = append(m.runes[:target], m.runes[m.cursor:]...)
 	m.cursor = target
 	m.preferredCol = -1
+	m.scrollManual = false
 	m.pruneUnusedPastes()
 	return true
 }
 
-// KillToLineStart deletes from cursor back to the start of the current logical line.
+// KillToLineStart deletes from cursor back to the start of the current logical line,
+// or deletes preceding lines when already at column 0 of line 2+.
 func (m *MultilineComposer) KillToLineStart() bool {
 	if m == nil || m.cursor <= 0 {
 		return false
 	}
 	start := m.currentLineStart()
-	if start >= m.cursor {
-		return false
-	}
 	m.recordUndo()
-	m.runes = append(m.runes[:start], m.runes[m.cursor:]...)
-	m.cursor = start
+	if m.cursor == start {
+		m.runes = append([]rune(nil), m.runes[m.cursor:]...)
+		m.cursor = 0
+	} else {
+		m.runes = append(m.runes[:start], m.runes[m.cursor:]...)
+		m.cursor = start
+	}
 	m.preferredCol = -1
+	m.scrollManual = false
 	m.pruneUnusedPastes()
 	return true
 }
@@ -280,6 +289,7 @@ func (m *MultilineComposer) KillToLineEnd() bool {
 	m.recordUndo()
 	m.runes = append(m.runes[:m.cursor], m.runes[end:]...)
 	m.preferredCol = -1
+	m.scrollManual = false
 	m.pruneUnusedPastes()
 	return true
 }
@@ -307,6 +317,7 @@ func (m *MultilineComposer) MoveLeft() bool {
 	}
 	m.cursor = inputbuf.PrevGraphemeBoundary(m.runes, m.cursor)
 	m.preferredCol = -1
+	m.scrollManual = false
 	return true
 }
 
@@ -317,6 +328,7 @@ func (m *MultilineComposer) MoveRight() bool {
 	}
 	m.cursor = inputbuf.NextGraphemeBoundary(m.runes, m.cursor)
 	m.preferredCol = -1
+	m.scrollManual = false
 	return true
 }
 
@@ -327,6 +339,7 @@ func (m *MultilineComposer) MoveWordLeft() bool {
 	}
 	m.cursor = inputbuf.PrevWordBoundary(m.runes, m.cursor)
 	m.preferredCol = -1
+	m.scrollManual = false
 	return true
 }
 
@@ -337,30 +350,43 @@ func (m *MultilineComposer) MoveWordRight() bool {
 	}
 	m.cursor = inputbuf.NextWordBoundary(m.runes, m.cursor)
 	m.preferredCol = -1
+	m.scrollManual = false
 	return true
 }
 
-// MoveHome moves cursor to the start of the current logical line.
+// MoveHome moves cursor to the start of the current logical line, or to buffer
+// start when already at the line start.
 func (m *MultilineComposer) MoveHome() bool {
 	if m == nil {
 		return false
 	}
 	start := m.currentLineStart()
-	changed := m.cursor != start
-	m.cursor = start
+	target := start
+	if m.cursor == start {
+		target = 0
+	}
+	changed := m.cursor != target
+	m.cursor = target
 	m.preferredCol = -1
+	m.scrollManual = false
 	return changed
 }
 
-// MoveEnd moves cursor to the end of the current logical line.
+// MoveEnd moves cursor to the end of the current logical line, or to buffer end
+// when already at the line end.
 func (m *MultilineComposer) MoveEnd() bool {
 	if m == nil {
 		return false
 	}
 	end := m.currentLineEnd()
-	changed := m.cursor != end
-	m.cursor = end
+	target := end
+	if m.cursor == end {
+		target = len(m.runes)
+	}
+	changed := m.cursor != target
+	m.cursor = target
 	m.preferredCol = -1
+	m.scrollManual = false
 	return changed
 }
 
@@ -370,6 +396,7 @@ func (m *MultilineComposer) MoveUp() bool {
 	if m == nil {
 		return false
 	}
+	m.scrollManual = false
 	vl := m.buildVisualLayout(m.effectiveWrapWidth(), theme.Theme{})
 	if vl.cursorRow <= 0 {
 		return m.HistoryPrev()
@@ -393,6 +420,7 @@ func (m *MultilineComposer) MoveDown() bool {
 	if m == nil {
 		return false
 	}
+	m.scrollManual = false
 	vl := m.buildVisualLayout(m.effectiveWrapWidth(), theme.Theme{})
 	if vl.cursorRow >= len(vl.lines)-1 {
 		return m.HistoryNext()
@@ -417,9 +445,82 @@ func (m *MultilineComposer) effectiveWrapWidth() int {
 	return 1 << 20
 }
 
-// Submit expands folded pastes, records history (preserving folded paste pills),
-// clears the buffer, and returns the submitted full text.
-func (m *MultilineComposer) Submit() (string, bool) {
+// ComposerDraft captures buffer text, cursor, pastes, attachments, and undo stack
+// so callers can validate or recover drafts after failed async submissions.
+type ComposerDraft struct {
+	runes       []rune
+	cursor      int
+	pastes      []*FoldedPaste
+	attachments []string
+	undoStack   []composerUndoSnap
+	redoStack   []composerUndoSnap
+}
+
+// CaptureDraft snapshots the current composer buffer and undo state without clearing it.
+func (m *MultilineComposer) CaptureDraft() ComposerDraft {
+	if m == nil {
+		return ComposerDraft{}
+	}
+	return ComposerDraft{
+		runes:       slices.Clone(m.runes),
+		cursor:      m.cursor,
+		pastes:      cloneFoldedPastes(m.pastes),
+		attachments: slices.Clone(m.Attachments),
+		undoStack:   slices.Clone(m.undoStack),
+		redoStack:   slices.Clone(m.redoStack),
+	}
+}
+
+// RestoreDraft restores a previously captured ComposerDraft.
+func (m *MultilineComposer) RestoreDraft(d ComposerDraft) {
+	if m == nil {
+		return
+	}
+	m.runes = slices.Clone(d.runes)
+	m.cursor = min(max(0, d.cursor), len(m.runes))
+	m.pastes = cloneFoldedPastes(d.pastes)
+	for _, p := range m.pastes {
+		if p != nil && p.ID >= m.nextPasteID {
+			m.nextPasteID = p.ID + 1
+		}
+	}
+	m.Attachments = slices.Clone(d.attachments)
+	m.undoStack = slices.Clone(d.undoStack)
+	m.redoStack = slices.Clone(d.redoStack)
+	m.preferredCol = -1
+	m.scrollManual = false
+	m.histIdx = len(m.history)
+}
+
+// PrependText prepends text to the start of the composer buffer (preserving any
+// existing user typing and recording an undo snapshot).
+func (m *MultilineComposer) PrependText(text string) bool {
+	if m == nil {
+		return false
+	}
+	clean := normalizeMultiline(text)
+	if clean == "" {
+		return false
+	}
+	m.recordUndo()
+	if len(m.runes) > 0 && !strings.HasSuffix(clean, "\n") {
+		clean += "\n"
+	}
+	ins := []rune(clean)
+	out := make([]rune, 0, len(ins)+len(m.runes))
+	out = append(out, ins...)
+	out = append(out, m.runes...)
+	m.runes = out
+	m.cursor += len(ins)
+	m.preferredCol = -1
+	m.scrollManual = false
+	m.histIdx = len(m.history)
+	return true
+}
+
+// PeekSubmit returns the expanded submission text without modifying the buffer,
+// allowing callers to validate before committing.
+func (m *MultilineComposer) PeekSubmit() (string, bool) {
 	if m == nil {
 		return "", false
 	}
@@ -427,11 +528,31 @@ func (m *MultilineComposer) Submit() (string, bool) {
 	if !m.AllowEmptySubmit && strings.TrimSpace(full) == "" && len(m.Attachments) == 0 {
 		return "", false
 	}
+	return full, true
+}
+
+// CommitSubmit records history and clears the buffer and undo stack after an
+// accepted submission.
+func (m *MultilineComposer) CommitSubmit() {
+	if m == nil {
+		return
+	}
+	full := m.FullText()
 	if strings.TrimSpace(full) != "" {
 		m.pushHistoryEntry(m.snapshotEntry())
 	}
 	m.Clear()
 	m.ClearUndo()
+}
+
+// Submit expands folded pastes, records history (preserving folded paste pills),
+// clears the buffer, and returns the submitted full text.
+func (m *MultilineComposer) Submit() (string, bool) {
+	full, ok := m.PeekSubmit()
+	if !ok {
+		return "", false
+	}
+	m.CommitSubmit()
 	return full, true
 }
 
@@ -460,9 +581,9 @@ func (m *MultilineComposer) HandleKey(ev *tcell.EventKey) ComposerAction {
 		return ComposerAction{Handled: true, Changed: m.KillToLineStart()}
 	case "ctrl+k":
 		return ComposerAction{Handled: true, Changed: m.KillToLineEnd()}
-	case "ctrl+z":
+	case "ctrl+z", "ctrl+_":
 		return ComposerAction{Handled: true, Changed: m.Undo()}
-	case "ctrl+y":
+	case "ctrl+y", "ctrl+shift+z":
 		return ComposerAction{Handled: true, Changed: m.Redo()}
 	case "left":
 		m.MoveLeft()
@@ -511,6 +632,7 @@ func (m *MultilineComposer) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap)
 	if btns&tcell.WheelUp != 0 && m.lastEditorRect.Contains(x, y) && m.lastTotalLines > m.lastViewH {
 		if m.scrollY > 0 {
 			m.scrollY = max(0, m.scrollY-2)
+			m.scrollManual = true
 			return true
 		}
 		return false
@@ -519,6 +641,7 @@ func (m *MultilineComposer) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap)
 		maxScroll := max(0, m.lastTotalLines-max(1, m.lastViewH))
 		if m.scrollY < maxScroll {
 			m.scrollY = min(maxScroll, m.scrollY+2)
+			m.scrollManual = true
 			return true
 		}
 		return false
@@ -544,6 +667,7 @@ func (m *MultilineComposer) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap)
 		if m.scrollY > maxScroll {
 			m.scrollY = maxScroll
 		}
+		m.scrollManual = true
 		return true
 	}
 	if target.Kind != render.HitButton {

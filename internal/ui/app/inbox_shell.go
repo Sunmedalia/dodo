@@ -133,7 +133,10 @@ func (m *WorkbenchModel) handleInboxMessageEvent(ev appport.EventEnvelope) runti
 		to = strings.TrimSpace(ev.InboxTo)
 	}
 	if to != "" && to != "*" {
-		route += " → " + to
+		if strings.EqualFold(to, "human") && strings.TrimSpace(m.ops.userName) != "" {
+			to = strings.TrimSpace(m.ops.userName)
+		}
+		route += " " + m.asciiGlyph("→", "->") + " " + to
 	}
 	summary := strings.TrimSpace(ev.Text)
 	if summary == "" {

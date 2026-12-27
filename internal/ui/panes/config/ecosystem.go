@@ -85,6 +85,12 @@ func (m *Model) handleEcoMsg(msg runtime.Msg, ctx pane.Context) (runtime.Cmd, bo
 		m.ecoLoaded = true
 		m.rebuildRows()
 		m.syncThemePreview(ctx)
+		if ev.op == "diagnostics" {
+			if m.confirmModal != nil && m.confirmKind == "diagnostics" {
+				m.openHookDiagnosticsModal(m.activeHookScope())
+			}
+			return nil, true
+		}
 		if ev.op != "" && ev.op != "load" {
 			m.setNotice(kit.ToneSuccess, "Updated "+ev.op, ctx)
 		}
@@ -132,8 +138,14 @@ func (m *Model) appendEcosystemRows(rows []settingRow) []settingRow {
 			continue
 		}
 		val := "not installed"
+		rowKind := rowBool
 		if !h.SupportsHook {
-			val = "unsupported"
+			rowKind = rowReadOnly
+			if h.Detected {
+				val = "detected"
+			} else {
+				val = "unsupported"
+			}
 		} else if h.NeedsRepair {
 			val = "⚠ repair (Enter)"
 		} else if h.Hooked {
@@ -154,8 +166,8 @@ func (m *Model) appendEcosystemRows(rows []settingRow) []settingRow {
 			label:       "CLI · " + nonEmpty(h.Name, h.ID),
 			description: desc,
 			value:       val,
-			boolVal:     h.Hooked && !h.NeedsRepair,
-			kind:        rowBool,
+			boolVal:     h.SupportsHook && h.Hooked && !h.NeedsRepair,
+			kind:        rowKind,
 			badge:       scope,
 			modified:    h.Hooked,
 		})
@@ -174,14 +186,26 @@ func (m *Model) appendEcosystemRows(rows []settingRow) []settingRow {
 			if h.MatchTool != "" {
 				desc = "[" + h.MatchTool + "] " + desc
 			}
+			if h.TimeoutSec > 0 {
+				desc += fmt.Sprintf(" · %ds", h.TimeoutSec)
+			}
+			srcTag := ""
+			if h.Source == "project" {
+				srcTag = "[project]"
+				desc += " · defined in project config"
+			} else {
+				desc += " (Enter toggle · e edit · d delete)"
+			}
 			rows = append(rows, settingRow{
 				id:          fmt.Sprintf("eco:hook:%d", h.Index),
 				section:     secHooks,
 				label:       "Lifecycle · " + h.Event,
-				description: desc + " (Enter toggle · e edit · d delete)",
+				description: desc,
 				value:       st,
 				boolVal:     !h.Disabled,
 				kind:        rowBool,
+				badge:       srcTag,
+				sourceTag:   srcTag,
 				modified:    true,
 			})
 		}
@@ -312,12 +336,16 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 			_, _ = fmt.Sscanf(strings.TrimPrefix(row.id, "eco:hook:"), "%d", &idx)
 			if idx >= 0 && idx < len(m.eco.Hooks) {
 				h := m.eco.Hooks[idx]
+				if h.Source == "project" {
+					m.setNotice(kit.ToneInfo, "Hook is defined in project config — edit project config directly", ctx)
+					return nil, true
+				}
 				fm := kit.NewFormModal(m.paneUID+":hook_edit", "Edit Lifecycle Hook")
 				fm.Open("Edit Lifecycle Hook", "Save", []kit.FormField{
 					{ID: "event", Label: "Event", Kind: kit.FieldSelect, Options: []string{"PreToolUse", "PostToolUse", "PostEdit", "Stop"}, Value: h.Event},
 					{ID: "match", Label: "Match Tool (optional)", Kind: kit.FieldText, Value: h.MatchTool},
 					{ID: "command", Label: "Command", Kind: kit.FieldText, Required: true, Value: textutil.FormatShellCommand(h.Command, h.Args)},
-					{ID: "timeout", Label: "Timeout Seconds", Kind: kit.FieldText, Value: strconv.Itoa(h.TimeoutSec)},
+					{ID: "timeout", Label: "Timeout Seconds (0-120)", Kind: kit.FieldText, Value: strconv.Itoa(h.TimeoutSec)},
 				}, nil)
 				m.ecoEditIdx = idx
 				m.ecoFormKind = ecoFormHookEdit
@@ -330,6 +358,14 @@ func (m *Model) handleEcoKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 		row, ok := m.selectedRow()
 		if !ok {
 			return nil, false
+		}
+		if strings.HasPrefix(row.id, "eco:hook:") && row.id != "eco:hooks:empty" {
+			idx := 0
+			_, _ = fmt.Sscanf(strings.TrimPrefix(row.id, "eco:hook:"), "%d", &idx)
+			if idx >= 0 && idx < len(m.eco.Hooks) && m.eco.Hooks[idx].Source == "project" {
+				m.setNotice(kit.ToneInfo, "Hook is defined in project config — edit project config directly", ctx)
+				return nil, true
+			}
 		}
 		if m.confirmDeleteEcoRow(row) {
 			return nil, true
@@ -370,17 +406,27 @@ func (m *Model) activateEcoRow(row settingRow, ctx pane.Context) (runtime.Cmd, b
 		m.rebuildRows()
 		return nil, true
 	case strings.HasPrefix(row.id, "eco:ext_hook:"):
-		scope := m.hookScope
-		if scope == "" {
-			scope = "user"
-		}
+		scope := m.activeHookScope()
 		agentID := strings.TrimPrefix(row.id, "eco:ext_hook:")
-		op := "install_ext_hook"
-		if row.boolVal {
-			op = "uninstall_ext_hook"
+		if h, ok := m.findExternalHarness(agentID, scope); ok {
+			if !h.SupportsHook {
+				m.setNotice(kit.ToneInfo, nonEmpty(h.Name, h.ID)+" does not support automatic Dodo hooks (run in a terminal pane)", ctx)
+				return nil, true
+			}
+			if h.Hooked && h.NeedsRepair {
+				m.openManageRepairHookModal(h, scope)
+				return nil, true
+			}
+			if h.Hooked {
+				m.confirmDeleteExternalHook(h, scope)
+				return nil, true
+			}
+		} else if row.boolVal {
+			m.confirmDeleteEcoRow(row)
+			return nil, true
 		}
 		return m.mutateEcosystemCmd("external hook", appport.EcosystemMutationRequest{
-			Op:        op,
+			Op:        "install_ext_hook",
 			Key:       agentID,
 			Secondary: scope,
 		}), true
@@ -407,6 +453,10 @@ func (m *Model) activateEcoRow(row settingRow, ctx pane.Context) (runtime.Cmd, b
 	case strings.HasPrefix(row.id, "eco:hook:") && row.id != "eco:hooks:empty":
 		idx := 0
 		_, _ = fmt.Sscanf(strings.TrimPrefix(row.id, "eco:hook:"), "%d", &idx)
+		if idx >= 0 && idx < len(m.eco.Hooks) && m.eco.Hooks[idx].Source == "project" {
+			m.setNotice(kit.ToneInfo, "Hook is defined in project config — edit project config directly", ctx)
+			return nil, true
+		}
 		return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{Op: "toggle_hook", Index: idx}), true
 	}
 	_ = ctx
@@ -426,25 +476,44 @@ func (m *Model) finishEcoForm(res kit.FormResult) (runtime.Cmd, bool) {
 		return nil, true
 	}
 	kind := m.ecoFormKind
+	if kind == ecoFormHookEdit {
+		if rawTO := strings.TrimSpace(res.Values["timeout"]); rawTO != "" {
+			sec, err := strconv.Atoi(rawTO)
+			if err != nil || sec < 0 || sec > 120 {
+				if m.editForm != nil {
+					m.editForm.Error = "Timeout must be an integer between 0 and 120 seconds"
+				}
+				return nil, true
+			}
+		}
+	}
 	m.ecoFormKind = ecoFormNone
 	m.editForm = nil
 	switch kind {
 	case ecoFormHook:
 		cmdBin, args := textutil.SplitShellCommand(strings.TrimSpace(res.Values["command"]))
+		matchTool := strings.TrimSpace(res.Values["match"])
+		if matchTool == "*" {
+			matchTool = ""
+		}
 		return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{
 			Op:        "add_hook",
 			Key:       strings.TrimSpace(res.Values["event"]),
-			Secondary: strings.TrimSpace(res.Values["match"]),
+			Secondary: matchTool,
 			Value:     cmdBin,
 			Args:      args,
 		}), true
 	case ecoFormHookEdit:
 		cmdBin, args := textutil.SplitShellCommand(strings.TrimSpace(res.Values["command"]))
+		matchTool := strings.TrimSpace(res.Values["match"])
+		if matchTool == "*" {
+			matchTool = ""
+		}
 		return m.mutateEcosystemCmd("hook", appport.EcosystemMutationRequest{
 			Op:        "update_hook",
 			Index:     m.ecoEditIdx,
 			Key:       strings.TrimSpace(res.Values["event"]),
-			Secondary: strings.TrimSpace(res.Values["match"]),
+			Secondary: matchTool,
 			Value:     cmdBin,
 			Args:      args,
 			Tertiary:  strings.TrimSpace(res.Values["timeout"]),

@@ -697,6 +697,9 @@ func (k *Kernel) SendTerminalFocus(target string, focused bool) error {
 	if t == nil {
 		return appport.NewError(appport.CodeInvalidArgument, "target terminal pane has no running shell")
 	}
+	if focused {
+		t.ClearUnreadAlert()
+	}
 	t.VTMu.Lock()
 	defer t.VTMu.Unlock()
 	if t.Session == nil {

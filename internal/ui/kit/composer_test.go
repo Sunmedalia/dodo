@@ -1,12 +1,14 @@
 package kit
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
+
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -104,11 +106,18 @@ func TestComposerPasteFoldingPreservesFullTextAndExpand(t *testing.T) {
 	mc := NewMultilineComposer("paste")
 	mc.Prompt = "> "
 
-	// Small paste (6 lines) stays inline.
-	small := "l1\nl2\nl3\nl4\nl5\nl6"
+	// Small paste (5 lines) stays inline.
+	small := "l1\nl2\nl3\nl4\nl5"
 	mc.HandlePaste(small)
 	if len(mc.Pastes()) != 0 || mc.DisplayText() != small {
-		t.Fatalf("6-line paste should stay inline: pastes=%d disp=%q", len(mc.Pastes()), mc.DisplayText())
+		t.Fatalf("5-line paste should stay inline: pastes=%d disp=%q", len(mc.Pastes()), mc.DisplayText())
+	}
+
+	// Threshold paste (>= 6 lines) folds into [Pasted 6 lines] pill.
+	mc.Clear()
+	mc.HandlePaste("l1\nl2\nl3\nl4\nl5\nl6")
+	if len(mc.Pastes()) != 1 || mc.Pastes()[0].Lines != 6 {
+		t.Fatalf("6-line paste should fold: pastes=%+v disp=%q", mc.Pastes(), mc.DisplayText())
 	}
 
 	// Large paste (> 6 lines, e.g. 9 lines) folds into [Pasted 9 lines] pill.
@@ -281,5 +290,143 @@ func TestComposerWordEditingAndAtomicPasteBackspace(t *testing.T) {
 	mc.SetCursor(4) // positioned at the expanded paste sentinel
 	if !mc.MoveDown() || mc.Cursor() <= 4 {
 		t.Fatalf("MoveDown stuck before expanded paste pill: cursor=%d", mc.Cursor())
+	}
+}
+
+func TestComposerParityScrollManualUndoDraftCrossLineAndPills(t *testing.T) {
+	th := theme.DarkTheme()
+	mc := NewMultilineComposer("parity")
+	mc.Prompt = "> "
+
+	// 1. Char fold threshold is >= 300 runes.
+	mc.HandlePaste(strings.Repeat("x", 299))
+	if len(mc.Pastes()) != 0 {
+		t.Fatalf("299-rune paste should stay inline, got %d pastes", len(mc.Pastes()))
+	}
+	mc.Clear()
+	mc.HandlePaste(strings.Repeat("x", 300))
+	if len(mc.Pastes()) != 1 {
+		t.Fatalf("300-rune paste should fold, got %d pastes", len(mc.Pastes()))
+	}
+
+	// 2. VisualLineCount wraps accurately.
+	mc.Clear()
+	mc.SetValue("12345678901234567890") // 20 chars
+	if lines := mc.VisualLineCount(10); lines < 2 {
+		t.Fatalf("VisualLineCount(10) = %d, want >= 2", lines)
+	}
+
+	// 3. scrollManual holds mouse wheel scroll and resets on keyboard move.
+	mc.Clear()
+	mc.SetValue("1\n2\n3\n4\n5\n6\n7\n8\n9\n10")
+	buf := render.NewBufferSurface(24, 4)
+	hm := render.NewHitMap()
+	mc.Render(render.NewCanvas(buf), hm, layout.Rect{X: 0, Y: 0, W: 24, H: 4}, th)
+	bottomScroll := mc.scrollY
+	if bottomScroll == 0 {
+		t.Fatalf("expected non-zero scrollY for 10-line composer in height 4")
+	}
+	mc.HandleMouse(tcell.NewEventMouse(4, 1, tcell.WheelUp, tcell.ModNone), hm)
+	scrolledUp := mc.scrollY
+	if scrolledUp >= bottomScroll {
+		t.Fatalf("expected WheelUp to scroll up: before=%d after=%d", bottomScroll, scrolledUp)
+	}
+	// Re-rendering without keyboard input must NOT snap scrollY back to cursor!
+	mc.Render(render.NewCanvas(buf), hm, layout.Rect{X: 0, Y: 0, W: 24, H: 4}, th)
+	if mc.scrollY != scrolledUp {
+		t.Fatalf("scrollManual snapped back on render: got %d want %d", mc.scrollY, scrolledUp)
+	}
+	// Keyboard move resets scrollManual and clamps back to cursor.
+	mc.HandleKey(tcell.NewEventKey(tcell.KeyLeft, "", tcell.ModNone))
+	mc.Render(render.NewCanvas(buf), hm, layout.Rect{X: 0, Y: 0, W: 24, H: 4}, th)
+	if mc.scrollY <= scrolledUp {
+		t.Fatalf("expected keyboard move to clear scrollManual and follow cursor: scrollY=%d scrolledUp=%d", mc.scrollY, scrolledUp)
+	}
+
+	// 4. PeekSubmit / CommitSubmit / CaptureDraft / RestoreDraft / PrependText.
+	mc.Clear()
+	mc.SetValue("draft body")
+	mc.AddAttachment("a.go")
+	if got, ok := mc.PeekSubmit(); !ok || got != "draft body" || mc.Empty() {
+		t.Fatalf("PeekSubmit should not clear buffer: got=%q ok=%v empty=%v", got, ok, mc.Empty())
+	}
+	snap := mc.CaptureDraft()
+	mc.CommitSubmit()
+	mc.ClearAttachments()
+	if !mc.Empty() || len(mc.Attachments) != 0 {
+		t.Fatalf("CommitSubmit should clear buffer")
+	}
+	mc.RestoreDraft(snap)
+	if mc.FullText() != "draft body" || len(mc.Attachments) != 1 {
+		t.Fatalf("RestoreDraft mismatch: text=%q atts=%v", mc.FullText(), mc.Attachments)
+	}
+	if !mc.PrependText("earlier msg") || mc.FullText() != "earlier msg\ndraft body" {
+		t.Fatalf("PrependText mismatch: %q", mc.FullText())
+	}
+	// PrependText records undo.
+	if !mc.Undo() || mc.FullText() != "draft body" {
+		t.Fatalf("Undo after PrependText mismatch: %q", mc.FullText())
+	}
+
+	// 5. Cross-line Ctrl+A (twice -> start of buffer), Ctrl+E (twice -> end), Ctrl+U, Ctrl+W.
+	mc.Clear()
+	mc.SetValue("first line\nsecond word")
+	mc.HandleKey(tcell.NewEventKey(tcell.KeyCtrlA, "", tcell.ModNone)) // start of line 2
+	if mc.Cursor() != 11 {
+		t.Fatalf("first Ctrl+A cursor=%d, want 11", mc.Cursor())
+	}
+	mc.HandleKey(tcell.NewEventKey(tcell.KeyCtrlA, "", tcell.ModNone)) // start of buffer
+	if mc.Cursor() != 0 {
+		t.Fatalf("second Ctrl+A cursor=%d, want 0", mc.Cursor())
+	}
+	mc.HandleKey(tcell.NewEventKey(tcell.KeyCtrlE, "", tcell.ModNone)) // end of line 1
+	if mc.Cursor() != 10 {
+		t.Fatalf("first Ctrl+E cursor=%d, want 10", mc.Cursor())
+	}
+	mc.HandleKey(tcell.NewEventKey(tcell.KeyCtrlE, "", tcell.ModNone)) // end of buffer
+	if mc.Cursor() != len([]rune("first line\nsecond word")) {
+		t.Fatalf("second Ctrl+E cursor=%d", mc.Cursor())
+	}
+	mc.SetCursor(11) // col 0 of line 2
+	mc.HandleKey(tcell.NewEventKey(tcell.KeyCtrlW, "", tcell.ModNone))
+	if mc.FullText() != "first second word" {
+		t.Fatalf("cross-line Ctrl+W = %q", mc.FullText())
+	}
+	mc.SetValue("top\nbottom")
+	mc.SetCursor(4) // col 0 of line 2
+	mc.HandleKey(tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModNone))
+	if mc.FullText() != "bottom" {
+		t.Fatalf("cross-line Ctrl+U = %q", mc.FullText())
+	}
+
+	// 6. Ctrl+_ undo and Ctrl+Shift+Z redo + Undo on ApplyTrigger / ExpandPasteInline / RemoveAttachment.
+	mc.Clear()
+	mc.SetValue("see @pa")
+	mc.ApplyTrigger("@file.go ")
+	if mc.FullText() != "see @file.go " {
+		t.Fatalf("ApplyTrigger = %q", mc.FullText())
+	}
+	mc.HandleKey(tcell.NewEventKey(tcell.KeyRune, "_", tcell.ModCtrl))
+	if mc.FullText() != "see @pa" {
+		t.Fatalf("Ctrl+_ undo after ApplyTrigger = %q", mc.FullText())
+	}
+	mc.HandleKey(tcell.NewEventKey(tcell.KeyRune, "Z", tcell.ModCtrl|tcell.ModShift))
+	if mc.FullText() != "see @file.go " {
+		t.Fatalf("Ctrl+Shift+Z redo = %q", mc.FullText())
+	}
+
+	// 7. Attachment pills render with icons and × dismiss marker.
+	mc.Clear()
+	mc.ClearAttachments()
+	mc.AddAttachment("img#1:shot.png")
+	mc.AddAttachment(filepath.Join(t.TempDir(), "notes.txt"))
+	mc.AddAttachment("internal/app.go")
+	buf2 := render.NewBufferSurface(60, 4)
+	mc.Render(render.NewCanvas(buf2), render.NewHitMap(), layout.Rect{X: 0, Y: 0, W: 60, H: 4}, th)
+	row0 := buf2.RowText(0)
+	for _, want := range []string{"🖼 shot.png ×", "📎 notes.txt ×", "📎 @internal/app.go ×"} {
+		if !strings.Contains(row0, want) {
+			t.Fatalf("attachment bar row 0 = %q, missing %q", row0, want)
+		}
 	}
 }

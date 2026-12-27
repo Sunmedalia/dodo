@@ -2,6 +2,8 @@ package agent
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"dodo/internal/ui/kit"
@@ -141,7 +143,7 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 
 func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Context) runtime.Cmd {
 	if m.atPopup.open {
-		if cmd, handled := m.handleAtPopupKey(name); handled {
+		if cmd, handled := m.handleAtPopupKey(name, ctx); handled {
 			return cmd
 		}
 	}
@@ -166,19 +168,29 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 		return m.readClipboardImageCmd()
 
 	case "ctrl+o":
-		m.cycleThinkingDisplay(ctx)
-		return nil
+		return m.toggleLatestThinkingCmd(ctx)
 
 	case "ctrl+t":
 		if len(m.depth.plan) > 0 {
+			m.depth.planManualToggle = true
 			m.depth.planExpanded = !m.depth.planExpanded
 		}
 		return nil
 
 	case "ctrl+g":
-		if text, ok := m.composer.Submit(); ok {
+		if !m.turnActive || !m.isNative {
+			return nil
+		}
+		if text, ok := m.composer.PeekSubmit(); ok {
 			m.closeComposerPopups()
 			return m.submitComposerTextWithMode(text, true, ctx)
+		}
+		return nil
+
+	case "enter":
+		if text, ok := m.composer.PeekSubmit(); ok {
+			m.closeComposerPopups()
+			return m.submitComposerTextWithMode(text, false, ctx)
 		}
 		return nil
 
@@ -209,8 +221,13 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 			m.closeComposerPopups()
 			return nil
 		}
+		if m.turnActive {
+			m.depth.lastEscAt = time.Time{}
+			m.setNotice("Cancelled agent turn", kit.ToneWarning, ctx)
+			return m.cancelAgentCmd()
+		}
 		now := m.nowTime()
-		if m.composer.Empty() && !m.turnActive && !m.depth.lastEscAt.IsZero() && now.Sub(m.depth.lastEscAt) <= doubleEscRewindWindow {
+		if !m.depth.lastEscAt.IsZero() && now.Sub(m.depth.lastEscAt) <= doubleEscRewindWindow {
 			m.depth.lastEscAt = time.Time{}
 			m.openRewindPicker()
 			return m.listRewindPointsCmd()
@@ -241,45 +258,38 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 
 func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 	switch name {
-	case "i", "escape":
-		if name == "escape" && m.composer.Empty() && !m.turnActive {
-			now := m.nowTime()
-			if !m.depth.lastEscAt.IsZero() && now.Sub(m.depth.lastEscAt) <= doubleEscRewindWindow {
-				m.depth.lastEscAt = time.Time{}
-				m.composerFocused = true
-				m.composer.Focused = true
-				m.openRewindPicker()
-				return m.listRewindPointsCmd()
-			}
+	case "escape":
+		if m.turnActive {
+			m.depth.lastEscAt = time.Time{}
+			m.setNotice("Cancelled agent turn", kit.ToneWarning, ctx)
+			return m.cancelAgentCmd()
 		}
+		now := m.nowTime()
+		if !m.depth.lastEscAt.IsZero() && now.Sub(m.depth.lastEscAt) <= doubleEscRewindWindow {
+			m.depth.lastEscAt = time.Time{}
+			m.composerFocused = true
+			m.composer.Focused = true
+			m.openRewindPicker()
+			return m.listRewindPointsCmd()
+		}
+		m.depth.lastEscAt = now
+		m.composerFocused = true
+		m.composer.Focused = true
+		return nil
+	case "i":
 		m.composerFocused = true
 		m.composer.Focused = true
 		return nil
 	case "ctrl+o":
-		m.cycleThinkingDisplay(ctx)
-		return nil
+		return m.toggleLatestThinkingCmd(ctx)
 	case "t":
 		m.toggleAllThinkingBlocks(ctx)
 		return nil
-	case "[":
-		if len(m.items) > 0 {
-			if m.selectedItem < 0 {
-				m.selectNearestCollapsible()
-			} else {
-				m.selectedItem = m.stepVisibleItem(m.selectedItem, -1)
-			}
-			m.ensureItemVisible(m.selectedItem)
-		}
+	case "[", "]":
+		m.selectCollapsibleBlock(name)
 		return nil
-	case "]":
-		if len(m.items) > 0 {
-			if m.selectedItem < 0 {
-				m.selectedItem = m.stepVisibleItem(-1, 1)
-			} else {
-				m.selectedItem = m.stepVisibleItem(m.selectedItem, 1)
-			}
-			m.ensureItemVisible(m.selectedItem)
-		}
+	case "{", "}":
+		m.selectCopyTarget(name)
 		return nil
 	case "ctrl+u":
 		m.pageScroll(-1)
@@ -291,77 +301,57 @@ func (m *Model) handleTranscriptKey(name string, ctx pane.Context) runtime.Cmd {
 		m.openSearch()
 		return nil
 	case "up", "k":
-		if len(m.items) == 0 {
-			return nil
-		}
-		next := m.stepVisibleItem(m.selectedItem, -1)
-		if next < 0 || next == m.selectedItem {
-			m.scrollBy(-1)
-		} else {
-			m.selectedItem = next
-			m.ensureItemVisible(m.selectedItem)
-		}
+		m.scrollBy(-1)
 		return nil
 	case "down", "j":
-		if len(m.items) == 0 {
-			return nil
-		}
-		if m.selectedItem < 0 {
-			m.selectNearestCollapsible()
-			if m.selectedItem >= 0 {
-				m.ensureItemVisible(m.selectedItem)
-			}
-			return nil
-		}
-		next := m.stepVisibleItem(m.selectedItem, 1)
-		if next < 0 || next == m.selectedItem {
-			m.scrollBy(1)
-		} else {
-			m.selectedItem = next
-			m.ensureItemVisible(m.selectedItem)
-		}
+		m.scrollBy(1)
 		return nil
 	case "home", "g":
 		m.scrollToTop()
-		if len(m.items) > 0 {
-			m.selectedItem = 0
-		}
 		return nil
 	case "end", "G", "shift+g":
 		m.jumpToLatest()
-		if len(m.items) > 0 {
-			m.selectedItem = len(m.items) - 1
-		}
+		m.selectedTarget = ""
 		return nil
 	case "enter", "space":
+		if strings.HasPrefix(m.selectedTarget, "group:") {
+			m.toggleItemExpanded(m.selectedTarget)
+			return nil
+		}
+		if m.selectedTarget != "" && !strings.HasPrefix(m.selectedTarget, "msg:") && !strings.HasPrefix(m.selectedTarget, "code:") {
+			m.toggleItemExpanded(m.selectedTarget)
+			return nil
+		}
 		if m.selectedItem >= 0 && m.selectedItem < len(m.items) {
 			it := m.items[m.selectedItem]
 			if gs, _, grouped := m.exploratoryGroupRunAt(m.selectedItem); grouped && m.selectedItem == gs {
 				gKey := explorationGroupKey(gs, it)
-				if !m.expandedItems[gKey] {
-					m.toggleItemExpanded(gKey)
-					return nil
-				}
+				m.toggleItemExpanded(gKey)
+				return nil
 			}
 			if it.Kind == "thinking" || it.Kind == "tool" {
 				m.toggleItemExpanded(itemKey(m.selectedItem, it))
 				return nil
 			}
 		}
+		if name == "space" {
+			blocks := m.collapsibleBlockTargets()
+			if len(blocks) > 0 {
+				last := blocks[len(blocks)-1]
+				m.selectedTarget = last.targetID
+				m.selectedItem = last.itemIdx
+				m.toggleItemExpanded(last.targetID)
+			}
+			return nil
+		}
 		m.composerFocused = true
 		m.composer.Focused = true
 		return nil
 	case "y":
-		m.copySelectedTranscriptItem(ctx)
+		m.yankAgentSelection(false, ctx)
 		return nil
 	case "Y", "shift+y":
-		m.copyLatestCodeBlock(ctx)
-		return nil
-	case "{":
-		m.jumpReplyOrCodeBlock(-1)
-		return nil
-	case "}":
-		m.jumpReplyOrCodeBlock(1)
+		m.yankAgentSelection(true, ctx)
 		return nil
 	case "ctrl+c":
 		if m.turnActive {
@@ -433,97 +423,326 @@ func (m *Model) stepVisibleItem(from, dir int) int {
 	return from
 }
 
-func (m *Model) selectNearestCollapsible() {
-	for i := len(m.items) - 1; i >= 0; i-- {
-		if (m.items[i].Kind == "thinking" || m.items[i].Kind == "tool") && m.isItemVisible(i) {
-			m.selectedItem = i
-			return
+type browseTarget struct {
+	targetID string
+	itemIdx  int
+	vRow     int
+}
+
+func (m *Model) collapsibleBlockTargets() []browseTarget {
+	m.ensureLayoutReady()
+	var out []browseTarget
+	for i := range m.cards {
+		if i+1 >= len(m.cardOffsets) {
+			break
 		}
+		base := m.cardOffsets[i]
+		for rIdx, row := range m.cards[i].rows {
+			if row.toggleCard && row.targetID != "" {
+				out = append(out, browseTarget{
+					targetID: row.targetID,
+					itemIdx:  row.itemIdx,
+					vRow:     base + rIdx,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func (m *Model) copyBlockTargets() []browseTarget {
+	m.ensureLayoutReady()
+	var out []browseTarget
+	seen := make(map[string]struct{})
+	for i := range m.cards {
+		if i+1 >= len(m.cardOffsets) {
+			break
+		}
+		base := m.cardOffsets[i]
+		for rIdx, row := range m.cards[i].rows {
+			if strings.HasPrefix(row.targetID, "msg:") || strings.HasPrefix(row.targetID, "code:") {
+				if _, dup := seen[row.targetID]; dup {
+					continue
+				}
+				seen[row.targetID] = struct{}{}
+				out = append(out, browseTarget{
+					targetID: row.targetID,
+					itemIdx:  row.itemIdx,
+					vRow:     base + rIdx,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func (m *Model) selectCollapsibleBlock(key string) {
+	blocks := m.collapsibleBlockTargets()
+	if len(blocks) == 0 {
+		return
+	}
+	cur := -1
+	for i, b := range blocks {
+		if b.targetID == m.selectedTarget {
+			cur = i
+			break
+		}
+	}
+	if cur < 0 {
+		// Start from the most recent collapsible block on either [ or ].
+		cur = len(blocks) - 1
+	} else if key == "[" {
+		cur = max(0, cur-1)
+	} else {
+		cur = min(len(blocks)-1, cur+1)
+	}
+	chosen := blocks[cur]
+	m.selectedTarget = chosen.targetID
+	m.selectedItem = chosen.itemIdx
+	m.ensureRowVisible(chosen.vRow)
+}
+
+func (m *Model) selectCopyTarget(key string) {
+	targets := m.copyBlockTargets()
+	if len(targets) == 0 {
+		return
+	}
+	cur := -1
+	for i, t := range targets {
+		if t.targetID == m.selectedTarget {
+			cur = i
+			break
+		}
+	}
+	if cur < 0 {
+		cur = len(targets) - 1
+	} else if key == "{" {
+		cur = max(0, cur-1)
+	} else {
+		cur = min(len(targets)-1, cur+1)
+	}
+	chosen := targets[cur]
+	m.selectedTarget = chosen.targetID
+	m.selectedItem = chosen.itemIdx
+	m.ensureRowVisible(chosen.vRow)
+}
+
+func (m *Model) selectNearestCollapsible() {
+	blocks := m.collapsibleBlockTargets()
+	if len(blocks) > 0 {
+		last := blocks[len(blocks)-1]
+		m.selectedTarget = last.targetID
+		m.selectedItem = last.itemIdx
+		return
 	}
 	for i := len(m.items) - 1; i >= 0; i-- {
 		if m.isItemVisible(i) {
 			m.selectedItem = i
+			m.selectedTarget = itemKey(i, m.items[i])
+			if m.items[i].Kind == "assistant" {
+				m.selectedTarget = "msg:" + m.selectedTarget
+			}
 			return
 		}
 	}
 }
 
-func (m *Model) copySelectedTranscriptItem(ctx pane.Context) {
-	if len(m.items) == 0 {
-		return
+func (m *Model) copyCodeByTarget(codeTarget string, ctx pane.Context) bool {
+	if !strings.HasPrefix(codeTarget, "code:") {
+		return false
 	}
-	idx := m.selectedItem
-	if idx < 0 || idx >= len(m.items) {
-		idx = len(m.items) - 1
+	rest := strings.TrimPrefix(codeTarget, "code:")
+	colon := strings.LastIndex(rest, ":")
+	if colon <= 0 {
+		return false
 	}
-	it := m.items[idx]
-	text := it.Text
-	if text == "" {
-		text = it.Detail
+	key := rest[:colon]
+	idx, err := strconv.Atoi(rest[colon+1:])
+	if err != nil || idx < 0 {
+		return false
 	}
-	if text == "" {
-		text = it.Summary
-	}
-	if text == "" {
-		return
-	}
-	if ctx.CopyText != nil {
-		ctx.CopyText(text)
-	}
-	m.setNotice("Copied transcript item", kit.ToneSuccess, ctx)
-}
-
-func (m *Model) copyLatestCodeBlock(ctx pane.Context) {
-	if len(m.items) == 0 {
-		return
-	}
-	start := m.selectedItem
-	if start < 0 || start >= len(m.items) {
-		start = len(m.items) - 1
-	}
-	for i := start; i >= 0; i-- {
-		blocks := extractMarkdownCodeBlocks(m.items[i].Text)
-		if len(blocks) > 0 {
-			code := blocks[len(blocks)-1]
+	for i, it := range m.items {
+		if itemKey(i, it) != key || it.Kind != "assistant" {
+			continue
+		}
+		blocks := extractMarkdownCodeBlocks(it.Text)
+		if idx < len(blocks) && blocks[idx] != "" {
 			if ctx.CopyText != nil {
-				ctx.CopyText(code)
+				ctx.CopyText(blocks[idx])
 			}
 			m.setNotice("Copied code block", kit.ToneSuccess, ctx)
-			return
+			return true
 		}
+		break
 	}
-	for i := len(m.items) - 1; i > start; i-- {
-		blocks := extractMarkdownCodeBlocks(m.items[i].Text)
-		if len(blocks) > 0 {
-			code := blocks[len(blocks)-1]
-			if ctx.CopyText != nil {
-				ctx.CopyText(code)
-			}
-			m.setNotice("Copied code block", kit.ToneSuccess, ctx)
-			return
-		}
-	}
-	m.setNotice("No code block in transcript", kit.ToneNeutral, ctx)
+	return false
 }
 
-func (m *Model) jumpReplyOrCodeBlock(dir int) {
-	if len(m.items) == 0 || dir == 0 {
+func (m *Model) yankAgentSelection(codeOnly bool, ctx pane.Context) {
+	if len(m.items) == 0 {
+		m.setNotice("Nothing to copy yet", kit.ToneNeutral, ctx)
 		return
 	}
-	cur := m.selectedItem
-	if cur < 0 {
-		if dir < 0 {
-			cur = len(m.items)
+	// 1. Direct code-block selection ("code:<key>:<idx>"): both y and Y copy that exact block.
+	if m.copyCodeByTarget(m.selectedTarget, ctx) {
+		return
+	}
+
+	isSelectedMsg := strings.HasPrefix(m.selectedTarget, "msg:")
+	selectedMsgKey := strings.TrimPrefix(m.selectedTarget, "msg:")
+
+	if codeOnly {
+		if isSelectedMsg {
+			for i, it := range m.items {
+				if itemKey(i, it) == selectedMsgKey && it.Kind == "assistant" {
+					blocks := extractMarkdownCodeBlocks(it.Text)
+					if len(blocks) > 0 && blocks[len(blocks)-1] != "" {
+						if ctx.CopyText != nil {
+							ctx.CopyText(blocks[len(blocks)-1])
+						}
+						m.setNotice("Copied code block", kit.ToneSuccess, ctx)
+						return
+					}
+					m.setNotice("No code block in selected reply", kit.ToneNeutral, ctx)
+					return
+				}
+			}
+		}
+		if m.selectedTarget == "" && !m.followBottom && m.copyCodeByTarget(m.visibleCodeTarget, ctx) {
+			return
+		}
+		for i := len(m.items) - 1; i >= 0; i-- {
+			if m.items[i].Kind != "assistant" {
+				continue
+			}
+			blocks := extractMarkdownCodeBlocks(m.items[i].Text)
+			if len(blocks) > 0 && blocks[len(blocks)-1] != "" {
+				if ctx.CopyText != nil {
+					ctx.CopyText(blocks[len(blocks)-1])
+				}
+				m.setNotice("Copied code block", kit.ToneSuccess, ctx)
+				return
+			}
+		}
+		m.setNotice("No code block found to copy", kit.ToneNeutral, ctx)
+		return
+	}
+
+	// Plain 'y': inspect selected target first.
+	if m.selectedTarget != "" {
+		if isSelectedMsg {
+			for i, it := range m.items {
+				if itemKey(i, it) == selectedMsgKey && it.Kind == "assistant" && strings.TrimSpace(it.Text) != "" {
+					if ctx.CopyText != nil {
+						ctx.CopyText(strings.TrimSpace(it.Text))
+					}
+					m.setNotice("Copied assistant reply", kit.ToneSuccess, ctx)
+					return
+				}
+			}
+		} else if strings.HasPrefix(m.selectedTarget, "group:") {
+			firstKey := strings.TrimPrefix(m.selectedTarget, "group:")
+			for i, it := range m.items {
+				if itemKey(i, it) != firstKey {
+					continue
+				}
+				gs, ge, grouped := m.exploratoryGroupRunAt(i)
+				if grouped {
+					var titles []string
+					for j := gs; j <= ge; j++ {
+						if !isExploratoryTool(m.items[j]) {
+							continue
+						}
+						t := strings.TrimSpace(m.items[j].Title)
+						if t == "" {
+							t = strings.TrimSpace(m.items[j].ToolName)
+						}
+						if t != "" {
+							titles = append(titles, t)
+						}
+					}
+					if len(titles) > 0 {
+						if ctx.CopyText != nil {
+							ctx.CopyText(strings.Join(titles, "\n"))
+						}
+						m.setNotice("Copied explored summary", kit.ToneSuccess, ctx)
+						return
+					}
+				}
+				break
+			}
 		} else {
-			cur = -1
+			for i, it := range m.items {
+				if itemKey(i, it) != m.selectedTarget {
+					continue
+				}
+				switch it.Kind {
+				case "assistant":
+					if s := strings.TrimSpace(it.Text); s != "" {
+						if ctx.CopyText != nil {
+							ctx.CopyText(s)
+						}
+						m.setNotice("Copied assistant reply", kit.ToneSuccess, ctx)
+						return
+					}
+				case "thinking":
+					if s := strings.TrimSpace(it.Text); s != "" {
+						if ctx.CopyText != nil {
+							ctx.CopyText(s)
+						}
+						m.setNotice("Copied thinking block", kit.ToneSuccess, ctx)
+						return
+					}
+				case "tool":
+					var parts []string
+					if s := strings.TrimSpace(it.Title); s != "" {
+						parts = append(parts, s)
+					}
+					if s := strings.TrimSpace(it.Args); s != "" {
+						parts = append(parts, s)
+					}
+					detail := strings.TrimSpace(it.Detail)
+					if detail == "" {
+						detail = strings.TrimSpace(it.Text)
+					}
+					if detail != "" {
+						parts = append(parts, detail)
+					} else if s := strings.TrimSpace(it.Summary); s != "" {
+						parts = append(parts, s)
+					}
+					if len(parts) > 0 {
+						if ctx.CopyText != nil {
+							ctx.CopyText(strings.Join(parts, "\n"))
+						}
+						m.setNotice("Copied tool output", kit.ToneSuccess, ctx)
+						return
+					}
+				}
+			}
 		}
 	}
-	for i := cur + dir; i >= 0 && i < len(m.items); i += dir {
+
+	// Unselected fallback: when scrolled up prefer visible assistant reply, else latest assistant reply.
+	if !m.followBottom && m.visibleAssistantID != "" {
+		for i, it := range m.items {
+			if itemKey(i, it) == m.visibleAssistantID && it.Kind == "assistant" && strings.TrimSpace(it.Text) != "" {
+				if ctx.CopyText != nil {
+					ctx.CopyText(strings.TrimSpace(it.Text))
+				}
+				m.setNotice("Copied assistant reply", kit.ToneSuccess, ctx)
+				return
+			}
+		}
+	}
+	for i := len(m.items) - 1; i >= 0; i-- {
 		it := m.items[i]
-		if it.Kind == "assistant" || len(extractMarkdownCodeBlocks(it.Text)) > 0 {
-			m.selectedItem = i
-			m.ensureItemVisible(i)
+		if it.Kind == "assistant" && strings.TrimSpace(it.Text) != "" {
+			if ctx.CopyText != nil {
+				ctx.CopyText(strings.TrimSpace(it.Text))
+			}
+			m.setNotice("Copied assistant reply", kit.ToneSuccess, ctx)
 			return
 		}
 	}
+	m.setNotice("Nothing to copy yet", kit.ToneNeutral, ctx)
 }

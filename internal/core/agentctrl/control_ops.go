@@ -143,6 +143,7 @@ func BuildTranscriptSnapshot(ag *AgentController, daemonID string, wsID, paneID 
 		}
 		goalInfo = &appport.GoalModeInfo{
 			Objective:       snap.Goal.Config.Objective,
+			VerifyCmd:       snap.Goal.Config.VerifyCmd,
 			Status:          string(snap.Goal.Status),
 			Summary:         snap.Goal.Summary,
 			BlockerReason:   snap.Goal.BlockerReason,
@@ -168,8 +169,11 @@ func BuildTranscriptSnapshot(ag *AgentController, daemonID string, wsID, paneID 
 			Prompt:        snap.Loop.Config.Prompt,
 			Kind:          string(snap.Loop.Config.Kind),
 			Interval:      interval,
+			UntilCmd:      snap.Loop.Config.UntilCmd,
+			UntilMatch:    snap.Loop.Config.UntilMatch,
 			Status:        string(snap.Loop.Status),
 			LastOutcome:   snap.Loop.LastOutcome,
+			LastError:     snap.Loop.LastError,
 			Iteration:     snap.Loop.Iteration,
 			MaxIterations: snap.Loop.Config.MaxIterations,
 			Active:        snap.Loop.IsActive(),
@@ -306,10 +310,25 @@ func ExecuteOp(ctx context.Context, ag *AgentController, wsID, paneID int, req O
 		if strings.TrimSpace(req.Value) == "" {
 			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, "queue prompt is required")
 		}
-		if err := ag.Queue(req.Value, nil, req.FollowUp); err != nil {
+		var refs []string
+		if req.RunMode != nil && len(req.RunMode.FocusPaths) > 0 {
+			refs = append([]string(nil), req.RunMode.FocusPaths...)
+		}
+		if err := ag.Queue(req.Value, refs, req.FollowUp); err != nil {
 			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 		resp.Message = "queued"
+	case "take_draft":
+		resp.Message = ag.TakeDraft()
+	case "thinking_display":
+		if err := ag.SetThinkingDisplay(strings.TrimSpace(req.Value)); err != nil {
+			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+		}
+		resp.Message = ag.Snapshot().ThinkingDisplay
+	case "toggle_latest_thinking":
+		if ag.ToggleLatestThinking() {
+			resp.Message = "toggled"
+		}
 	case "clear":
 		if err := ag.Clear(); err != nil {
 			return OpResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())

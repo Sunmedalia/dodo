@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -13,6 +14,26 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/textutil"
 )
+
+func uniqueHookCommandsSummary(entries []config.RemovedHookEntry) string {
+	var cmds []string
+	seen := map[string]bool{}
+	for _, e := range entries {
+		c := strings.TrimSpace(e.Command)
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		cmds = append(cmds, c)
+	}
+	if len(cmds) == 0 {
+		return ""
+	}
+	if len(cmds) == 1 {
+		return cmds[0]
+	}
+	return fmt.Sprintf("%s (+%d more)", cmds[0], len(cmds)-1)
+}
 
 func collectExternalHarnessInfos(root string, extraPaths []string) []appport.EcosystemExternalHarnessInfo {
 	var out []appport.EcosystemExternalHarnessInfo
@@ -35,7 +56,7 @@ func collectExternalHarnessInfos(root string, extraPaths []string) []appport.Eco
 			ExtraPaths: extraPaths,
 		})
 		for _, st := range statuses {
-			out = append(out, appport.EcosystemExternalHarnessInfo{
+			info := appport.EcosystemExternalHarnessInfo{
 				ID:           st.ID,
 				Name:         st.Name,
 				Scope:        sc.name,
@@ -48,7 +69,17 @@ func collectExternalHarnessInfos(root string, extraPaths []string) []appport.Eco
 				HookIssues:   append([]string(nil), st.HookIssues...),
 				SettingsPath: st.SettingsPath,
 				Note:         st.Note,
-			})
+			}
+			if st.SupportsHook && st.Hooked && st.SettingsPath != "" {
+				if plan, err := config.PlanUninstallExternalHook(st.ID, st.SettingsPath); err == nil {
+					info.UninstallRemoved = plan.Removed
+					info.UninstallEvents = append([]string(nil), plan.RemovedEvents...)
+					info.UninstallCommand = uniqueHookCommandsSummary(plan.RemovedEntries)
+					info.UninstallPreservedUser = plan.PreservedUser
+					info.UninstallSkippedCombined = plan.SkippedCombined
+				}
+			}
+			out = append(out, info)
 		}
 	}
 	return out
@@ -77,7 +108,7 @@ func reconcileDefaultAfterProviderChange(na *config.NativeAgentConfig, deletedPr
 	}
 }
 
-func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.EcosystemMutationRequest, cfg config.Config, next *config.Config) (bool, error) {
+func (s *WorkbenchDomainService) mutateEcosystemExtended(ctx context.Context, op string, req appport.EcosystemMutationRequest, cfg config.Config, next *config.Config) (bool, error) {
 	if handled, err := s.mutateEcosystemPrefsOrBulk(op, req, cfg, next); handled {
 		return true, err
 	}
@@ -134,13 +165,19 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		target := next.NativeAgent.Hooks[req.Index]
 		updated := target
 		updated.Event = ev
-		updated.MatchTool = strings.TrimSpace(req.Secondary)
+		matchTool := strings.TrimSpace(req.Secondary)
+		if matchTool == "*" {
+			matchTool = ""
+		}
+		updated.MatchTool = matchTool
 		updated.Command = cmdStr
 		updated.Args = args
-		if req.Tertiary != "" {
-			if sec, err := strconv.Atoi(strings.TrimSpace(req.Tertiary)); err == nil && sec >= 0 && sec <= 120 {
-				updated.TimeoutSec = sec
+		if rawTO := strings.TrimSpace(req.Tertiary); rawTO != "" {
+			sec, err := strconv.Atoi(rawTO)
+			if err != nil || sec < 0 || sec > 120 {
+				return true, appport.NewError(appport.CodeInvalidArgument, "hook timeout must be an integer between 0 and 120 seconds")
 			}
+			updated.TimeoutSec = sec
 		}
 		if cfg.FilePath != "" {
 			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
@@ -161,79 +198,8 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		next.NativeAgent.Hooks = hooks
 		return true, nil
 
-	case "upsert_mcp":
-		id := strings.TrimSpace(req.Key)
-		if id == "" {
-			return true, appport.NewError(appport.CodeInvalidArgument, "MCP server id is required")
-		}
-		transport := strings.ToLower(strings.TrimSpace(req.Secondary))
-		if transport != "http" {
-			transport = "stdio"
-		}
-		srv := next.NativeAgent.MCPServers[id]
-		srv.Transport = transport
-		if transport == "http" {
-			srv.URL = strings.TrimSpace(req.Value)
-			srv.Command = ""
-			srv.Args = nil
-		} else {
-			srv.Command = strings.TrimSpace(req.Value)
-			srv.Args = append([]string(nil), req.Args...)
-			srv.URL = ""
-		}
-		if strings.TrimSpace(req.Value) == "" {
-			return true, appport.NewError(appport.CodeInvalidArgument, "command or URL is required")
-		}
-		if req.EnvSet {
-			srv.Env = mergeRedactedMapUpdate(srv.Env, req.Env)
-		}
-		if req.HeadersSet {
-			srv.Headers = mergeRedactedMapUpdate(srv.Headers, req.Headers)
-		}
-		if req.IntVal >= 0 && req.IntVal <= 300 && (req.IntVal > 0 || req.EnvSet || req.HeadersSet) {
-			srv.TimeoutSec = req.IntVal
-		}
-		if cfg.FilePath != "" {
-			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				cp := make(map[string]config.MCPServerConfig, len(na.MCPServers)+1)
-				maps.Copy(cp, na.MCPServers)
-				cp[id] = srv
-				na.MCPServers = cp
-				return nil
-			}); err != nil {
-				return true, err
-			}
-		}
-		cp := make(map[string]config.MCPServerConfig, len(next.NativeAgent.MCPServers)+1)
-		maps.Copy(cp, next.NativeAgent.MCPServers)
-		cp[id] = srv
-		next.NativeAgent.MCPServers = cp
-		return true, nil
-
-	case "delete_mcp":
-		id := strings.TrimSpace(req.Key)
-		if id == "" {
-			return true, appport.NewError(appport.CodeInvalidArgument, "MCP server id is required")
-		}
-		if cfg.FilePath != "" {
-			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				if _, ok := na.MCPServers[id]; !ok {
-					return appport.NewError(appport.CodeNotFound, "global MCP server not found: "+id)
-				}
-				cp := make(map[string]config.MCPServerConfig, len(na.MCPServers))
-				maps.Copy(cp, na.MCPServers)
-				delete(cp, id)
-				na.MCPServers = cp
-				return nil
-			}); err != nil {
-				return true, err
-			}
-		}
-		cp := make(map[string]config.MCPServerConfig, len(next.NativeAgent.MCPServers))
-		maps.Copy(cp, next.NativeAgent.MCPServers)
-		delete(cp, id)
-		next.NativeAgent.MCPServers = cp
-		return true, nil
+	case "upsert_mcp", "delete_mcp", "set_mcp_secret", "delete_mcp_secret", "rebind_mcp_secrets", "clear_mcp_secrets":
+		return true, s.mutateMCP(ctx, op, req, cfg, next)
 
 	case "set_skills_compat":
 		v := req.BoolVal
@@ -335,6 +301,11 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(op string, req appport.
 		sb := strings.ToLower(strings.TrimSpace(req.Value))
 		if sb != "" && sb != "file" && sb != "keychain" {
 			return true, appport.NewError(appport.CodeInvalidArgument, "secretBackend must be file or keychain")
+		}
+		if sb == "keychain" {
+			if avail, detail := config.KeychainAvailable(); !avail {
+				return true, appport.NewError(appport.CodeInvalidArgument, "keychain unavailable: "+detail)
+			}
 		}
 		if cfg.FilePath != "" {
 			if err := config.SaveSecretBackend(cfg.FilePath, sb); err != nil {

@@ -113,8 +113,15 @@ func (m *Model) renderTopBar(c *render.Canvas, rect layout.Rect, th theme.Theme,
 	}
 
 	// Right action buttons.
-	rightEdge = m.drawBtn(c, rightEdge, leftX, rect.Y, "× Clear", kit.ToneError, false, m.btnID("clear"), th, ctx)
-	rightEdge = m.drawBtn(c, rightEdge-1, leftX, rect.Y, "n:New", kit.ToneAccent, false, m.btnID("new"), th, ctx)
+	if len(m.messages) > 0 {
+		rightEdge = m.drawBtn(c, rightEdge, leftX, rect.Y, "× Clear", kit.ToneError, false, m.btnID("clear"), th, ctx) - 1
+	}
+	rightEdge = m.drawBtn(c, rightEdge, leftX, rect.Y, "n:New", kit.ToneAccent, false, m.btnID("new"), th, ctx)
+	scopeLbl := "w:This WS"
+	if m.allWorkspaces {
+		scopeLbl = "w:All WS"
+	}
+	rightEdge = m.drawBtn(c, rightEdge-1, leftX, rect.Y, scopeLbl, kit.ToneNeutral, !m.allWorkspaces, m.btnID("scope"), th, ctx)
 	if m.unread > 0 {
 		rightEdge = m.drawBtn(c, rightEdge-1, leftX, rect.Y, "A:ReadAll", kit.ToneSuccess, false, m.btnID("ack_all"), th, ctx)
 	}
@@ -166,6 +173,15 @@ func (m *Model) renderSearchBar(c *render.Canvas, rect layout.Rect, th theme.The
 		return
 	}
 	x += kit.DrawStatusChip(c, x, rect.Y, endX-x, "/", "SEARCH", kit.ToneAccent, th) + 1
+	countLbl := fmt.Sprintf("%d matches", len(m.filtered))
+	if len(m.filtered) == 1 {
+		countLbl = "1 match"
+	}
+	cw := render.MeasureWidth(countLbl)
+	if endX-x > cw+10 {
+		c.DrawText(endX-cw, rect.Y, cw, countLbl, st.Foreground(th.TextMuted))
+		endX -= cw + 2
+	}
 	val := m.searchQuery
 	if m.searchEditing {
 		val = string(m.searchRunes)

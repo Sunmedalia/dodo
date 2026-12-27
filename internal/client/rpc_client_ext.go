@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"slices"
 
 	"dodo/internal/appport"
 	"dodo/internal/daemon"
@@ -9,6 +10,7 @@ import (
 
 var (
 	_ appport.AgentAdvancedPort = (*RPCClient)(nil)
+	_ appport.AgentParityPort   = (*RPCClient)(nil)
 	_ appport.SurfaceDragPort   = (*RPCClient)(nil)
 )
 
@@ -82,6 +84,32 @@ func (c *RPCClient) MCPStatus(ctx context.Context, target string) ([]appport.MCP
 
 func (c *RPCClient) ReconnectMCPServer(ctx context.Context, target, serverID string) (appport.AgentActionResult, error) {
 	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "mcp_reconnect", Value: serverID})
+}
+
+// --- AgentParityPort ---
+
+func (c *RPCClient) QueuePromptWithFocus(ctx context.Context, target, prompt string, focusPaths []string, followUp bool) (appport.AgentActionResult, error) {
+	req := daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp}
+	if len(focusPaths) > 0 {
+		req.RunMode = &appport.AgentRunModeRequest{FocusPaths: slices.Clone(focusPaths)}
+	}
+	return c.agentAction(ctx, req)
+}
+
+func (c *RPCClient) TakeDraft(ctx context.Context, target string) (string, error) {
+	res, err := c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "take_draft"})
+	if err != nil {
+		return "", err
+	}
+	return res.Message, nil
+}
+
+func (c *RPCClient) SetThinkingDisplay(ctx context.Context, target, mode string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "thinking_display", Value: mode})
+}
+
+func (c *RPCClient) ToggleLatestThinking(ctx context.Context, target string) (appport.AgentActionResult, error) {
+	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "toggle_latest_thinking"})
 }
 
 // --- SurfaceDragPort ---
