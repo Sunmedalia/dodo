@@ -51,10 +51,10 @@ func (m *WorkbenchModel) renderTopBarAlertPills(c *render.Canvas, hm *render.Hit
 	perms, running, done, _ := m.globalLiveCounts()
 	recent := m.activeRecentDone()
 
-	drawPill := func(id, lbl string, tone kit.BadgeTone) {
+	drawPillWithMargin := func(id, lbl string, tone kit.BadgeTone, minMargin int) bool {
 		w := kit.MeasureButton(lbl)
-		if rightX-w-1 <= leftBound+8 {
-			return
+		if rightX-w-1 <= leftBound+minMargin {
+			return false
 		}
 		rightX -= w
 		hovered := m.hoverHitID == id
@@ -73,6 +73,36 @@ func (m *WorkbenchModel) renderTopBarAlertPills(c *render.Canvas, hm *render.Hit
 		if hm != nil {
 			hm.Add(render.HitTarget{Rect: layout.Rect{X: rightX, Y: rect.Y, W: w, H: 1}, Kind: render.HitStatusPill, ID: id, ZIndex: 11})
 		}
+		return true
+	}
+	drawPill := func(id, lbl string, tone kit.BadgeTone) bool {
+		return drawPillWithMargin(id, lbl, tone, 8)
+	}
+
+	// When the bottom StatusBar is collapsed with the sidebar, prioritize active
+	// input-mode safety warnings (SYNC / LOCKED) and config errors in the TopBar
+	// before informational pills so keystroke broadcast/lock is never hidden on
+	// constrained layouts, while keeping row H-1 unobstructed.
+	if !m.showStatusBar() {
+		if tab := m.store.ActiveTab(); tab != nil && tab.SyncInput {
+			if !drawPill("status:sync_input", m.asciiGlyph("⇄ SYNC", "SYNC"), kit.ToneWarning) {
+				drawPillWithMargin("status:sync_input", "SYNC", kit.ToneWarning, 2)
+			}
+		}
+		if m.isTermLockActive() {
+			lockLbl := "LOCKED"
+			if m.keys != nil && m.keys.lockChord != "" {
+				lockLbl = "LOCKED · " + m.keys.lockChord
+			}
+			if !drawPill("status:lock", lockLbl, kit.ToneWarning) {
+				drawPillWithMargin("status:lock", "LOCK", kit.ToneWarning, 2)
+			}
+		}
+		if m.themeState.configErr != "" {
+			if !drawPill("status:config_err", m.asciiGlyph("⚠ Config error", "! Config error"), kit.ToneError) {
+				drawPillWithMargin("status:config_err", m.asciiGlyph("⚠ Cfg", "! Cfg"), kit.ToneError, 2)
+			}
+		}
 	}
 
 	if m.ops.inboxUnread > 0 {
@@ -89,24 +119,9 @@ func (m *WorkbenchModel) renderTopBarAlertPills(c *render.Canvas, hm *render.Hit
 	if perms > 0 {
 		drawPill("topbar:perms", fmt.Sprintf("%s %d", m.asciiGlyph("⚠", "!"), perms), kit.ToneWarning)
 	}
-	// When the bottom StatusBar is collapsed with the sidebar, host indefinite
-	// mode/alert pills in the TopBar so they never obscure bottom-row pane input.
 	if !m.showStatusBar() {
-		if m.themeState.configErr != "" {
-			drawPill("status:config_err", m.asciiGlyph("⚠ Config error", "! Config error"), kit.ToneError)
-		}
 		if retLbl := m.paneReturnLabel(); retLbl != "" {
 			drawPill("status:return", retLbl, kit.ToneAccent)
-		}
-		if tab := m.store.ActiveTab(); tab != nil && tab.SyncInput {
-			drawPill("status:sync_input", m.asciiGlyph("⇄ SYNC", "SYNC"), kit.ToneWarning)
-		}
-		if m.isTermLockActive() {
-			lockLbl := "LOCKED"
-			if m.keys != nil && m.keys.lockChord != "" {
-				lockLbl = "LOCKED · " + m.keys.lockChord
-			}
-			drawPill("status:lock", lockLbl, kit.ToneWarning)
 		}
 	}
 	return rightX

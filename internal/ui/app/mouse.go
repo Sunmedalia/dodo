@@ -294,9 +294,6 @@ func (m *WorkbenchModel) handleMouse(msg runtime.MouseMsg) runtime.Cmd {
 		if ok && m.isShellOwnedHit(target) {
 			return nil
 		}
-		if target, ok := m.hits.Hit(x, y); ok && m.isShellOwnedHit(target) {
-			return nil
-		}
 		if uid := m.paneUIDAtPoint(x, y); uid != "" {
 			return m.forwardToPaneUID(uid, msg)
 		}

@@ -329,6 +329,11 @@ func (m *WorkbenchModel) renderTransientStatusBar(c *render.Canvas, hm *render.H
 			ZIndex: zIndex - 1,
 		})
 	}
+	// Hide visible hardware cursor when it sits on the covered bottom row while
+	// keeping the logical IME anchor coordinates intact.
+	if ax, ay, ok := c.IMEAnchor(); ok && rect.Contains(ax, ay) {
+		c.SetHiddenIMEAnchor(ax, ay)
+	}
 	sb.Render(c, hm, rect, m.theme)
 }
 

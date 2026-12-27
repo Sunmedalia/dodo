@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
 	"dodo/internal/ui/runtime"
@@ -1036,8 +1037,15 @@ func TestSidebarCollapseHidesBottomMenuAndBranchAndReclaimsHeight(t *testing.T) 
 	}
 
 	// 9. Resizing terminal to H==2 while collapsed computes bodyRect.H==1 (not raw H==2).
+	resizesBeforeTiny := len(recs["pn_agent"].resizes)
 	h.Resize(surfW, 2)
 	h.Send(runtime.ResizeMsg{Width: surfW, Height: 2})
+	if len(recs["pn_agent"].resizes) <= resizesBeforeTiny {
+		t.Fatal("expected collapsed H==2 ResizeMsg to route through syncPaneGeometries")
+	}
+	if gotH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]; gotH != 1 {
+		t.Fatalf("expected collapsed H==2 pane ResizeMsg height=1, got %d", gotH)
+	}
 	h.Draw()
 	if m.mainRect.H != 1 {
 		t.Fatalf("expected collapsed H==2 terminal to yield mainRect.H==1, got %+v", m.mainRect)
@@ -1060,5 +1068,61 @@ func TestSidebarCollapseHidesBottomMenuAndBranchAndReclaimsHeight(t *testing.T) 
 	if m.Store().SidebarOpen || m.statusBarRect.H != 0 || m.mainRect.H != openMainH+1 {
 		t.Fatalf("expected second ^B e to collapse both sidebar and bottom bar: open=%v statusBar=%+v mainH=%d",
 			m.Store().SidebarOpen, m.statusBarRect, m.mainRect.H)
+	}
+
+	// 11. Transient bottom overlay hides visible hardware cursor on row H-1 while preserving IME coordinates.
+	canvas := render.NewCanvas(h.Surface())
+	canvas.SetIMEAnchor(5, botY)
+	m.pushToast(kit.ToastInfo, "", "Cursor covered")
+	m.renderTransientStatusBar(canvas.Sub(layout.Rect{X: 0, Y: botY, W: surfW, H: 1}), nil, layout.Rect{X: 0, Y: botY, W: surfW, H: 1}, 140)
+	if _, _, vis := canvas.IMEAnchor(); vis {
+		t.Fatal("expected transient overlay covering row H-1 to hide visible hardware cursor")
+	}
+	if ax, ay, set, hidden, _ := canvas.IMEAnchorFull(); !set || !hidden || ax != 5 || ay != botY {
+		t.Fatalf("expected hidden IME anchor preserved at (5,%d), got (%d,%d,set=%v,hidden=%v)", botY, ax, ay, set, hidden)
+	}
+	m.toasts.Clear()
+
+	// 12. Constrained collapsed TopBar prioritizes active SYNC warning over informational pills.
+	m.ops.inboxUnread = 9
+	m.unreadDone["pn_files"] = "Files"
+	m.themeState.configErr = "bad config"
+	m.attention.paneReturn = &paneReturnState{fromUID: "pn_files", fromLabel: "VeryLongReturnDestinationName"}
+	snapSync := m.Store().Snapshot
+	snapSync.Workspaces = append([]appport.WorkspaceInfo(nil), snapSync.Workspaces...)
+	snapSync.Workspaces[0].Tabs = append([]appport.TabInfo(nil), snapSync.Workspaces[0].Tabs...)
+	snapSync.Workspaces[0].Tabs[0].SyncInput = true
+	snapSync.Version++
+	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snapSync})
+	h.Resize(48, surfH)
+	h.Send(runtime.ResizeMsg{Width: 48, Height: surfH})
+	h.Draw()
+	if !strings.Contains(h.RowText(0), "SYNC") {
+		t.Fatalf("expected constrained collapsed TopBar to preserve active SYNC warning, got %q", h.RowText(0))
+	}
+	h.Resize(surfW, surfH)
+	h.Send(runtime.ResizeMsg{Width: surfW, Height: surfH})
+	m.ops.inboxUnread = 0
+	m.themeState.configErr = ""
+	m.attention.paneReturn = nil
+	delete(m.unreadDone, "pn_files")
+
+	// 13. Reconnect banner appearing & disappearing via ReconnectStateMsg immediately resyncs pane sizes.
+	m.opts.ModeLabel = "v2/client"
+	resizesBeforeReconn := len(recs["pn_agent"].resizes)
+	h.Send(store.ReconnectStateMsg{State: store.ConnReconnecting, Attempt: 1})
+	h.Draw()
+	if len(recs["pn_agent"].resizes) <= resizesBeforeReconn {
+		t.Fatal("expected ReconnectStateMsg showing banner to sync pane geometries")
+	}
+	reconnH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]
+	resizesBeforeRecov := len(recs["pn_agent"].resizes)
+	h.Send(store.ReconnectStateMsg{State: store.ConnConnected})
+	h.Draw()
+	if len(recs["pn_agent"].resizes) <= resizesBeforeRecov {
+		t.Fatal("expected ReconnectStateMsg hiding banner to resync pane geometries")
+	}
+	if recovH := recs["pn_agent"].resizes[len(recs["pn_agent"].resizes)-1][1]; recovH != reconnH+1 {
+		t.Fatalf("expected recovery ResizeMsg height=%d (reconnH+1), got %d", reconnH+1, recovH)
 	}
 }
