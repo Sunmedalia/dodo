@@ -92,6 +92,9 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		if newW <= 10 {
 			m.membersPref = -1
 			m.railFilterFocus = false
+			if m.focus == focusMembers {
+				m.focus = focusTimeline
+			}
 			m.draggingRail = false
 		} else {
 			m.railWidth = max(railMinWidth, min(railMaxWidth, newW))
@@ -139,9 +142,15 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 				m.openMemberContextMenu(ma.member, x, y)
 				return nil
 			}
-			if ta, isTL := target.Data.(timelineHitAction); isTL && ta.msg.Code != "" {
-				m.openMessageContextMenu(ta.msg, x, y)
-				return nil
+			if ta, isTL := target.Data.(timelineHitAction); isTL {
+				msg := ta.msg
+				if msg.Code == "" && ta.msgIdx >= 0 && ta.msgIdx < len(m.filtered) {
+					msg = m.filtered[ta.msgIdx]
+				}
+				if msg.Code != "" {
+					m.openMessageContextMenu(msg, x, y)
+					return nil
+				}
 			}
 		}
 		return nil
@@ -160,12 +169,24 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	}
 
 	if target, ok := m.hits.Hit(x, y); ok {
+		if target.ID == m.btnID("popup_box") {
+			return nil
+		}
+		if idx, ok := target.Data.(int); ok && m.popupOpen && idx >= 0 && idx < len(m.popupItems) {
+			return m.acceptPopupItem(m.popupItems[idx], ctx)
+		}
+		m.popupOpen = false
 		if ta, isTL := target.Data.(timelineHitAction); isTL {
 			return m.handleTimelineHit(ta, x, y, ctx)
 		}
 		if ma, isMem := target.Data.(memberHitAction); isMem {
 			m.focus = focusMembers
 			m.composer.Focused = false
+			m.railFilterFocus = false
+			if target.Index >= 0 {
+				m.memberList.SetCount(len(m.filteredRailMembers()))
+				m.memberList.Selection = min(target.Index, max(0, len(m.filteredRailMembers())-1))
+			}
 			return m.handleMemberHit(ma, x, y, ctx)
 		}
 		switch target.ID {
@@ -226,6 +247,9 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 		case m.btnID("jump_latest"):
 			m.followBottom = true
 			m.timelineScroll = m.lastTimelineMaxOff
+			if len(m.filtered) > 0 {
+				m.selectedMsg = len(m.filtered) - 1
+			}
 		case m.btnID("scope_round"):
 			return m.openRoundsPickerModalCmd()
 		case m.btnID("welcome_add"):
@@ -272,12 +296,10 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 			m.railFilterFocus = false
 			m.memberList.SetCount(len(m.filteredRailMembers()))
 		}
-		if idx, ok := target.Data.(int); ok && m.popupOpen && idx >= 0 && idx < len(m.popupItems) {
-			return m.acceptPopupItem(m.popupItems[idx], ctx)
-		}
 		return nil
 	}
 
+	m.popupOpen = false
 	if m.timelineRect.Contains(x, y) {
 		m.focus = focusTimeline
 		m.composer.Focused = false
@@ -285,6 +307,7 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 	} else if m.membersRect.Contains(x, y) {
 		m.focus = focusMembers
 		m.composer.Focused = false
+		m.railFilterFocus = false
 	}
 	return nil
 }

@@ -23,7 +23,16 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		return m.handleComposerKey(ev, name, ctx)
 	}
 	if m.focus == focusMembers {
-		return m.handleMembersKey(ev, name, ctx)
+		railW := ctx.Width
+		if railW <= 0 {
+			railW = m.lastWidth
+		}
+		if !m.showMembersRail(railW) {
+			m.focus = focusTimeline
+			m.railFilterFocus = false
+		} else {
+			return m.handleMembersKey(ev, name, ctx)
+		}
 	}
 	return m.handleTimelineKey(name, ctx)
 }
@@ -94,10 +103,12 @@ func (m *Model) handleComposerKey(ev *tcell.EventKey, name string, ctx pane.Cont
 
 	switch name {
 	case "tab":
+		m.popupOpen = false
 		m.focus = focusTimeline
 		m.composer.Focused = false
 		return nil
 	case "shift+tab":
+		m.popupOpen = false
 		if m.showMembersRail(ctx.Width) {
 			m.focus = focusMembers
 		} else {
@@ -307,6 +318,7 @@ func (m *Model) handleMembersKey(ev *tcell.EventKey, name string, ctx pane.Conte
 			if m.railFilter != "" {
 				m.railFilter = ""
 				m.memberList.SetCount(len(m.filteredRailMembers()))
+				m.ensureMemberVisible = true
 				return nil
 			}
 			m.railFilterFocus = false
@@ -324,13 +336,18 @@ func (m *Model) handleMembersKey(ev *tcell.EventKey, name string, ctx pane.Conte
 			if len(rs) > 0 {
 				m.railFilter = string(rs[:len(rs)-1])
 				m.memberList.SetCount(len(m.filteredRailMembers()))
+				m.ensureMemberVisible = true
 			}
 			return nil
 		case "up", "down":
-			if name == "up" {
-				m.memberList.SelectPrev()
-			} else {
-				m.memberList.SelectNext()
+			if len(list) > 0 {
+				m.memberList.SetCount(len(list))
+				if name == "up" {
+					m.memberList.SelectPrev()
+				} else {
+					m.memberList.SelectNext()
+				}
+				m.ensureMemberVisible = true
 			}
 			return nil
 		case "enter":
@@ -347,6 +364,7 @@ func (m *Model) handleMembersKey(ev *tcell.EventKey, name string, ctx pane.Conte
 			if ev != nil && ev.Key() == tcell.KeyRune && ev.Modifiers()&tcell.ModCtrl == 0 && ev.Modifiers()&tcell.ModAlt == 0 {
 				m.railFilter += ev.Str()
 				m.memberList.SetCount(len(m.filteredRailMembers()))
+				m.ensureMemberVisible = true
 				return nil
 			}
 		}
@@ -363,11 +381,13 @@ func (m *Model) handleMembersKey(ev *tcell.EventKey, name string, ctx pane.Conte
 		if len(list) > 0 {
 			m.memberList.SetCount(len(list))
 			m.memberList.SelectNext()
+			m.ensureMemberVisible = true
 		}
 	case "k", "up":
 		if len(list) > 0 {
 			m.memberList.SetCount(len(list))
 			m.memberList.SelectPrev()
+			m.ensureMemberVisible = true
 		}
 	case "/", "m":
 		m.railFilterOpen = true

@@ -2,6 +2,7 @@ package group_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -180,15 +181,24 @@ func TestUXRedesignFocusFlowTimelineEnterReplyAutoMentionFilterAndPolicyOrder(t 
 		t.Fatalf("expected 'r' on agent message to show reply banner and auto-prefill @claude:\n%s", vRep)
 	}
 	// Clicking [×] on reply banner cancels reply cleanly.
-	if x, y, ok := findTextCoords(th, "Replying to #2"); ok {
-		_ = x
-		if cx, cy, cok := findTextCoords(th, " × "); cok && cy == y {
-			clickHit(th, cx+1, cy)
-			th.Draw()
-			if strings.Contains(th.ViewText(), "Replying to #2") {
-				t.Fatalf("expected clicking reply [×] to dismiss reply banner:\n%s", th.ViewText())
-			}
+	_, ry, ok := findTextCoords(th, "Replying to #2")
+	if !ok {
+		t.Fatalf("expected to locate 'Replying to #2' banner:\n%s", vRep)
+	}
+	cx := -1
+	for x := 0; x < 120; x++ {
+		if cell, ok := th.Surface().CellAt(x, ry); ok && cell.Main == '×' {
+			cx = x
+			break
 		}
+	}
+	if cx < 0 {
+		t.Fatalf("expected clickable '×' button on reply banner row %d:\n%s", ry, vRep)
+	}
+	clickHit(th, cx, ry)
+	th.Draw()
+	if strings.Contains(th.ViewText(), "Replying to #2") {
+		t.Fatalf("expected clicking reply [×] to dismiss reply banner:\n%s", th.ViewText())
 	}
 	th.SendKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
 
@@ -262,9 +272,109 @@ func TestUXRedesignASCIIModeRendering(t *testing.T) {
 			t.Fatalf("expected ASCII render to contain %q:\n%s", want, view)
 		}
 	}
-	for _, banned := range []string{"◨", "⋯", "╭", "╰", "┃", "▎", "★", "▾"} {
+	for _, banned := range []string{"◨", "⋯", "╭", "╰", "┃", "▎", "★", "▾", "•", "→", "≥"} {
 		if strings.Contains(view, banned) {
 			t.Fatalf("ASCII render must not leak Unicode glyph %q:\n%s", banned, view)
 		}
+	}
+}
+
+func TestUXRedesignReviewFixes(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	var members []appport.GroupMemberSummary
+	for i := 0; i < 10; i++ {
+		members = append(members, appport.GroupMemberSummary{
+			ID:      fmt.Sprintf("m%d", i),
+			GroupID: "g1",
+			Alias:   fmt.Sprintf("agent%02d", i),
+			AgentID: "claude",
+			PaneUID: fmt.Sprintf("pn_%d", i),
+			Status:  "online",
+		})
+	}
+	fp := &parityMockPort{
+		wave3bFullPort: wave3bFullPort{
+			groups: []appport.GroupSummary{{
+				ID: "g1", Name: "ops", Topic: "Review fixes", MemberCount: len(members),
+				Policy: appport.GroupPolicy{DispatchMode: "parallel"},
+			}},
+			members: members,
+			messages: []appport.GroupMessageSummary{
+				{Seq: 1, GroupSeq: 1, RoundSeq: 1, Code: "G-1", GroupID: "g1", SenderType: "human", SenderAlias: "you", Intent: "decision", Body: "Decision body with **markdown** text", CreatedAt: now},
+				{Seq: 2, GroupSeq: 2, RoundSeq: 1, Code: "G-2", GroupID: "g1", SenderType: "agent", SenderAlias: "agent00", Body: "Second message body line", CreatedAt: now},
+			},
+		},
+	}
+
+	// 1. Transparent theme keeps cardTintBG behind Markdown runs on Decision cards.
+	trans := theme.DarkTheme()
+	trans.Surface0 = tcell.ColorDefault
+	trans.Surface1 = tcell.ColorDefault
+	gm := group.New("pn-fix", 1, fp, fp, fp)
+	ad := &grpAdapter{
+		m: gm,
+		ctx: pane.Context{
+			PaneUID: "pn-fix", WorkspaceID: 1, Focused: true, Width: 120, Height: 22,
+			Theme: trans,
+		},
+	}
+	th := runtime.NewTestHarness(ad, 120, 22)
+	th.DrainCmds(ctx)
+	th.Draw()
+	bx, by, ok := findTextCoords(th, "Decision body")
+	if !ok {
+		t.Fatalf("expected decision body in view:\n%s", th.ViewText())
+	}
+	if cell, cok := th.Surface().CellAt(bx, by); !cok || cell.Style.GetBackground() != trans.Surface2 {
+		t.Fatalf("expected transparent Decision markdown line to keep Surface2 cardTintBG, got %v (want %v)", cell.Style.GetBackground(), trans.Surface2)
+	}
+
+	// 2. Right-clicking message body opens message context menu.
+	sx, sy, ok := findTextCoords(th, "Second message body")
+	if !ok {
+		t.Fatalf("expected second message body:\n%s", th.ViewText())
+	}
+	th.SendMouse(sx+2, sy, tcell.ButtonSecondary, tcell.ModNone)
+	th.SendMouse(sx+2, sy, tcell.ButtonNone, tcell.ModNone)
+	th.Draw()
+	if !strings.Contains(th.ViewText(), "Reply to #2") {
+		t.Fatalf("expected right-click on message body to open message context menu:\n%s", th.ViewText())
+	}
+	th.SendKey(tcell.KeyEscape, 0, tcell.ModNone)
+	th.Draw()
+
+	// 3. Shift+Tab dismisses open '/' autocomplete popup instead of leaving it stuck.
+	th.SendKey(tcell.KeyRune, '/', tcell.ModNone)
+	th.DrainCmds(ctx)
+	th.Draw()
+	if !strings.Contains(th.ViewText(), "Complete (/)") {
+		t.Fatalf("expected '/' popup open:\n%s", th.ViewText())
+	}
+	th.SendKey(tcell.KeyBacktab, 0, tcell.ModNone)
+	th.Draw()
+	if strings.Contains(th.ViewText(), "Complete (/)") {
+		t.Fatalf("expected Shift+Tab to dismiss autocomplete popup:\n%s", th.ViewText())
+	}
+
+	// 4. Members rail wheel scroll does NOT snap back when focus == focusMembers.
+	mx, my, ok := findTextCoords(th, "@agent00")
+	if !ok {
+		t.Fatalf("expected @agent00 in members rail:\n%s", th.ViewText())
+	}
+	th.SendMouse(mx, my, tcell.WheelDown, tcell.ModNone)
+	th.SendMouse(mx, my, tcell.WheelDown, tcell.ModNone)
+	th.Draw()
+	if !strings.Contains(th.ViewText(), "@agent06") {
+		t.Fatalf("expected wheel scroll in focused Members rail to reveal later members (@agent06):\n%s", th.ViewText())
+	}
+
+	// 5. Tiny 40x1 viewport renders safely without overwriting header with composer.
+	ad.ctx.Width = 40
+	ad.ctx.Height = 1
+	thTiny := runtime.NewTestHarness(ad, 40, 1)
+	thTiny.Draw()
+	if !strings.Contains(thTiny.ViewText(), "#ops") {
+		t.Fatalf("expected 40x1 viewport to preserve row 0 header (#ops), got %q", thTiny.ViewText())
 	}
 }

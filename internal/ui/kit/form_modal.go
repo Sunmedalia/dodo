@@ -645,7 +645,11 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 	if !ok {
 		return FormResult{Handled: true}
 	}
-	if fh, isForm := target.Data.(formHitData); isForm && fh.modalID == fm.Modal.ID {
+	modalID := ""
+	if fm.Modal != nil {
+		modalID = fm.Modal.ID
+	}
+	if fh, isForm := target.Data.(formHitData); isForm && fh.modalID == modalID {
 		switch fh.action {
 		case "submit":
 			return fm.trySubmit()

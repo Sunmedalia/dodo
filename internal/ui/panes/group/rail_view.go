@@ -328,29 +328,33 @@ func (m *Model) renderMembersRail(c *render.Canvas, rect layout.Rect, th theme.T
 	}
 
 	// Conditional inline filter box (only when toggled open via '/' or 'm' or non-empty).
-	if (m.railFilterOpen || m.railFilter != "") && bottomY-y >= 3 {
-		fRect := layout.Rect{X: rect.X + 1, Y: y, W: max(1, rect.W-2), H: 1}
-		fBG := th.Surface2
-		if m.railFilterFocus {
-			fBG = th.SurfaceAccent
-		}
-		fSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(fBG)
-		c.Fill(fRect, ' ', fSt)
-		searchGlyph := uiGlyph(ctx, "⌕ ", "/ ")
-		txt := searchGlyph + "Filter members…"
-		if m.railFilter != "" {
-			txt = searchGlyph + m.railFilter
+	if m.railFilterOpen || m.railFilter != "" {
+		if bottomY-y >= 3 {
+			fRect := layout.Rect{X: rect.X + 1, Y: y, W: max(1, rect.W-2), H: 1}
+			fBG := th.Surface2
+			if m.railFilterFocus {
+				fBG = th.SurfaceAccent
+			}
+			fSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(fBG)
+			c.Fill(fRect, ' ', fSt)
+			searchGlyph := uiGlyph(ctx, "⌕ ", "/ ")
+			txt := searchGlyph + "Filter members…"
+			if m.railFilter != "" {
+				txt = searchGlyph + m.railFilter
+			} else {
+				fSt = tcell.StyleDefault.Foreground(th.TextMuted).Background(fBG)
+			}
+			c.DrawTextEllipsis(fRect.X+1, fRect.Y, max(1, fRect.W-3), txt, fSt)
+			m.hits.Add(render.HitTarget{Rect: fRect, Kind: render.HitButton, ID: m.btnID("rail_filter"), ZIndex: 16})
+			if fRect.W >= 4 {
+				clrRect := layout.Rect{X: fRect.X + fRect.W - 2, Y: fRect.Y, W: 2, H: 1}
+				c.DrawText(clrRect.X, clrRect.Y, 2, uiGlyph(ctx, "× ", "x "), tcell.StyleDefault.Foreground(th.TextMuted).Background(fBG))
+				m.hits.Add(render.HitTarget{Rect: clrRect, Kind: render.HitButton, ID: m.btnID("rail_filter_clear"), ZIndex: 18})
+			}
+			y++
 		} else {
-			fSt = tcell.StyleDefault.Foreground(th.TextMuted).Background(fBG)
+			m.railFilterFocus = false
 		}
-		c.DrawTextEllipsis(fRect.X+1, fRect.Y, max(1, fRect.W-3), txt, fSt)
-		m.hits.Add(render.HitTarget{Rect: fRect, Kind: render.HitButton, ID: m.btnID("rail_filter"), ZIndex: 16})
-		if fRect.W >= 4 {
-			clrRect := layout.Rect{X: fRect.X + fRect.W - 2, Y: fRect.Y, W: 2, H: 1}
-			c.DrawText(clrRect.X, clrRect.Y, 2, uiGlyph(ctx, "× ", "x "), tcell.StyleDefault.Foreground(th.TextMuted).Background(fBG))
-			m.hits.Add(render.HitTarget{Rect: clrRect, Kind: render.HitButton, ID: m.btnID("rail_filter_clear"), ZIndex: 18})
-		}
-		y++
 	}
 
 	listRect := layout.Rect{X: rect.X, Y: y, W: rect.W, H: max(0, bottomY-y)}
@@ -397,13 +401,15 @@ func (m *Model) renderMembersRail(c *render.Canvas, rect layout.Rect, th theme.T
 		selIdx = 0
 		m.memberList.Selection = 0
 	}
-	if m.focus == focusMembers {
+	if m.ensureMemberVisible {
 		selTop := selIdx * cardStride
 		if selTop < m.railListScroll {
 			m.railListScroll = selTop
 		} else if selTop+contentH > m.railListScroll+viewH {
 			m.railListScroll = max(0, selTop+contentH-viewH)
 		}
+		m.railListScroll = max(0, min(m.railListScroll, maxScroll))
+		m.ensureMemberVisible = false
 	}
 
 	visibleCards := 0
@@ -418,10 +424,11 @@ func (m *Model) renderMembersRail(c *render.Canvas, rect layout.Rect, th theme.T
 		if visH <= 0 {
 			continue
 		}
-		cardRect := layout.Rect{X: listRect.X, Y: topY, W: cardW, H: visH}
+		visRect := layout.Rect{X: listRect.X, Y: topY, W: cardW, H: visH}
+		cardRect := layout.Rect{X: listRect.X, Y: cy, W: cardW, H: contentH}
 		isSel := m.focus == focusMembers && i == selIdx
-		hovered := ctx.HasHover && cardRect.Contains(ctx.HoverX, ctx.HoverY)
-		m.renderUnifiedMemberCard(c, cardRect, row, i, isSel, hovered, th, ctx)
+		hovered := ctx.HasHover && visRect.Contains(ctx.HoverX, ctx.HoverY)
+		m.renderUnifiedMemberCard(c.Sub(visRect), cardRect, visRect, row, i, isSel, hovered, th, ctx)
 	}
 
 	if overflow && listRect.W > 2 && viewH > 0 {
@@ -449,7 +456,7 @@ func (m *Model) renderMembersRail(c *render.Canvas, rect layout.Rect, th theme.T
 	}
 }
 
-func (m *Model) renderUnifiedMemberCard(c *render.Canvas, rect layout.Rect, row rosterRow, idx int, selected, hovered bool, th theme.Theme, ctx pane.Context) {
+func (m *Model) renderUnifiedMemberCard(c *render.Canvas, rect, visRect layout.Rect, row rosterRow, idx int, selected, hovered bool, th theme.Theme, ctx pane.Context) {
 	mem := row.member
 	bg := th.Surface0
 	st := th.PanelStyle()
@@ -464,7 +471,7 @@ func (m *Model) renderUnifiedMemberCard(c *render.Canvas, rect layout.Rect, row 
 		bg = cardTintBG(th)
 		st = tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
 	}
-	c.Fill(rect, ' ', st)
+	c.Fill(visRect, ' ', st)
 
 	dotColor, statusLbl := rosterSemanticStatus(row, th)
 	if row.needsAttention() || selected {
@@ -473,19 +480,20 @@ func (m *Model) renderUnifiedMemberCard(c *render.Canvas, rect layout.Rect, row 
 			barCol = th.Accent
 		}
 		barCh := uiRune(ctx, '▎', '|')
-		for ry := rect.Y; ry < rect.Y+rect.H; ry++ {
+		for ry := visRect.Y; ry < visRect.Y+visRect.H; ry++ {
 			c.SetCell(rect.X, ry, barCh, tcell.StyleDefault.Foreground(barCol).Background(bg).Bold(selected))
 		}
 	}
 
 	x := rect.X + 1
 	endX := rect.X + rect.W - 1
+	row0Visible := rect.Y >= visRect.Y && rect.Y < visRect.Y+visRect.H
 
 	// Row 0 right slot: hover reveals subtle [⋯] action trigger (no accidental × remove!),
 	// resting state shows right-aligned semantic status (+ live elapsed time when busy).
-	if hovered && endX-3 > x+6 {
-		menuLbl := " " + uiGlyph(ctx, "⋯", "...") + " "
-		mw := render.MeasureWidth(menuLbl)
+	menuLbl := " " + uiGlyph(ctx, "⋯", "...") + " "
+	mw := render.MeasureWidth(menuLbl)
+	if hovered && row0Visible && endX-mw > x+6 {
 		mx := endX - mw
 		mRect := layout.Rect{X: mx, Y: rect.Y, W: mw, H: 1}
 		mBG := bg
@@ -497,11 +505,12 @@ func (m *Model) renderUnifiedMemberCard(c *render.Canvas, rect layout.Rect, row 
 			Rect:   mRect,
 			Kind:   render.HitButton,
 			ID:     fmt.Sprintf("%s:memmenu:%d", m.paneUID, idx),
+			Index:  idx,
 			Data:   memberHitAction{kind: "menu", member: mem},
 			ZIndex: 20,
 		})
 		endX = mx - 1
-	} else {
+	} else if row0Visible {
 		rightStat := statusLbl
 		if !row.started.IsZero() && !strings.EqualFold(row.status, "permission") {
 			if el := formatLiveElapsed(row.started, m.lastNow); el != "" {
@@ -580,7 +589,7 @@ func (m *Model) renderUnifiedMemberCard(c *render.Canvas, rect layout.Rect, row 
 	}
 
 	m.hits.Add(render.HitTarget{
-		Rect:   rect,
+		Rect:   visRect,
 		Kind:   render.HitSidebarItem,
 		ID:     fmt.Sprintf("%s:mem:%d", m.paneUID, idx),
 		Index:  idx,

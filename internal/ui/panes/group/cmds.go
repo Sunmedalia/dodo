@@ -428,6 +428,11 @@ func (m *Model) wakeMembersCmd(groupRef string, aliases []string, hidden *bool) 
 	if m.wakingGroups[groupRef] {
 		m.noticeTone = kit.ToneInfo
 		m.noticeText = "Already waking offline member(s)…"
+		now := m.lastNow
+		if now.IsZero() {
+			now = time.Now()
+		}
+		m.noticeExpiresAt = now.Add(noticeTTL)
 		return nil
 	}
 	m.wakingGroups[groupRef] = true

@@ -280,12 +280,18 @@ func (m *Model) acceptPopupItem(it popupItem, ctx pane.Context) runtime.Cmd {
 // groupRoutingPreview builds the live bottom routing/validation preview strip
 // shown on the right side of the Group footer control bar (without duplicating
 // idle StatusBar key hints).
-func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
+func (m *Model) groupRoutingPreview(width int, ascii bool) (string, kit.BadgeTone) {
 	if m.focus == focusMembers && m.railFilterFocus {
 		return "Filter members · Enter menu · Esc clear", kit.ToneInfo
 	}
 	if m.focus != focusComposer {
 		return "", kit.ToneNeutral
+	}
+	arrow := "→"
+	ge := "≥"
+	if ascii {
+		arrow = "->"
+		ge = ">="
 	}
 	raw := strings.TrimSpace(m.composer.FullText())
 	if m.popupOpen && len(m.popupItems) > 0 {
@@ -314,7 +320,7 @@ func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 			if maxWaves <= 0 {
 				maxWaves = 6
 			}
-			return fmt.Sprintf("Goal → @%s (max %d waves) · %s", coord, maxWaves, obj), kit.ToneInfo
+			return fmt.Sprintf("Goal %s @%s (max %d waves) · %s", arrow, coord, maxWaves, obj), kit.ToneInfo
 		case "/discuss":
 			if m.activeGroup.Policy.DispatchMode == "independent" {
 				return "/discuss is disabled in independent dispatch mode", kit.ToneWarning
@@ -324,9 +330,9 @@ func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 				return "Discuss · Unknown @" + strings.Join(unknown, ", @"), kit.ToneWarning
 			}
 			if len(known) >= 2 {
-				return "Discuss @" + strings.Join(known, " → @"), kit.ToneInfo
+				return "Discuss @" + strings.Join(known, " "+arrow+" @"), kit.ToneInfo
 			}
-			return "Discuss · mention ≥ 2 agents or @all", kit.ToneNeutral
+			return "Discuss · mention " + ge + " 2 agents or @all", kit.ToneNeutral
 		case "/any":
 			if m.activeGroup.Policy.DispatchMode == "independent" {
 				return "/any is disabled in independent dispatch mode", kit.ToneWarning
@@ -338,7 +344,7 @@ func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 			if len(known) >= 2 {
 				return "Any @" + strings.Join(known, " | @"), kit.ToneInfo
 			}
-			return "Any · mention ≥ 2 agents or @all", kit.ToneNeutral
+			return "Any · mention " + ge + " 2 agents or @all", kit.ToneNeutral
 		default:
 			return "Command " + cmd + " · Enter to run", kit.ToneInfo
 		}
@@ -353,15 +359,15 @@ func (m *Model) groupRoutingPreview(width int) (string, kit.BadgeTone) {
 			return "Note only · mention @alias or @all", kit.ToneNeutral
 		}
 		if len(m.members) > 0 {
-			return fmt.Sprintf("→ %d member(s)", len(m.members)), kit.ToneInfo
+			return fmt.Sprintf("%s %d member(s)", arrow, len(m.members)), kit.ToneInfo
 		}
 		return "Note only · /add members", kit.ToneNeutral
 	}
 	var out string
 	if width < 38 && len(known) > 2 {
-		out = fmt.Sprintf("→ %d agents", len(known))
+		out = fmt.Sprintf("%s %d agents", arrow, len(known))
 	} else {
-		out = "→ @" + strings.Join(known, ", @")
+		out = arrow + " @" + strings.Join(known, ", @")
 	}
 	tone := kit.ToneInfo
 	if len(unknown) > 0 {

@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"dodo/internal/appport"
+	"dodo/internal/core/layout"
 	"dodo/internal/ui/pane"
+	"dodo/internal/ui/render"
 	"dodo/internal/ui/store"
 	"github.com/gdamore/tcell/v3"
 )
@@ -354,5 +356,38 @@ func TestGroupSidebarRunningBadgeAndASCIIRow(t *testing.T) {
 	// Boilerplate default topic is omitted on #general.
 	if strings.Contains(view, "Default agent group channel") {
 		t.Fatalf("expected boilerplate default topic to be hidden in sidebar:\n%s", view)
+	}
+
+	// Archived group with orphaned owned pane shows "arch" instead of live running chip.
+	m.ops.sidebarGroups = []appport.GroupSummary{
+		{ID: "g1", Name: "legacy", Archived: true, MemberCount: 1},
+	}
+	h.Draw()
+	archView := h.ViewText()
+	if strings.Contains(archView, "Groups *1") || strings.Contains(archView, "Groups·*1") {
+		t.Fatalf("expected archived group not to contribute *1 to Groups header:\n%s", archView)
+	}
+	foundArchRow := false
+	for _, ln := range strings.Split(archView, "\n") {
+		if strings.Contains(ln, "#legacy") {
+			foundArchRow = true
+			if !strings.Contains(ln, "arch") || strings.Contains(ln, "*1") {
+				t.Fatalf("expected archived #legacy row to show 'arch' without '*1', got %q", ln)
+			}
+		}
+	}
+	if !foundArchRow {
+		t.Fatalf("expected #legacy row in archived sidebar view:\n%s", archView)
+	}
+
+	// Group timeline :tlsel: body hit targets must NOT block shell plain drag-selection.
+	m.hits.Add(render.HitTarget{
+		Rect:   layout.Rect{X: 10, Y: 5, W: 30, H: 1},
+		Kind:   render.HitButton,
+		ID:     "pn_grp:tlsel:4",
+		ZIndex: 12,
+	})
+	if m.isInteractiveInnerHit(15, 5) {
+		t.Fatalf("expected Group :tlsel: body hit target to be exempt from isInteractiveInnerHit so drag-select works")
 	}
 }

@@ -31,7 +31,7 @@ func (m *Model) renderFooterBar(c *render.Canvas, rect layout.Rect, th theme.The
 	dotSep := " · "
 
 	// Right-aligned dynamic status: routing preview > active notice > quiet round summary.
-	rightText, rightTone := m.footerRightStatus(max(12, (right-left)/2))
+	rightText, rightTone := m.footerRightStatus(max(12, (right-left)/2), ctx)
 	leftLimit := right
 	statusY := rect.Y
 	if rect.H > 1 {
@@ -105,6 +105,8 @@ func (m *Model) renderFooterBar(c *render.Canvas, rect layout.Rect, th theme.The
 		drawInline(m.btnID("scope_all"), "All", th.MutedStyle(), m.scope == scopeAll)
 		if fx+2 < leftLimit {
 			fx += 2
+		} else {
+			fx = leftLimit
 		}
 		keyLbl := "Key"
 		if keyN > 0 {
@@ -117,6 +119,8 @@ func (m *Model) renderFooterBar(c *render.Canvas, rect layout.Rect, th theme.The
 		drawInline(m.btnID("scope_key"), keyLbl, keySt, m.scope == scopeKey)
 		if fx+2 < leftLimit {
 			fx += 2
+		} else {
+			fx = leftLimit
 		}
 		taskLbl := "Tasks"
 		if taskN > 0 {
@@ -170,8 +174,8 @@ func (m *Model) renderFooterBar(c *render.Canvas, rect layout.Rect, th theme.The
 	}
 }
 
-func (m *Model) footerRightStatus(availW int) (string, kit.BadgeTone) {
-	if txt, tone := m.groupRoutingPreview(availW); txt != "" {
+func (m *Model) footerRightStatus(availW int, ctx pane.Context) (string, kit.BadgeTone) {
+	if txt, tone := m.groupRoutingPreview(availW, ctx.ASCII); txt != "" {
 		return txt, tone
 	}
 	if txt, tone := m.activeNotice(); txt != "" {
@@ -318,6 +322,12 @@ func (m *Model) renderAutocompletePopup(c *render.Canvas, bounds layout.Rect, an
 		FillStyle:    fillSt,
 		Title:        title,
 		TitleStyle:   tcell.StyleDefault.Foreground(th.Accent).Background(bg).Bold(true),
+	})
+	m.hits.Add(render.HitTarget{
+		Rect:   boxRect,
+		Kind:   render.HitModal,
+		ID:     m.btnID("popup_box"),
+		ZIndex: 59,
 	})
 	start := 0
 	if m.popupSelected >= inner.H {

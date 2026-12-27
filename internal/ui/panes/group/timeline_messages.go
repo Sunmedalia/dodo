@@ -58,7 +58,7 @@ func (m *Model) appendMessageRows(rows []tlRow, msg appport.GroupMessageSummary,
 				icon = uiGlyph(ctx, "◎", "o")
 				fg = th.Success
 			} else {
-				icon = uiGlyph(ctx, "↩", "<-")
+				icon = uiGlyph(ctx, "↩", "<")
 				fg = th.Info
 			}
 		}
@@ -528,6 +528,7 @@ func (m *Model) appendLiveDispatchRows(rows []tlRow, contentW int, th theme.Them
 				leftBarColor: barColor,
 				bgFill:       true,
 				bgColor:      tint,
+				hit:          &timelineHitAction{kind: "live_jump", live: lsCopy, msgIdx: -1},
 			})
 		}
 		rows = append(rows, tlRow{msgIdx: -1, text: "", style: th.BaseStyle()})
@@ -596,9 +597,8 @@ func (m *Model) paintTimelineRow(c *render.Canvas, rect layout.Rect, row tlRow, 
 			hovered := ctx.HasHover && btnRect.Contains(ctx.HoverX, ctx.HoverY)
 			hitID := fmt.Sprintf("%s:tlbtn:%d", m.paneUID, rowIdx)
 			kit.DrawButton(c, m.hits, bx, rect.Y, bw, kit.ButtonSpec{
-				ID: hitID, Label: row.rightBtnLbl, Tone: row.rightBtnTone, Hovered: hovered, ZIndex: 20,
+				ID: hitID, Label: row.rightBtnLbl, Tone: row.rightBtnTone, Hovered: hovered, ZIndex: 22, Data: *row.rightBtnHit,
 			}, th)
-			m.hits.Add(render.HitTarget{Rect: btnRect, Kind: render.HitButton, ID: hitID, Data: *row.rightBtnHit, ZIndex: 22})
 			endX = bx - 1
 		}
 	}
@@ -652,7 +652,12 @@ func (m *Model) paintTimelineRow(c *render.Canvas, rect layout.Rect, row tlRow, 
 	}
 
 	if row.mdLn != nil {
-		kit.DrawRenderedLine(c, layout.Rect{X: x, Y: rect.Y, W: min(contentW, max(1, endX-x)), H: 1}, *row.mdLn)
+		mdRect := layout.Rect{X: x, Y: rect.Y, W: min(contentW, max(1, endX-x)), H: 1}
+		if row.bgFill {
+			kit.DrawRenderedLineOnBG(c, mdRect, *row.mdLn, th.Surface0, rowBG)
+		} else {
+			kit.DrawRenderedLine(c, mdRect, *row.mdLn)
+		}
 		if row.msgIdx >= 0 {
 			m.hits.Add(render.HitTarget{
 				Rect:   layout.Rect{X: rect.X, Y: rect.Y, W: max(1, endX-rect.X), H: 1},
@@ -666,6 +671,15 @@ func (m *Model) paintTimelineRow(c *render.Canvas, rect layout.Rect, row tlRow, 
 	}
 
 	if row.senderChip != "" {
+		if row.hit != nil && endX > rect.X {
+			m.hits.Add(render.HitTarget{
+				Rect:   layout.Rect{X: rect.X, Y: rect.Y, W: max(1, endX-rect.X), H: 1},
+				Kind:   render.HitButton,
+				ID:     fmt.Sprintf("%s:tlrow:%d", m.paneUID, rowIdx),
+				Data:   *row.hit,
+				ZIndex: 15,
+			})
+		}
 		sw := c.DrawText(x, rect.Y, max(0, endX-x), row.senderChip, row.style)
 		if row.senderHit != nil && sw > 0 {
 			m.hits.Add(render.HitTarget{
@@ -689,15 +703,6 @@ func (m *Model) paintTimelineRow(c *render.Canvas, rect layout.Rect, row tlRow, 
 		if row.text != "" && x < endX {
 			metaSt := tcell.StyleDefault.Foreground(th.TextMuted).Background(rowBG)
 			c.DrawTextEllipsis(x, rect.Y, endX-x, row.text, metaSt)
-		}
-		if row.hit != nil && x < endX {
-			m.hits.Add(render.HitTarget{
-				Rect:   layout.Rect{X: x, Y: rect.Y, W: max(1, endX-x), H: 1},
-				Kind:   render.HitButton,
-				ID:     fmt.Sprintf("%s:tlrow:%d", m.paneUID, rowIdx),
-				Data:   *row.hit,
-				ZIndex: 15,
-			})
 		}
 		return
 	}

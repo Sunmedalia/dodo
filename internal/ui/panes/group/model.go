@@ -269,18 +269,19 @@ type Model struct {
 	lastFileQuery   string
 
 	// Right rail state.
-	membersPref       int // 0=auto, 1=shown, -1=hidden
-	railWidth         int
-	draggingRail      bool
-	railDivX          int
-	railFilter        string
-	railFilterOpen    bool
-	railFilterFocus   bool
-	railListScroll    int
-	railTotalH        int
-	railViewH         int
-	railScrollbarRect layout.Rect
-	draggingRailSB    bool
+	membersPref         int // 0=auto, 1=shown, -1=hidden
+	railWidth           int
+	draggingRail        bool
+	railDivX            int
+	railFilter          string
+	railFilterOpen      bool
+	railFilterFocus     bool
+	railListScroll      int
+	railTotalH          int
+	railViewH           int
+	railScrollbarRect   layout.Rect
+	draggingRailSB      bool
+	ensureMemberVisible bool
 
 	focus                 focusArea
 	timelineScroll        int
@@ -551,7 +552,7 @@ func (m *Model) ClaimsCtrlP() bool {
 	if m == nil {
 		return false
 	}
-	return m.popupOpen || m.activeModal != modalNone
+	return (m.popupOpen && m.focus == focusComposer) || m.activeModal != modalNone
 }
 
 // SelectionViewport returns the timeline viewport bounds above the composer

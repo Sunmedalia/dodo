@@ -96,6 +96,9 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	}
 	m.lastWidth = bounds.W
 	m.lastHeight = bounds.H
+	if m.mdCache != nil {
+		m.mdCache.ASCII = ctx.ASCII
+	}
 
 	th := ctx.Theme
 	if th.Name == "" {
@@ -117,6 +120,10 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	y := bounds.Y
 	bottomY := bounds.Y + bounds.H
 	showRail := m.showMembersRail(bounds.W)
+	if !showRail && m.focus == focusMembers {
+		m.focus = focusTimeline
+		m.railFilterFocus = false
+	}
 
 	// 1. Calm 1-row top header bar.
 	m.renderHeader(canvas, layout.Rect{X: bounds.X, Y: y, W: bounds.W, H: 1}, showRail, th, ctx)
@@ -149,16 +156,21 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	}
 
 	// 4. Rounded bordered multiline composer.
-	compH := 3
-	if bottomY-y <= 4 {
-		compH = 1
+	var compRect layout.Rect
+	if bottomY > y {
+		compH := 3
+		if bottomY-y <= 4 {
+			compH = 1
+		} else {
+			lines := max(1, min(15, len(render.WrapText(m.composer.DisplayText(), max(1, bounds.W-6)))))
+			compH = min(lines+2, max(3, (bottomY-y)/2))
+		}
+		compRect = layout.Rect{X: bounds.X, Y: bottomY - compH, W: bounds.W, H: compH}
+		m.composerRect = compRect
+		bottomY = compRect.Y
 	} else {
-		lines := max(1, min(15, len(render.WrapText(m.composer.DisplayText(), max(1, bounds.W-6)))))
-		compH = min(lines+2, max(3, (bottomY-y)/2))
+		m.composerRect = layout.Rect{}
 	}
-	compRect := layout.Rect{X: bounds.X, Y: bottomY - compH, W: bounds.W, H: compH}
-	m.composerRect = compRect
-	bottomY = compRect.Y
 
 	// Conditional reply-to strip with clickable [×] cancel.
 	if m.replyToCode != "" && bottomY-y >= 2 {
@@ -181,7 +193,9 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		bottomY--
 	}
 
-	m.renderComposer(canvas, compRect, th, ctx)
+	if compRect.H > 0 {
+		m.renderComposer(canvas, compRect, th, ctx)
+	}
 
 	// 5. Center body: timeline + optional collapsible & draggable unified Members rail.
 	bodyRect := layout.Rect{X: bounds.X, Y: y, W: bounds.W, H: max(0, bottomY-y)}
@@ -215,7 +229,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 	}
 
 	// 6. Autocomplete popup or folded-paste hover bubble above composer.
-	if m.popupOpen && len(m.popupItems) > 0 && m.activeModal == modalNone {
+	if m.popupOpen && m.focus == focusComposer && len(m.popupItems) > 0 && m.activeModal == modalNone && compRect.H > 0 {
 		m.renderAutocompletePopup(canvas, bounds, compRect.Y, th, ctx)
 	} else if m.activeModal == modalNone {
 		m.composer.RenderPasteHoverBubble(canvas, ctx.HasHover, ctx.HoverX, ctx.HoverY, bounds, th)
@@ -464,6 +478,7 @@ func (m *Model) drawBtn(c *render.Canvas, rightEdge, minX, y int, label string, 
 		Tone:    tone,
 		Hovered: hovered,
 		Active:  active,
+		ZIndex:  15,
 	}, th)
 	return x
 }

@@ -53,16 +53,6 @@ func (m *WorkbenchModel) sidebarGroupLiveCounts(groupID string) (perms, running 
 	return perms, running, hasErr
 }
 
-func (m *WorkbenchModel) sidebarGroupsPausedCount() int {
-	n := 0
-	for _, g := range m.ops.sidebarGroups {
-		if !g.Archived && g.LoopGuard.Paused {
-			n++
-		}
-	}
-	return n
-}
-
 func (m *WorkbenchModel) sidebarGroupsLiveCounts() (attention, running int) {
 	for _, g := range m.ops.sidebarGroups {
 		if g.Archived {
@@ -127,7 +117,11 @@ func (m *WorkbenchModel) buildGroupSidebarRows(rows []sidebarRow) []sidebarRow {
 		if g.MemberCount == 1 {
 			memWord = "member"
 		}
-		perms, running, hasErr := m.sidebarGroupLiveCounts(g.ID)
+		var perms, running int
+		var hasErr bool
+		if !g.Archived {
+			perms, running, hasErr = m.sidebarGroupLiveCounts(g.ID)
+		}
 		var meta []string
 		meta = append(meta, fmt.Sprintf("%d %s", g.MemberCount, memWord))
 		if g.Archived {

@@ -205,4 +205,30 @@ func TestFormModalFieldSectionSkipsFocusAndExcludesValues(t *testing.T) {
 	if res.Values["mode"] != "parallel" || res.Values["hops"] != "3" {
 		t.Fatalf("unexpected form values: %+v", res.Values)
 	}
+
+	// Verify scrolling back up to a field beneath a leading FieldSection keeps the section visible.
+	scrollFM := NewFormModal("form:sec-scroll", "Long")
+	var longFields []FormField
+	longFields = append(longFields, FormField{ID: "sec_top", Label: "Top Section", Kind: FieldSection})
+	for i := 0; i < 12; i++ {
+		longFields = append(longFields, FormField{ID: "f" + string(rune('a'+i)), Label: "Field " + string(rune('A'+i)), Kind: FieldText, Value: "v"})
+	}
+	scrollFM.Open("Long", "Save", longFields, nil)
+	s2 := render.NewBufferSurface(72, 24)
+	c2 := render.NewCanvas(s2)
+	hm2 := render.NewHitMap()
+	// Tab to last field to scroll down, then wrap to first focusable field (index 1).
+	for i := 0; i < 11; i++ {
+		scrollFM.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	}
+	scrollFM.Render(c2, hm2, theme.DarkTheme())
+	scrollFM.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	if scrollFM.FocusIdx != 1 {
+		t.Fatalf("expected wrap to FocusIdx 1, got %d", scrollFM.FocusIdx)
+	}
+	s3 := render.NewBufferSurface(72, 24)
+	scrollFM.Render(render.NewCanvas(s3), render.NewHitMap(), theme.DarkTheme())
+	if !strings.Contains(s3.String(), "── Top Section") {
+		t.Fatalf("expected leading FieldSection to remain visible when wrapping back to index 1:\n%s", s3.String())
+	}
 }

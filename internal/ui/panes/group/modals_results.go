@@ -474,11 +474,12 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 		})
 	case modalTask:
 		return m.startTaskCmd(appport.GroupStartTaskRequest{
-			Group:    m.activeGroupID,
-			RoundRef: m.focusedRoundRef,
-			AgentID:  strings.TrimSpace(res.Values["agent"]),
-			Title:    strings.TrimSpace(res.Values["title"]),
-			Spec:     strings.TrimSpace(res.Values["spec"]),
+			Group:     m.activeGroupID,
+			RoundRef:  m.focusedRoundRef,
+			AgentID:   strings.TrimSpace(res.Values["agent"]),
+			Title:     strings.TrimSpace(res.Values["title"]),
+			Spec:      strings.TrimSpace(res.Values["spec"]),
+			RequestID: newTaskRequestID(),
 		})
 	case modalRecordDecision:
 		var refs []string

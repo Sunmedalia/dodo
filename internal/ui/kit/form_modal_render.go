@@ -169,8 +169,15 @@ func (fm *FormModal) Render(c *render.Canvas, hm *render.HitMap, th theme.Theme)
 
 		if len(layouts) > 0 && (fm.focusDirty || fm.FocusIdx != fm.lastFocusIdx) {
 			fl := layouts[fm.FocusIdx]
-			if fl.startY < fm.scrollY {
-				fm.scrollY = fl.startY
+			targetTop := fl.startY
+			if fm.FocusIdx > 0 && fm.Fields[fm.FocusIdx-1].Kind == FieldSection {
+				secTop := layouts[fm.FocusIdx-1].startY
+				if viewH <= 0 || fl.startY+fl.contentH-secTop <= viewH {
+					targetTop = secTop
+				}
+			}
+			if targetTop < fm.scrollY {
+				fm.scrollY = targetTop
 			} else if viewH > 0 && fl.startY+fl.contentH > fm.scrollY+viewH {
 				fm.scrollY = fl.startY + fl.contentH - viewH
 			}
