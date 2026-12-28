@@ -18,6 +18,7 @@ type fakeBotWorkbench struct {
 	mu           sync.Mutex
 	evCh         chan appport.EventEnvelope
 	sent         appport.BotSendRequest
+	sendSnap     *appport.BotSnapshot
 	confirmed    []appport.BotConfirmRequest
 	cancels      int
 	busy         bool
@@ -53,11 +54,12 @@ func (f *fakeBotWorkbench) BotSend(_ context.Context, req appport.BotSendRequest
 	f.sent = req
 	ch := f.evCh
 	hook := f.sendHook
+	snap := f.sendSnap
 	f.mu.Unlock()
 	if hook != nil && ch != nil {
 		go hook(ch)
 	}
-	return appport.BotActionResult{OK: true, Busy: true, Message: "started"}, nil
+	return appport.BotActionResult{OK: true, Busy: true, Message: "started", Snapshot: snap}, nil
 }
 
 func (f *fakeBotWorkbench) BotCancel(context.Context) (appport.BotActionResult, error) {
@@ -331,5 +333,106 @@ func TestBotCLIRecoversPartialReplyAndBufferOverflowResync(t *testing.T) {
 	}
 	if fbBusyDrop.cancels != 1 {
 		t.Fatalf("expected active turn cancelled on fatal stream disconnect, got cancels=%d", fbBusyDrop.cancels)
+	}
+
+	// 4. Head-stamped ResyncRequired on surviving delta (real bounded-queue behavior)
+	//    prevents out-of-order writes and reconciles full reply cleanly.
+	fbHeadResync := &fakeBotWorkbench{
+		busy: true,
+		sendSnap: &appport.BotSnapshot{
+			Busy:     true,
+			Messages: []appport.BotMessage{{ID: "bm_5", Role: "assistant", Finished: false}},
+		},
+		lastMessages: []appport.BotMessage{{ID: "bm_5", Role: "assistant", Text: "A B C.", Finished: false}},
+	}
+	fbHeadResync.sendHook = func(ch chan appport.EventEnvelope) {
+		ch <- appport.EventEnvelope{Type: "bot.delta", Detail: "bm_5", Text: "A "}
+		// Simulate "B " dropped from queue and "C." stamped as head surviving event with ResyncRequired.
+		ch <- appport.EventEnvelope{Type: "bot.delta", Detail: "bm_5", Text: "C.", ResyncRequired: true, ResyncReason: appport.ResyncReasonBufferOverflow}
+		fbHeadResync.mu.Lock()
+		fbHeadResync.busy = false
+		fbHeadResync.lastMessages = []appport.BotMessage{{ID: "bm_5", Role: "assistant", Text: "A B C.", Finished: true}}
+		fbHeadResync.mu.Unlock()
+		ch <- appport.EventEnvelope{Type: "bot.done", Detail: "bm_5"}
+	}
+	out.Reset()
+	errBuf.Reset()
+	appHead := New(Options{
+		Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+		AppClientFactory: func(string) appport.WorkbenchClient {
+			return appport.WorkbenchClient{Bot: fbHeadResync, Events: fbHeadResync}
+		},
+		Env: MuxCLIEnv{Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+	})
+	code, err = appHead.Run([]string{"bot", "head resync"})
+	if code != 0 || err != nil {
+		t.Fatalf("head-stamped overflow resync failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	if strings.TrimSpace(out.String()) != "A B C." {
+		t.Fatalf("expected exact reconciled reply 'A B C.', got %q", out.String())
+	}
+
+	// 5. Turn ownership check: if original turn bm_own was cleared and replaced by bm_other,
+	//    CLI with --yes must NOT confirm or cancel bm_other!
+	fbSuperseded := &fakeBotWorkbench{
+		busy: true,
+		sendSnap: &appport.BotSnapshot{
+			Busy:     true,
+			Messages: []appport.BotMessage{{ID: "bm_own", Role: "assistant", Finished: false}},
+		},
+		lastMessages: []appport.BotMessage{{ID: "bm_other", Role: "assistant", Text: "other turn", Finished: false}},
+		pending:      &appport.BotPendingConfirm{ID: "cf_other", ToolName: "dodo_kill_workspace", Summary: "Kill w9"},
+		sendHook: func(ch chan appport.EventEnvelope) {
+			ch <- appport.EventEnvelope{Type: "events.resync_required", ResyncRequired: true, ResyncReason: appport.ResyncReasonBufferOverflow}
+		},
+	}
+	out.Reset()
+	errBuf.Reset()
+	appSup := New(Options{
+		Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+		AppClientFactory: func(string) appport.WorkbenchClient {
+			return appport.WorkbenchClient{Bot: fbSuperseded, Events: fbSuperseded}
+		},
+		Env: MuxCLIEnv{Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+	})
+	code, err = appSup.Run([]string{"bot", "--yes", "superseded"})
+	if code == 0 || err == nil {
+		t.Fatalf("expected error when own turn was cleared/superseded, got code=%d err=%v", code, err)
+	}
+	if len(fbSuperseded.confirmed) != 0 || fbSuperseded.cancels != 0 {
+		t.Fatalf("must not confirm or cancel unrelated turn: confirmed=%+v cancels=%d", fbSuperseded.confirmed, fbSuperseded.cancels)
+	}
+
+	// 6. Missing completed reply on bot.done after resync must fail instead of exiting 0 with truncated output.
+	fbMissingDone := &fakeBotWorkbench{
+		busy: true,
+		sendSnap: &appport.BotSnapshot{
+			Busy:     true,
+			Messages: []appport.BotMessage{{ID: "bm_6", Role: "assistant", Finished: false}},
+		},
+		lastMessages: []appport.BotMessage{{ID: "bm_6", Role: "assistant", Text: "partial", Finished: false}},
+	}
+	fbMissingDone.sendHook = func(ch chan appport.EventEnvelope) {
+		ch <- appport.EventEnvelope{Type: "bot.delta", Detail: "bm_6", Text: "partial"}
+		ch <- appport.EventEnvelope{Type: "events.resync_required", ResyncRequired: true, ResyncReason: appport.ResyncReasonBufferOverflow}
+		// Another client clears history right before bot.done snapshot reconciliation.
+		fbMissingDone.mu.Lock()
+		fbMissingDone.busy = false
+		fbMissingDone.lastMessages = nil
+		fbMissingDone.mu.Unlock()
+		ch <- appport.EventEnvelope{Type: "bot.done", Detail: "bm_6"}
+	}
+	out.Reset()
+	errBuf.Reset()
+	appMissing := New(Options{
+		Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+		AppClientFactory: func(string) appport.WorkbenchClient {
+			return appport.WorkbenchClient{Bot: fbMissingDone, Events: fbMissingDone}
+		},
+		Env: MuxCLIEnv{Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+	})
+	code, err = appMissing.Run([]string{"bot", "missing done"})
+	if code == 0 || err == nil {
+		t.Fatalf("expected reconciliation error when completed message missing after resync, got code=%d err=%v", code, err)
 	}
 }

@@ -397,8 +397,14 @@ func TestRPCClientSubscribeEventsAndFollowPaneLifecycle(t *testing.T) {
 		}
 
 		sawOverflow := false
+		sawFirst := false
+		firstHadOverflow := false
 		var lastSeq uint64
 		for ev := range ch {
+			if !sawFirst {
+				sawFirst = true
+				firstHadOverflow = ev.ResyncRequired && ev.ResyncReason == appport.ResyncReasonBufferOverflow
+			}
 			if ev.ResyncRequired && ev.ResyncReason == appport.ResyncReasonBufferOverflow {
 				sawOverflow = true
 			}
@@ -407,8 +413,8 @@ func TestRPCClientSubscribeEventsAndFollowPaneLifecycle(t *testing.T) {
 			}
 			lastSeq = ev.Seq
 		}
-		if !sawOverflow || lastSeq != 140 {
-			t.Fatalf("expected client_buffer_overflow resync and tail Seq=140, sawOverflow=%v lastSeq=%d", sawOverflow, lastSeq)
+		if !sawOverflow || !firstHadOverflow || lastSeq != 140 {
+			t.Fatalf("expected client_buffer_overflow on first surviving event and tail Seq=140, sawOverflow=%v firstHadOverflow=%v lastSeq=%d", sawOverflow, firstHadOverflow, lastSeq)
 		}
 	})
 

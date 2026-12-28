@@ -294,7 +294,15 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 			ended = true
 			return false, 0, nil
 		}
-		if last, ok := findTurnAssist(snap); ok && last.Finished {
+		last, hasTurn := findTurnAssist(snap)
+		if turnID != "" && !hasTurn {
+			// Original turn was cleared or superseded by another client; never
+			// confirm or cancel an unrelated active turn.
+			turnErr = fmt.Sprintf("bot turn %s was cleared or superseded (%s)", turnID, reason)
+			ended = true
+			return false, 0, nil
+		}
+		if hasTurn && last.Finished {
 			if recErr := reconcileReplyText(last.Text); recErr != nil {
 				turnErr = recErr.Error()
 			} else if snap.LastError != "" {
@@ -304,19 +312,20 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 			ended = true
 			return false, 0, nil
 		}
+		isOwnActiveTurn := (hasTurn && !last.Finished) || (turnID == "" && snap.Busy)
 		if !streamClosed && !strings.HasPrefix(reason, "stream_error:") {
 			// Recoverable event-buffer overflow on a live subscription: handle any
-			// dropped pending confirmation, pause raw delta writes until bot.done,
-			// and keep consuming events so the active turn completes cleanly.
+			// dropped pending confirmation belonging to our active turn, pause raw
+			// delta writes until bot.done, and keep consuming events cleanly.
 			resynced = true
-			if snap.PendingConfirm != nil {
+			if isOwnActiveTurn && snap.PendingConfirm != nil {
 				if inter, code, hErr := handleConfirm(snap.PendingConfirm.ID, snap.PendingConfirm.Summary, snap.PendingConfirm.Detail); inter {
 					return true, code, hErr
 				}
 			}
 			return false, 0, nil
 		}
-		if snap.Busy {
+		if isOwnActiveTurn && snap.Busy {
 			cancelActiveTurn()
 		}
 		if snap.LastError != "" {
@@ -354,7 +363,9 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 				if inter, code, hErr := reconcileSnapshot(reason, false); inter {
 					return code, hErr
 				}
-				break
+				if ended || ev.Type == appport.EventTypeResyncRequired {
+					break
+				}
 			}
 			switch ev.Type {
 			case "bot.delta":
@@ -373,6 +384,18 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 					fmt.Fprintf(env.Stderr, "[bot] %s\n", ev.Detail)
 				}
 			case "bot.confirm":
+				if turnID != "" {
+					snapCtx, sCancel := context.WithTimeout(context.Background(), 3*time.Second)
+					snap, sErr := wb.Bot.BotSnapshot(snapCtx)
+					sCancel()
+					if sErr != nil {
+						continue
+					}
+					last, hasTurn := findTurnAssist(snap)
+					if !hasTurn || last.Finished || snap.PendingConfirm == nil || (ev.Detail != "" && snap.PendingConfirm.ID != ev.Detail) {
+						continue
+					}
+				}
 				if inter, code, hErr := handleConfirm(ev.Detail, ev.Text, ""); inter {
 					return code, hErr
 				}
@@ -386,10 +409,10 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 					sCancel()
 					if sErr != nil {
 						turnErr = fmt.Sprintf("failed to reconcile bot reply after stream resync: %v", sErr)
-					} else if last, ok := findTurnAssist(snap); ok {
-						if recErr := reconcileReplyText(last.Text); recErr != nil {
-							turnErr = recErr.Error()
-						}
+					} else if last, ok := findTurnAssist(snap); !ok || !last.Finished {
+						turnErr = "failed to reconcile bot reply after stream resync: completed assistant message unavailable"
+					} else if recErr := reconcileReplyText(last.Text); recErr != nil {
+						turnErr = recErr.Error()
 					}
 				}
 				completed = true

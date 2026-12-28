@@ -222,7 +222,8 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 		return nil, func() {}, mapRPCErr(err)
 	}
 	subCtx, cancel := context.WithCancel(ctx)
-	ch := make(chan appport.EventEnvelope, 128)
+	const evBufCap = 128
+	ch := make(chan appport.EventEnvelope, evBufCap)
 	ready := make(chan error, 1)
 	pushEv := func(env appport.EventEnvelope) error {
 		select {
@@ -231,19 +232,35 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 		case <-subCtx.Done():
 			return subCtx.Err()
 		default:
-			select {
-			case <-ch:
-			default:
+			// Drain queued events so we drop the oldest and mark the very first
+			// surviving event after the gap with ResyncRequired (preserving monotonic Seq
+			// and ensuring consumers see the resync signal BEFORE any post-gap deltas).
+			drained := make([]appport.EventEnvelope, 0, evBufCap)
+		drainLoop:
+			for len(drained) < evBufCap {
+				select {
+				case prev := <-ch:
+					drained = append(drained, prev)
+				default:
+					break drainLoop
+				}
 			}
-			env.ResyncRequired = true
-			if env.ResyncReason == "" {
-				env.ResyncReason = appport.ResyncReasonBufferOverflow
+			var requeue []appport.EventEnvelope
+			if len(drained) >= evBufCap {
+				requeue = append(drained[1:], env)
+				requeue[0].ResyncRequired = true
+				if requeue[0].ResyncReason == "" {
+					requeue[0].ResyncReason = appport.ResyncReasonBufferOverflow
+				}
+			} else {
+				requeue = append(drained, env)
 			}
-			select {
-			case ch <- env:
-			case <-subCtx.Done():
-				return subCtx.Err()
-			default:
+			for _, item := range requeue {
+				select {
+				case ch <- item:
+				case <-subCtx.Done():
+					return subCtx.Err()
+				}
 			}
 			return nil
 		}
