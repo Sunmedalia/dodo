@@ -43,7 +43,6 @@ func newTerminalStreamSub(
 				continue
 			}
 
-			attempt = 0
 			exited, resync, gotNormal := drainTerminalFrames(ctx, ch, unsub, paneUID, send)
 			if ctx.Err() != nil {
 				return
@@ -52,7 +51,10 @@ func newTerminalStreamSub(
 				send(StreamClosedMsg{Key: key})
 				return
 			}
+			// Opening a stream alone does not establish recovery. A stream
+			// delivering only overflow markers must exhaust its retry budget.
 			if gotNormal {
+				attempt = 0
 				consecResync = 0
 			}
 			if resync {

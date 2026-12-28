@@ -272,3 +272,33 @@ func TestSendLiteralBypassesBracketedPaste(t *testing.T) {
 	s.Paste("/")
 	waitLockedBuf(t, buf, "\x1b[200~/\x1b[201~")
 }
+
+func TestWideWrapAcrossNonMovingControls(t *testing.T) {
+	for _, seq := range []string{"\a", "\x1b[?2026l\x1b[?2026h", "\x1b[?25l"} {
+		s := NewPipeSession(io.Discard, 4, 3, nil)
+		s.Feed([]byte("ab中"))
+		for _, b := range []byte(seq) {
+			s.Feed([]byte{b})
+		}
+		s.Feed([]byte("X"))
+		lines := captureLines(s)
+		s.Close()
+		if len(lines) < 2 || lines[0] != "ab中" || lines[1] != "X" {
+			t.Errorf("after %q got %q", seq, lines)
+		}
+	}
+}
+
+func TestResizePreservesSplitUTF8(t *testing.T) {
+	s := NewPipeSession(io.Discard, 10, 3, nil)
+	defer s.Close()
+	data := []byte("a中")
+	s.Feed(data[:2])
+	if err := s.Resize(12, 3); err != nil {
+		t.Fatal(err)
+	}
+	s.Feed(data[2:])
+	if got := captureLines(s)[0]; got != "a中" {
+		t.Fatalf("got %q", got)
+	}
+}

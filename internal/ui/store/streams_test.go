@@ -1069,3 +1069,33 @@ func TestTerminalStreamReconnectsImmediatelyOnResyncRequired(t *testing.T) {
 	cancel()
 	<-done
 }
+
+type overflowOnlyStream struct {
+	appport.TerminalStreamPort
+	calls int
+}
+
+func (p *overflowOnlyStream) StreamTerminal(context.Context, appport.TerminalStreamRequest) (<-chan appport.TerminalFrame, func(), error) {
+	p.calls++
+	ch := make(chan appport.TerminalFrame, 1)
+	ch <- appport.TerminalFrame{ResyncRequired: true}
+	close(ch)
+	return ch, nil, nil
+}
+
+func TestTerminalResyncHonorsRetryBudget(t *testing.T) {
+	port := &overflowOnlyStream{}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	sub := newTerminalStreamSub(port, "pane", "client", 80, 24, 60, ReconnectPolicy{MaxAttempts: 1, BaseDelay: time.Millisecond})
+	var closed bool
+	sub(ctx, func(msg runtime.Msg) {
+		if m, ok := msg.(StreamClosedMsg); ok {
+			closed = m.Err != nil
+		}
+	})
+	// Initial stream, immediate resync, then one retry with backoff.
+	if !closed || port.calls != 3 {
+		t.Fatalf("closed with error=%v, calls=%d", closed, port.calls)
+	}
+}

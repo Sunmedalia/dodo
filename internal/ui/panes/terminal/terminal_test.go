@@ -1764,3 +1764,20 @@ func TestTerminalInputStrictFIFOOrderingAndLiteralCoalescing(t *testing.T) {
 		t.Fatalf("rpc[4] = %+v, want Enter", got[4])
 	}
 }
+
+func TestTerminalInputOverflowReportsWithoutAdvancingQueue(t *testing.T) {
+	h := newTermHarness(80, 24)
+	h.m.input = termInputQueue{inFlight: true, items: make([]termInputItem, maxInputQueueItems)}
+	key := runtime.KeyMsg{EventKey: tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone)}
+	cmd := h.sendNoDrain(key)
+	if cmd == nil {
+		t.Fatal("input dropped silently")
+	}
+	h.drain(cmd)
+	if len(h.notified) != 1 || !h.m.input.inFlight || len(h.m.input.items) != maxInputQueueItems {
+		t.Fatal("expected one notification and unchanged queue")
+	}
+	if h.sendNoDrain(key) != nil {
+		t.Fatal("duplicate warning while queue remains full")
+	}
+}

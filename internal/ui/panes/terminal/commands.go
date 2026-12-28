@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"errors"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/pane"
@@ -155,11 +156,13 @@ type termInputDoneMsg struct {
 // paste, and mouse RPCs so concurrent goroutines (or daemon Unix-socket dials)
 // can never reorder fast keystrokes or multi-character IME commits.
 type termInputQueue struct {
-	inFlight bool
-	items    []termInputItem
+	inFlight         bool
+	overflowReported bool
+	items            []termInputItem
 }
 
 func (q *termInputQueue) clearPending() {
+	q.overflowReported = false
 	clear(q.items)
 	q.items = q.items[:0]
 }
@@ -207,6 +210,11 @@ func (m *Model) enqueueInputCmd(item termInputItem) runtime.Cmd {
 	}
 	if len(m.input.items) < maxInputQueueItems {
 		m.input.items = append(m.input.items, item)
+	} else if !m.input.overflowReported {
+		m.input.overflowReported = true
+		return func(context.Context) runtime.Msg {
+			return termIOErrMsg{action: "queue_input", err: errors.New("terminal input queue full, some input was dropped")}
+		}
 	}
 	return nil
 }
@@ -253,6 +261,7 @@ func (m *Model) handleInputDone(ev termInputDoneMsg, ctx pane.Context) runtime.C
 		m.input.inFlight = false
 		return nil
 	}
+	m.input.overflowReported = false
 	next := m.input.items[0]
 	copy(m.input.items, m.input.items[1:])
 	m.input.items[len(m.input.items)-1] = termInputItem{}

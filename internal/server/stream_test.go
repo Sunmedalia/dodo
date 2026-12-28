@@ -1018,3 +1018,57 @@ func TestStreamTerminal_SyncOutputDefersTornMidFrameAndFlushesOnEnd(t *testing.T
 		return ok2 && strings.Contains(joinRowText(r2), "FALLBACK-AFTER-TIMEOUT")
 	}, "sync output safety fallback frame")
 }
+
+func TestStreamTerminal_SyncOutputOnSubscribe(t *testing.T) {
+	mgr, starter := newPipeTestManager(t)
+	client := server.NewLocalAppClient(mgr)
+	ctx := context.Background()
+	pane, err := client.Layout.SplitPane(ctx, appport.SplitRequest{Kind: "terminal", Direction: "right"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := starter.latest().sess
+	tab := mgr.ActiveWorkspace().Panes[pane.PaneID].ActiveTerminal()
+	feed := func(text string) {
+		tab.VTMu.Lock()
+		sess.Feed([]byte(text))
+		tab.VTMu.Unlock()
+		mgr.PublishPaneOutput(pane.WorkspaceID, pane.TabID, pane.PaneID)
+	}
+	feed("\x1b[?2026hpartial")
+	frames, cancel, err := client.TerminalStream.StreamTerminal(ctx, appport.TerminalStreamRequest{Target: pane.UID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	select {
+	case <-frames:
+		t.Fatal("received partial initial frame")
+	case <-time.After(20 * time.Millisecond):
+	}
+	feed("-complete\x1b[?2026l")
+	select {
+	case f := <-frames:
+		row, ok := findRow(f.Rows, 0)
+		if !f.Full || !ok || !strings.Contains(joinRowText(row), "partial-complete") {
+			t.Fatalf("unexpected first frame: %+v", f)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing full frame")
+	}
+}
+
+func TestSendLiteralToClosedSessionReturnsError(t *testing.T) {
+	mgr, starter := newPipeTestManager(t)
+	client := server.NewLocalAppClient(mgr)
+	ctx := context.Background()
+	pane, err := client.Layout.SplitPane(ctx, appport.SplitRequest{Kind: "terminal", Direction: "right"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	starter.latest().sess.Close()
+	_, err = server.NewControlDispatcher(mgr).SendToPaneDomain(ctx, muxrpc.SendRequest{Target: pane.UID, Args: []string{"hello"}, Literal: true})
+	if err == nil {
+		t.Fatal("reported success for rejected literal input")
+	}
+}

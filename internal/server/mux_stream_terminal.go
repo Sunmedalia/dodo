@@ -72,9 +72,33 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 			return err
 		}
 	}
-	initSnap.Frame.Full = true
-	if err := emit(initSnap.Frame); err != nil {
-		return err
+	// A reconnect can land halfway through a synchronized redraw. Keep the
+	// first emission full even if only one row changes before the end marker.
+	var holdDeadline time.Time
+	syncDelay := func(snap core.KernelTerminalFrameSnapshot) time.Duration {
+		if !snap.SyncOutput || snap.Frame.Exited {
+			holdDeadline = time.Time{}
+			return 0
+		}
+		// Bound the whole wait even if successive snapshots catch different
+		// synchronized updates without observing the gap between them.
+		if holdDeadline.IsZero() {
+			start := snap.SyncOutputSince
+			if start.IsZero() {
+				start = time.Now()
+			}
+			holdDeadline = start.Add(maxSyncOutputHold)
+		}
+		return time.Until(holdDeadline)
+	}
+	initialDelay := syncDelay(initSnap)
+	pendingFull := initialDelay > 0
+	if !pendingFull {
+		initSnap.Frame.Full = true
+		if err := emit(initSnap.Frame); err != nil {
+			return err
+		}
+		holdDeadline = time.Time{}
 	}
 
 	prevWidth := initSnap.Frame.Width
@@ -131,21 +155,12 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 		// DEC Mode 2026 (Synchronized Output): defer emitting mid-frame snapshots
 		// until ?2026l closes the update, bounded by maxSyncOutputHold so a
 		// misbehaving child process can never freeze screen updates.
-		if curSnap.SyncOutput && !curSnap.Frame.Exited {
-			var heldFor time.Duration
-			if !curSnap.SyncOutputSince.IsZero() {
-				heldFor = time.Since(curSnap.SyncOutputSince)
-			}
-			if heldFor < maxSyncOutputHold {
-				wait := maxSyncOutputHold - heldFor
-				if wait < 5*time.Millisecond {
-					wait = 5 * time.Millisecond
-				}
-				syncHolding = true
-				resetTimer(wait)
-				return false, nil
-			}
+		if wait := syncDelay(curSnap); wait > 0 {
+			syncHolding = true
+			resetTimer(wait)
+			return false, nil
 		}
+		holdDeadline = time.Time{}
 		syncHolding = false
 
 		frame := curSnap.Frame
@@ -168,12 +183,13 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 
 		curRowHashes := buildRowHashTable(frame.Rows, frame.Height)
 		curMetaHash := hashTerminalFrameMeta(frame)
-		needFull := frame.Width != prevWidth ||
+		needFull := pendingFull || frame.Width != prevWidth ||
 			frame.Height != prevHeight ||
 			frame.Modes.AltScreen != prevAltScreen ||
 			frame.TabID != prevTabID
 
 		if needFull {
+			pendingFull = false
 			frame.Full = true
 			if err := emit(frame); err != nil {
 				return true, err
@@ -217,12 +233,17 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 		return false, nil
 	}
 
+	if pendingFull {
+		syncHolding = true
+		resetTimer(time.Until(holdDeadline))
+	}
+
 	heartbeat := time.NewTicker(terminalStreamHeartbeat)
 	defer heartbeat.Stop()
 
 	scheduleFlush := func() (done bool, err error) {
 		elapsed := time.Since(lastEmit)
-		if elapsed >= minInterval {
+		if pendingFull || elapsed >= minInterval {
 			stopTimer()
 			syncHolding = false
 			return flush()

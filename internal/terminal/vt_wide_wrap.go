@@ -90,13 +90,18 @@ func (s *Session) feedVTWithWideWrapGuardLocked(p []byte) {
 			continue
 		}
 
-		// C0 controls (CR, LF, BS, TAB, BEL, ...) and DEL cancel pending wrap.
+		// Only cursor movement cancels pending wrap. BEL, NUL and DEL do not.
 		if b < 0x20 || b == 0x7f {
 			j := i + 1
 			for j < len(data) && ((data[j] < 0x20 && data[j] != 0x1b) || data[j] == 0x7f) {
 				j++
 			}
-			s.widePendingWrap = false
+			for _, control := range data[i:j] {
+				if control >= '\b' && control <= '\r' {
+					s.widePendingWrap = false
+					break
+				}
+			}
 			s.vtParserState.advance(data[i:j])
 			_, _ = s.VT.Write(data[i:j])
 			i = j
@@ -182,7 +187,8 @@ func (s *Session) flushWidePendingWrapLocked() {
 
 // advanceNonGroundLocked scans forward until s.vtParserState returns to ground
 // state or data ends, reporting whether a completed sequence preserves pending
-// wrap (SGR CSI...m and OSC sequences do not move the cursor).
+// wrap. Mode changes such as synchronized output and cursor visibility
+// may occur between glyphs. flushWidePendingWrapLocked rechecks position and DECAWM.
 func (s *Session) advanceNonGroundLocked(data []byte, start int) (end int, preservePendingWrap bool) {
 	j := start
 	for j < len(data) && !s.vtParserState.inGround() {
@@ -191,7 +197,7 @@ func (s *Session) advanceNonGroundLocked(data []byte, start int) (end int, prese
 		s.vtParserState.advance(data[j : j+1])
 		j++
 		if s.vtParserState.inGround() {
-			if (prevState == vtCSI && b == 'm') || prevState == vtOSC || prevState == vtOSCEsc {
+			if (prevState == vtCSI && (b == 'm' || b == 'h' || b == 'l' || b == 'n' || b == 'p')) || prevState == vtOSC || prevState == vtOSCEsc {
 				preservePendingWrap = true
 			}
 			break

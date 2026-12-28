@@ -519,7 +519,7 @@ func (s *Session) Resize(w, h int) error {
 	s.vtLifeMu.Lock()
 	if !s.vtClosed && s.VT != nil {
 		s.widePendingWrap = false
-		s.wideUTF8Carry = s.wideUTF8Carry[:0]
+		// Bytes held before VT decoding still belong to the next Feed after resize.
 		oldW, oldH := s.VT.Width(), s.VT.Height()
 		if oldW > 0 && oldH > 0 && oldW != w && !s.AltScreenActive() {
 			s.reflowPrimaryScreen(oldW, oldH, w, h)

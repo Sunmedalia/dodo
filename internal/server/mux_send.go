@@ -92,7 +92,9 @@ func (d *ControlDispatcher) SendToPaneDomain(ctx context.Context, req muxrpc.Sen
 					if strings.ContainsAny(act.Text, "\r\n") {
 						submits = true
 					}
-					_ = termSess.SendLiteral(act.Text)
+					if err := termSess.SendLiteral(act.Text); err != nil {
+						return muxrpc.SendResult{}, err
+					}
 				}
 				sent++
 			}
