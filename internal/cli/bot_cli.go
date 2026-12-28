@@ -404,7 +404,7 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 							snapCtx, sCancel := context.WithTimeout(ctx, 3*time.Second)
 							snap, sErr = wb.Bot.BotSnapshot(snapCtx)
 							sCancel()
-							if sErr == nil || ctx.Err() != nil {
+							if sErr == nil || ctx.Err() != nil || attempt == 1 {
 								break
 							}
 							select {
