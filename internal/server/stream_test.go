@@ -889,3 +889,186 @@ func mustMarshalJSON(t *testing.T, v any) json.RawMessage {
 	}
 	return b
 }
+
+func TestSendToPaneDomainLiteralBypassesBracketedPasteWhilePasteBrackets(t *testing.T) {
+	mgr, starter := newPipeTestManager(t)
+	disp := server.NewControlDispatcher(mgr)
+	ctx := context.Background()
+
+	client := server.NewLocalAppClient(mgr)
+	pane, err := client.Layout.SplitPane(ctx, appport.SplitRequest{Kind: "terminal", Direction: "right"})
+	if err != nil {
+		t.Fatalf("SplitPane: %v", err)
+	}
+	rec := starter.latest()
+	rec.sess.Feed([]byte("\x1b[?2004h"))
+
+	// 1. Typing '/' via Literal=true (interactive TUI typing, e.g. Pi slash commands)
+	// MUST send raw "/" rather than bracketed paste "\x1b[200~/\x1b[201~".
+	if _, err := disp.SendToPaneDomain(ctx, muxrpc.SendRequest{
+		Target:  pane.UID,
+		Args:    []string{"/"},
+		Literal: true,
+	}); err != nil {
+		t.Fatalf("SendToPaneDomain literal '/': %v", err)
+	}
+	waitBufContains(t, rec.buf, "/")
+	time.Sleep(20 * time.Millisecond)
+	if got := rec.buf.String(); got != "/" {
+		t.Fatalf("literal '/' under ?2004h produced %q, want raw %q", got, "/")
+	}
+
+	// 2. Non-paste send-keys with text + Enter sends raw text + CR.
+	rec.buf.Reset()
+	if _, err := disp.SendToPaneDomain(ctx, muxrpc.SendRequest{
+		Target: pane.UID,
+		Args:   []string{"/help", "Enter"},
+	}); err != nil {
+		t.Fatalf("SendToPaneDomain /help Enter: %v", err)
+	}
+	waitBufContains(t, rec.buf, "/help\r")
+	if got := rec.buf.String(); got != "/help\r" {
+		t.Fatalf("send-keys '/help Enter' under ?2004h produced %q, want %q", got, "/help\r")
+	}
+
+	// 3. Explicit Paste=true MUST still wrap in bracketed paste markers.
+	rec.buf.Reset()
+	if _, err := disp.SendToPaneDomain(ctx, muxrpc.SendRequest{
+		Target: pane.UID,
+		Args:   []string{"line1\nline2"},
+		Paste:  true,
+	}); err != nil {
+		t.Fatalf("SendToPaneDomain paste: %v", err)
+	}
+	waitBufContains(t, rec.buf, "\x1b[200~line1\nline2\x1b[201~")
+}
+
+func TestStreamTerminal_SyncOutputDefersTornMidFrameAndFlushesOnEnd(t *testing.T) {
+	mgr, starter := newPipeTestManager(t)
+	client := server.NewLocalAppClient(mgr)
+	ctx := context.Background()
+
+	pane, err := client.Layout.SplitPane(ctx, appport.SplitRequest{Kind: "terminal", Direction: "right"})
+	if err != nil {
+		t.Fatalf("SplitPane: %v", err)
+	}
+	rec := starter.latest()
+	feedLocked := func(data []byte) {
+		ws := mgr.ActiveWorkspace()
+		if ws != nil {
+			if p := ws.Panes[pane.PaneID]; p != nil {
+				if tab := p.ActiveTerminal(); tab != nil {
+					tab.VTMu.Lock()
+					rec.sess.Feed(data)
+					tab.VTMu.Unlock()
+					return
+				}
+			}
+		}
+		rec.sess.Feed(data)
+	}
+	feedLocked([]byte("INITIAL-ROW-0\r\nINITIAL-ROW-1"))
+
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	defer streamCancel()
+	frames, cancel, err := client.TerminalStream.StreamTerminal(streamCtx, appport.TerminalStreamRequest{
+		Target: pane.UID,
+		Width:  40,
+		Height: 6,
+		MaxFPS: 60,
+	})
+	if err != nil {
+		t.Fatalf("StreamTerminal: %v", err)
+	}
+	defer cancel()
+
+	_ = waitTermFrame(t, frames, func(f appport.TerminalFrame) bool { return f.Full }, "initial full frame")
+
+	// Chunk 1: begin DEC ?2026h synchronized update, clear screen, write partial content only.
+	feedLocked([]byte("\x1b[?2026h\x1b[2J\x1b[HPARTIAL-TOP"))
+	mgr.PublishPaneOutput(pane.WorkspaceID, pane.TabID, pane.PaneID)
+
+	// No torn mid-frame snapshot should be emitted while ?2026h is still open (< 100ms).
+	select {
+	case torn := <-frames:
+		t.Fatalf("unexpected torn frame emitted while ?2026h active: %+v", torn)
+	case <-time.After(45 * time.Millisecond):
+	}
+
+	// Chunk 2: finish frame and close ?2026l -> complete frame emits atomically.
+	feedLocked([]byte("\x1b[2;1HCOMPLETE-BOTTOM\x1b[?2026l"))
+	mgr.PublishPaneOutput(pane.WorkspaceID, pane.TabID, pane.PaneID)
+
+	complete := waitTermFrame(t, frames, func(f appport.TerminalFrame) bool {
+		r0, ok0 := findRow(f.Rows, 0)
+		r1, ok1 := findRow(f.Rows, 1)
+		return ok0 && ok1 &&
+			strings.Contains(joinRowText(r0), "PARTIAL-TOP") &&
+			strings.Contains(joinRowText(r1), "COMPLETE-BOTTOM")
+	}, "atomic synchronized frame")
+	if complete.Full {
+		t.Fatalf("expected incremental frame after ?2026l, got Full=true")
+	}
+
+	// Safety watchdog: if an app sends ?2026h and never sends ?2026l, stream still flushes after timeout.
+	feedLocked([]byte("\x1b[?2026h\x1b[3;1HFALLBACK-AFTER-TIMEOUT"))
+	mgr.PublishPaneOutput(pane.WorkspaceID, pane.TabID, pane.PaneID)
+	_ = waitTermFrame(t, frames, func(f appport.TerminalFrame) bool {
+		r2, ok2 := findRow(f.Rows, 2)
+		return ok2 && strings.Contains(joinRowText(r2), "FALLBACK-AFTER-TIMEOUT")
+	}, "sync output safety fallback frame")
+}
+
+func TestStreamTerminal_SyncOutputOnSubscribe(t *testing.T) {
+	mgr, starter := newPipeTestManager(t)
+	client := server.NewLocalAppClient(mgr)
+	ctx := context.Background()
+	pane, err := client.Layout.SplitPane(ctx, appport.SplitRequest{Kind: "terminal", Direction: "right"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := starter.latest().sess
+	tab := mgr.ActiveWorkspace().Panes[pane.PaneID].ActiveTerminal()
+	feed := func(text string) {
+		tab.VTMu.Lock()
+		sess.Feed([]byte(text))
+		tab.VTMu.Unlock()
+		mgr.PublishPaneOutput(pane.WorkspaceID, pane.TabID, pane.PaneID)
+	}
+	feed("\x1b[?2026hpartial")
+	frames, cancel, err := client.TerminalStream.StreamTerminal(ctx, appport.TerminalStreamRequest{Target: pane.UID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	select {
+	case <-frames:
+		t.Fatal("received partial initial frame")
+	case <-time.After(20 * time.Millisecond):
+	}
+	feed("-complete\x1b[?2026l")
+	select {
+	case f := <-frames:
+		row, ok := findRow(f.Rows, 0)
+		if !f.Full || !ok || !strings.Contains(joinRowText(row), "partial-complete") {
+			t.Fatalf("unexpected first frame: %+v", f)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing full frame")
+	}
+}
+
+func TestSendLiteralToClosedSessionReturnsError(t *testing.T) {
+	mgr, starter := newPipeTestManager(t)
+	client := server.NewLocalAppClient(mgr)
+	ctx := context.Background()
+	pane, err := client.Layout.SplitPane(ctx, appport.SplitRequest{Kind: "terminal", Direction: "right"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	starter.latest().sess.Close()
+	_, err = server.NewControlDispatcher(mgr).SendToPaneDomain(ctx, muxrpc.SendRequest{Target: pane.UID, Args: []string{"hello"}, Literal: true})
+	if err == nil {
+		t.Fatal("reported success for rejected literal input")
+	}
+}

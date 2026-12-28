@@ -1008,3 +1008,94 @@ func TestEventStreamDaemonChangedResetsCursorOnReconnect(t *testing.T) {
 		t.Fatalf("reconnect after daemon_changed did not reset cursor: %+v", reqs[1])
 	}
 }
+
+func TestTerminalStreamReconnectsImmediatelyOnResyncRequired(t *testing.T) {
+	streamPort := newFakeTerminalStreamPort()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	msgs := make(chan runtime.Msg, 16)
+	sub := newTerminalStreamSub(streamPort, "pn_term_1", "cli-1", 80, 24, 60, ReconnectPolicy{
+		BaseDelay: 5 * time.Second, // large backoff proves resync reconnects immediately!
+		MaxDelay:  10 * time.Second,
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sub(ctx, func(msg runtime.Msg) { msgs <- msg })
+	}()
+
+	waitCond(t, time.Second, func() bool {
+		streamPort.mu.Lock()
+		defer streamPort.mu.Unlock()
+		return streamPort.callCount["pn_term_1"] >= 1
+	}, "initial StreamTerminal connection")
+
+	streamPort.mu.Lock()
+	ch1 := streamPort.active["pn_term_1"]
+	streamPort.mu.Unlock()
+
+	// Initial full frame on stream #1.
+	ch1 <- appport.TerminalFrame{PaneUID: "pn_term_1", Full: true, Width: 80, Height: 24, FeedSeq: 1}
+	waitMsg(t, msgs, time.Second, func(m runtime.Msg) bool {
+		tf, ok := m.(TerminalFrameMsg)
+		return ok && tf.Frame.Full && tf.Frame.FeedSeq == 1
+	})
+
+	// Overflow resync signal on stream #1 must trigger immediate reconnect without waiting for backoff.
+	ch1 <- appport.TerminalFrame{PaneUID: "pn_term_1", ResyncRequired: true, ResyncReason: "overflow"}
+	waitMsg(t, msgs, time.Second, func(m runtime.Msg) bool {
+		tf, ok := m.(TerminalFrameMsg)
+		return ok && tf.Frame.ResyncRequired
+	})
+
+	waitCond(t, time.Second, func() bool {
+		streamPort.mu.Lock()
+		defer streamPort.mu.Unlock()
+		return streamPort.callCount["pn_term_1"] >= 2
+	}, "immediate second StreamTerminal connection after ResyncRequired")
+
+	streamPort.mu.Lock()
+	ch2 := streamPort.active["pn_term_1"]
+	streamPort.mu.Unlock()
+
+	// Stream #2 delivers the fresh Full=true recovery frame.
+	ch2 <- appport.TerminalFrame{PaneUID: "pn_term_1", Full: true, Width: 80, Height: 24, FeedSeq: 99}
+	waitMsg(t, msgs, time.Second, func(m runtime.Msg) bool {
+		tf, ok := m.(TerminalFrameMsg)
+		return ok && tf.Frame.Full && tf.Frame.FeedSeq == 99
+	})
+
+	cancel()
+	<-done
+}
+
+type overflowOnlyStream struct {
+	appport.TerminalStreamPort
+	calls int
+}
+
+func (p *overflowOnlyStream) StreamTerminal(context.Context, appport.TerminalStreamRequest) (<-chan appport.TerminalFrame, func(), error) {
+	p.calls++
+	ch := make(chan appport.TerminalFrame, 1)
+	ch <- appport.TerminalFrame{ResyncRequired: true}
+	close(ch)
+	return ch, nil, nil
+}
+
+func TestTerminalResyncHonorsRetryBudget(t *testing.T) {
+	port := &overflowOnlyStream{}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	sub := newTerminalStreamSub(port, "pane", "client", 80, 24, 60, ReconnectPolicy{MaxAttempts: 1, BaseDelay: time.Millisecond})
+	var closed bool
+	sub(ctx, func(msg runtime.Msg) {
+		if m, ok := msg.(StreamClosedMsg); ok {
+			closed = m.Err != nil
+		}
+	})
+	// Initial stream, immediate resync, then one retry with backoff.
+	if !closed || port.calls != 3 {
+		t.Fatalf("closed with error=%v, calls=%d", closed, port.calls)
+	}
+}

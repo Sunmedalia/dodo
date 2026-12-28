@@ -335,6 +335,25 @@ func (s *Session) enqueueJob(job inputJob) error {
 	}
 }
 
+// SendLiteral enqueues raw typed text directly to the PTY without bracketed
+// paste wrapping or newline trimming. Interactive keystrokes and non-paste
+// send-keys literal segments use this path so applications with DEC ?2004
+// enabled (such as Pi, Claude Code, and modern shells) process typed
+// characters as regular keyboard input rather than pasted blobs.
+func (s *Session) SendLiteral(text string) error {
+	if s == nil {
+		return errors.New("terminal session is unavailable")
+	}
+	if text == "" {
+		return nil
+	}
+	enter := strings.HasSuffix(text, "\r") || strings.HasSuffix(text, "\n")
+	if !enter {
+		s.NoteInteraction()
+	}
+	return s.enqueuePrompt(inputJob{payload: []byte(text)}, enter)
+}
+
 // SendInput safely delivers text to the running PTY without blocking the UI
 // event loop. When bracketed paste is active on the terminal (as in TUI coding
 // agents and modern shells), multi-line content is wrapped in \x1b[200~..\x1b[201~

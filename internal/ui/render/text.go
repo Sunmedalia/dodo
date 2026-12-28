@@ -3,7 +3,7 @@ package render
 import (
 	"strings"
 
-	"github.com/rivo/uniseg"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func isPrintableASCII(s string) bool {
@@ -31,6 +31,23 @@ func displayGraphemeWidth(str string, rawW int) int {
 	return rawW
 }
 
+// NextGrapheme returns the first grapheme cluster in s, the remaining tail,
+// and its display width using the same clipperhouse/displaywidth grapheme
+// width engine used by charmbracelet/x/vt and tcell/v3.
+func NextGrapheme(s string) (cluster, rest string, width int) {
+	if len(s) == 0 {
+		return "", "", 0
+	}
+	if s[0] >= 0x20 && s[0] < 0x7f && (len(s) == 1 || s[1] < 0x80) {
+		return s[:1], s[1:], 1
+	}
+	cluster, width = ansi.FirstGraphemeCluster(s, ansi.GraphemeWidth)
+	if len(cluster) == 0 {
+		return s[:1], s[1:], 1
+	}
+	return cluster, s[len(cluster):], width
+}
+
 // GraphemeWidth returns the terminal cell display width of a single grapheme cluster,
 // matching Canvas.DrawText's control-character sanitization (width 1 for C0/DEL).
 func GraphemeWidth(grapheme string) int {
@@ -43,7 +60,11 @@ func GraphemeWidth(grapheme string) int {
 	if hasControlRune(grapheme) {
 		return 1
 	}
-	return uniseg.StringWidth(grapheme)
+	cluster, w := ansi.FirstGraphemeCluster(grapheme, ansi.GraphemeWidth)
+	if len(cluster) == len(grapheme) {
+		return w
+	}
+	return MeasureWidth(grapheme)
 }
 
 // MeasureWidth returns the terminal cell display width of text using grapheme clusters,
@@ -55,13 +76,12 @@ func MeasureWidth(text string) int {
 	if isPrintableASCII(text) {
 		return len(text)
 	}
-	if !hasControlRune(text) {
-		return uniseg.StringWidth(text)
-	}
 	w := 0
-	g := uniseg.NewGraphemes(text)
-	for g.Next() {
-		w += displayGraphemeWidth(g.Str(), g.Width())
+	for rest := text; len(rest) > 0; {
+		var str string
+		var gw int
+		str, rest, gw = NextGrapheme(rest)
+		w += displayGraphemeWidth(str, gw)
 	}
 	return w
 }
@@ -83,13 +103,15 @@ func ClipText(text string, maxW int) string {
 	}
 	var sb strings.Builder
 	w := 0
-	g := uniseg.NewGraphemes(text)
-	for g.Next() {
-		gw := displayGraphemeWidth(g.Str(), g.Width())
+	for rest := text; len(rest) > 0; {
+		var str string
+		var rawW int
+		str, rest, rawW = NextGrapheme(rest)
+		gw := displayGraphemeWidth(str, rawW)
 		if w+gw > maxW {
 			break
 		}
-		sb.WriteString(g.Str())
+		sb.WriteString(str)
 		w += gw
 	}
 	return sb.String()
@@ -119,13 +141,15 @@ func Truncate(text string, maxW int) string {
 	limit := maxW - 1
 	var sb strings.Builder
 	w := 0
-	g := uniseg.NewGraphemes(text)
-	for g.Next() {
-		gw := displayGraphemeWidth(g.Str(), g.Width())
+	for rest := text; len(rest) > 0; {
+		var str string
+		var rawW int
+		str, rest, rawW = NextGrapheme(rest)
+		gw := displayGraphemeWidth(str, rawW)
 		if w+gw > limit {
 			break
 		}
-		sb.WriteString(g.Str())
+		sb.WriteString(str)
 		w += gw
 	}
 	sb.WriteString("…")
@@ -167,10 +191,11 @@ func wrapParagraph(para string, maxW int) []string {
 	lastSpaceEnd := -1
 	widthBeforeSpace := 0
 
-	g := uniseg.NewGraphemes(para)
-	for g.Next() {
-		str := g.Str()
-		gw := g.Width()
+	for rest := para; len(rest) > 0; {
+		var str string
+		var rawW int
+		str, rest, rawW = NextGrapheme(rest)
+		gw := displayGraphemeWidth(str, rawW)
 
 		// A single grapheme wider than maxW (e.g. wide CJK/emoji when maxW == 1):
 		// emit it on its own line rather than dropping or looping.

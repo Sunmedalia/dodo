@@ -242,6 +242,55 @@ func (b *BufferSurface) Clear(st tcell.Style) {
 	}
 }
 
+// ResetSize ensures the buffer is w x h and clears all cells to st,
+// reusing the underlying cell slice when capacity allows.
+func (b *BufferSurface) ResetSize(w, h int, st tcell.Style) {
+	if b == nil {
+		return
+	}
+	if w < 0 {
+		w = 0
+	}
+	if h < 0 {
+		h = 0
+	}
+	total := w * h
+	if b.w == w && b.h == h && len(b.cells) == total {
+		b.Clear(st)
+		return
+	}
+	b.w = w
+	b.h = h
+	if total == 0 {
+		b.cells = nil
+		return
+	}
+	if cap(b.cells) >= total {
+		b.cells = b.cells[:total]
+	} else {
+		b.cells = make([]Cell, total)
+	}
+	b.Clear(st)
+}
+
+// RawCellAt returns the cell at (x, y) without cloning Comb.
+// Callers must not mutate the returned Comb slice.
+func (b *BufferSurface) RawCellAt(x, y int) (Cell, bool) {
+	if b == nil || x < 0 || y < 0 || x >= b.w || y >= b.h {
+		return Cell{}, false
+	}
+	return b.cells[y*b.w+x], true
+}
+
+// CellsEqual reports whether two BufferSurface cells have identical rune,
+// combining marks, display width, and tcell style.
+func CellsEqual(a, b Cell) bool {
+	return a.Main == b.Main &&
+		a.Width == b.Width &&
+		a.Style == b.Style &&
+		slices.Equal(a.Comb, b.Comb)
+}
+
 // SetContent writes a grapheme cluster at (x, y), maintaining wide-cell invariants.
 func (b *BufferSurface) SetContent(x, y int, mainc rune, combc []rune, st tcell.Style) {
 	if b == nil || x < 0 || y < 0 || x >= b.w || y >= b.h {

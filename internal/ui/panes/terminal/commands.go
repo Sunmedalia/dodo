@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"errors"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/pane"
@@ -128,6 +129,65 @@ func (m *Model) syncFocusCmd(ctx pane.Context) runtime.Cmd {
 
 // --- Async Port Command Helpers ---
 
+const (
+	maxInputQueueItems       = 4096
+	maxCoalescedLiteralBytes = 4096
+)
+
+type termInputKind uint8
+
+const (
+	termInputKeys termInputKind = iota + 1
+	termInputMouse
+	termInputTab
+)
+
+type termInputItem struct {
+	kind  termInputKind
+	keys  appport.TerminalSendRequest
+	mouse appport.TerminalMouseRequest
+	tab   runtime.Cmd
+}
+
+type termActionDoneMsg struct {
+	action      string
+	refreshTabs bool
+	err         error
+}
+
+type termInputDoneMsg struct {
+	action string
+	err    error
+}
+
+// termInputQueue enforces strict per-pane FIFO delivery for terminal key,
+// paste, and mouse RPCs so concurrent goroutines (or daemon Unix-socket dials)
+// can never reorder fast keystrokes or multi-character IME commits.
+type termInputQueue struct {
+	inFlight         bool
+	overflowReported bool
+	items            []termInputItem
+}
+
+// Only discard input for the exited tab. A queued switch or restart still
+// needs to run, along with the input intended for its destination.
+func (q *termInputQueue) discardExitedInput() {
+	for i, item := range q.items {
+		if item.kind == termInputTab {
+			clear(q.items[:i])
+			q.items = q.items[i:]
+			return
+		}
+	}
+	q.clearPending()
+}
+
+func (q *termInputQueue) clearPending() {
+	q.overflowReported = false
+	clear(q.items)
+	q.items = q.items[:0]
+}
+
 // AcceptsLiveSyncInput reports whether this terminal pane should broadcast or
 // receive synchronized input across sibling terminal panes (only in live mode
 // while the shell process is still running).
@@ -135,36 +195,146 @@ func (m *Model) AcceptsLiveSyncInput() bool {
 	return m != nil && m.mode == modeLive && !m.exited
 }
 
+func canCoalesceLiteralKeyReq(prev, next appport.TerminalSendRequest) bool {
+	return prev.Literal && next.Literal &&
+		!prev.Paste && !next.Paste &&
+		!prev.Enter && !next.Enter &&
+		prev.Target == next.Target &&
+		len(prev.Args) == 1 && len(next.Args) == 1 &&
+		len(prev.Args[0])+len(next.Args[0]) <= maxCoalescedLiteralBytes
+}
+
+func canCoalesceMouseMoveReq(prev, next appport.TerminalMouseRequest) bool {
+	return prev.Kind == "move" && next.Kind == "move" &&
+		prev.Target == next.Target &&
+		prev.Button == next.Button &&
+		prev.Shift == next.Shift &&
+		prev.Alt == next.Alt &&
+		prev.Ctrl == next.Ctrl
+}
+
+func (m *Model) enqueueInputCmd(item termInputItem) runtime.Cmd {
+	if !m.input.inFlight {
+		m.input.inFlight = true
+		return m.dispatchInputItemCmd(item)
+	}
+	if n := len(m.input.items); n > 0 {
+		last := &m.input.items[n-1]
+		if last.kind == termInputKeys && item.kind == termInputKeys && canCoalesceLiteralKeyReq(last.keys, item.keys) {
+			last.keys.Args = []string{last.keys.Args[0] + item.keys.Args[0]}
+			return nil
+		}
+		if last.kind == termInputMouse && item.kind == termInputMouse && canCoalesceMouseMoveReq(last.mouse, item.mouse) {
+			last.mouse = item.mouse
+			return nil
+		}
+	}
+	if len(m.input.items) < maxInputQueueItems {
+		m.input.items = append(m.input.items, item)
+	} else {
+		return m.inputOverflowCmd()
+	}
+	return nil
+}
+
+func (m *Model) inputOverflowCmd() runtime.Cmd {
+	if !m.input.overflowReported {
+		m.input.overflowReported = true
+		return func(context.Context) runtime.Msg {
+			return termIOErrMsg{action: "queue_input", err: errors.New("terminal input queue full, some input was dropped")}
+		}
+	}
+	return nil
+}
+
+func (m *Model) dispatchInputItemCmd(item termInputItem) runtime.Cmd {
+	switch item.kind {
+	case termInputTab:
+		return item.tab
+	case termInputKeys:
+		if m.termIO == nil {
+			m.input.inFlight = false
+			return nil
+		}
+		port := m.termIO
+		req := item.keys
+		return func(ctx context.Context) runtime.Msg {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			return termInputDoneMsg{action: "send_keys", err: port.SendTerminalKeys(ctx, req)}
+		}
+	case termInputMouse:
+		if m.stream == nil {
+			m.input.inFlight = false
+			return nil
+		}
+		port := m.stream
+		req := item.mouse
+		return func(ctx context.Context) runtime.Msg {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			return termInputDoneMsg{action: "send_mouse", err: port.SendTerminalMouse(ctx, req)}
+		}
+	default:
+		m.input.inFlight = false
+		return nil
+	}
+}
+
+func (m *Model) handleTabDone(ev termActionDoneMsg, ctx pane.Context) runtime.Cmd {
+	if ev.action == "switch_term_tab" || ev.err != nil {
+		m.switchingToTabID = 0
+	}
+	if ev.err != nil {
+		// Never send queued keystrokes to the previous tab after a failed switch.
+		m.input.clearPending()
+		if ev.action == "restart_term_tab" {
+			m.exited = true
+		}
+		if ctx.Notify != nil {
+			ctx.Notify("error", ev.err.Error())
+		}
+	}
+	next := m.advanceInputQueue()
+	if ev.err != nil || ev.refreshTabs {
+		return runtime.Batch(m.listTabsCmd(), next)
+	}
+	return next
+}
+
+func (m *Model) handleInputDone(ev termInputDoneMsg, ctx pane.Context) runtime.Cmd {
+	if ev.err != nil && ctx.Notify != nil {
+		ctx.Notify("error", ev.err.Error())
+	}
+	return m.advanceInputQueue()
+}
+
+func (m *Model) advanceInputQueue() runtime.Cmd {
+	if len(m.input.items) == 0 {
+		m.input.inFlight = false
+		return nil
+	}
+	m.input.overflowReported = false
+	next := m.input.items[0]
+	m.input.items[0] = termInputItem{}
+	m.input.items = m.input.items[1:]
+	return m.dispatchInputItemCmd(next)
+}
+
 func (m *Model) sendKeysCmd(req appport.TerminalSendRequest) runtime.Cmd {
 	if m.termIO == nil {
 		return nil
 	}
-	port := m.termIO
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		if err := port.SendTerminalKeys(ctx, req); err != nil {
-			return termIOErrMsg{action: "send_keys", err: err}
-		}
-		return nil
-	}
+	return m.enqueueInputCmd(termInputItem{kind: termInputKeys, keys: req})
 }
 
 func (m *Model) sendMouseCmd(req appport.TerminalMouseRequest) runtime.Cmd {
 	if m.stream == nil {
 		return nil
 	}
-	port := m.stream
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		if err := port.SendTerminalMouse(ctx, req); err != nil {
-			return termIOErrMsg{action: "send_mouse", err: err}
-		}
-		return nil
-	}
+	return m.enqueueInputCmd(termInputItem{kind: termInputMouse, mouse: req})
 }
 
 func (m *Model) fetchScrollbackCmd(offset, limit int) runtime.Cmd {
@@ -220,24 +390,33 @@ func (m *Model) listTabsCmd() runtime.Cmd {
 	}
 }
 
+// The server resolves a pane to its active tab when the RPC runs.
+// Serialize every operation that can change that target with user input.
+func (m *Model) enqueueTabCmd(cmd runtime.Cmd) runtime.Cmd {
+	return m.enqueueInputCmd(termInputItem{kind: termInputTab, tab: cmd})
+}
+
 func (m *Model) newTerminalTabCmd() runtime.Cmd {
 	if m.stream == nil {
 		return nil
 	}
 	port := m.stream
 	target := m.paneUID
-	return func(ctx context.Context) runtime.Msg {
+	return m.enqueueTabCmd(func(ctx context.Context) runtime.Msg {
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		_, err := port.NewTerminalTab(ctx, target, "")
 		return termActionDoneMsg{action: "new_term_tab", refreshTabs: true, err: err}
-	}
+	})
 }
 
 func (m *Model) switchTerminalTabCmd(tabIndex int) runtime.Cmd {
 	if m.stream == nil || tabIndex < 0 {
 		return nil
+	}
+	if len(m.input.items) >= maxInputQueueItems {
+		return m.inputOverflowCmd()
 	}
 	if tabIndex < len(m.tabs) {
 		m.activeTabIdx = tabIndex
@@ -254,13 +433,13 @@ func (m *Model) switchTerminalTabCmd(tabIndex int) runtime.Cmd {
 	m.scrollOffset = 0
 	port := m.stream
 	target := m.paneUID
-	return func(ctx context.Context) runtime.Msg {
+	return m.enqueueTabCmd(func(ctx context.Context) runtime.Msg {
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		err := port.SwitchTerminalTab(ctx, target, tabIndex)
 		return termActionDoneMsg{action: "switch_term_tab", refreshTabs: true, err: err}
-	}
+	})
 }
 
 func (m *Model) closeTerminalTabCmd(tabIndex int) runtime.Cmd {
@@ -270,18 +449,21 @@ func (m *Model) closeTerminalTabCmd(tabIndex int) runtime.Cmd {
 	m.exitOverlayToLive()
 	port := m.stream
 	target := m.paneUID
-	return func(ctx context.Context) runtime.Msg {
+	return m.enqueueTabCmd(func(ctx context.Context) runtime.Msg {
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		err := port.CloseTerminalTab(ctx, target, tabIndex)
 		return termActionDoneMsg{action: "close_term_tab", refreshTabs: true, err: err}
-	}
+	})
 }
 
 func (m *Model) restartTerminalTabCmd() runtime.Cmd {
 	if m.stream == nil {
 		return nil
+	}
+	if len(m.input.items) >= maxInputQueueItems {
+		return m.inputOverflowCmd()
 	}
 	m.exited = false
 	m.exitCode = 0
@@ -293,11 +475,11 @@ func (m *Model) restartTerminalTabCmd() runtime.Cmd {
 	m.scrollOffset = 0
 	port := m.stream
 	target := m.paneUID
-	return func(ctx context.Context) runtime.Msg {
+	return m.enqueueTabCmd(func(ctx context.Context) runtime.Msg {
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		err := port.RestartTerminalTab(ctx, target)
 		return termActionDoneMsg{action: "restart_term_tab", refreshTabs: true, err: err}
-	}
+	})
 }

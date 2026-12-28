@@ -57,6 +57,10 @@ type Program struct {
 	hasLastMouse     bool
 
 	hitMap       *render.HitMap
+	backBuf      *render.BufferSurface
+	frontBuf     *render.BufferSurface
+	frontValid   bool
+	prevCursor   screenCursorState
 	subMgr       *SubManager
 	cmdWG        sync.WaitGroup
 	colorTty     *tty.ColorTty
@@ -514,59 +518,62 @@ func (p *Program) stopFrameTimer() {
 
 func (p *Program) renderFrame() {
 	w, h := p.screen.Size()
-	p.screen.Clear()
 	p.hitMap.Clear()
 
-	canvas := render.NewCanvas(render.NewScreenSurface(p.screen))
+	if p.backBuf == nil {
+		p.backBuf = render.NewBufferSurface(w, h)
+	} else {
+		p.backBuf.ResetSize(w, h, tcell.StyleDefault)
+	}
+
+	canvas := render.NewCanvas(p.backBuf)
 	p.model.View(canvas, p.hitMap)
 
-	anchorX, anchorY, hasAnchor, anchorHidden, cursorShape := canvas.IMEAnchorFull()
-	cursorBlink := canvas.CursorBlink()
-	if hasAnchor && !anchorHidden {
-		switch cursorShape {
-		case 1:
-			if cursorBlink {
-				p.screen.SetCursorStyle(tcell.CursorStyleBlinkingUnderline)
-			} else {
-				p.screen.SetCursorStyle(tcell.CursorStyleSteadyUnderline)
-			}
-		case 2:
-			if cursorBlink {
-				p.screen.SetCursorStyle(tcell.CursorStyleBlinkingBar)
-			} else {
-				p.screen.SetCursorStyle(tcell.CursorStyleSteadyBar)
-			}
-		default:
-			if cursorBlink {
-				p.screen.SetCursorStyle(tcell.CursorStyleBlinkingBlock)
-			} else {
-				p.screen.SetCursorStyle(tcell.CursorStyleDefault)
-			}
+	fw, fh := 0, 0
+	if p.frontBuf != nil {
+		fw, fh = p.frontBuf.Size()
+	}
+	fullRedraw := !p.frontValid || p.needSync || p.frontBuf == nil || fw != w || fh != h
+
+	changedCells := flushDoubleBuffer(p.screen, p.frontBuf, p.backBuf, fullRedraw)
+	p.frontBuf, p.backBuf = p.backBuf, p.frontBuf
+	p.frontValid = true
+
+	curCursor, anchorX, anchorY, hiddenAnchor := computeCursorState(canvas)
+	cursorChanged := fullRedraw || !p.prevCursor.valid || p.prevCursor != curCursor
+
+	if cursorChanged {
+		p.screen.SetCursorStyle(curCursor.style)
+		if curCursor.visible {
+			p.screen.ShowCursor(anchorX, anchorY)
+		} else {
+			p.screen.HideCursor()
 		}
-		p.screen.ShowCursor(anchorX, anchorY)
-	} else {
-		p.screen.SetCursorStyle(tcell.CursorStyleDefault)
-		p.screen.HideCursor()
+		p.prevCursor = curCursor
 	}
 
-	if p.colorTty != nil {
-		p.colorTty.BeginSyncFrame()
-		// When cursor is visible, ShowCursor already emits the cursor position;
-		// when hidden with a logical IME anchor (e.g. Claude Code / Gemini CLI / Pi),
-		// pass hasAnchor=true so EndSyncFrame rewrites tcell's bottom-right park
-		// to (anchorX, anchorY) while keeping the hardware cursor hidden.
-		// Deferred so a panic in Sync()/Show() never leaves colorTty capturing terminal reset sequences.
-		defer p.colorTty.EndSyncFrame(w, h, anchorX, anchorY, hasAnchor && anchorHidden)
-	}
-	if p.needSync {
-		p.screen.Sync()
-		p.needSync = false
-	} else {
-		p.screen.Show()
-	}
-	if p.colorTty == nil && hasAnchor && anchorHidden && anchorX >= 0 && anchorY >= 0 && anchorX < w && anchorY < h {
-		if rawTty, ok := p.screen.Tty(); ok && rawTty != nil {
-			_, _ = fmt.Fprintf(rawTty, "\x1b[%d;%dH", anchorY+1, anchorX+1)
+	if fullRedraw || changedCells > 0 || cursorChanged {
+		func() {
+			if p.colorTty != nil {
+				p.colorTty.BeginSyncFrame()
+				// When cursor is visible, ShowCursor already emits the cursor position;
+				// when hidden with a logical IME anchor (e.g. Claude Code / Gemini CLI / Pi),
+				// pass hasAnchor=true so EndSyncFrame rewrites tcell's bottom-right park
+				// to (anchorX, anchorY) while keeping the hardware cursor hidden.
+				// Deferred so a panic in Sync()/Show() never leaves colorTty capturing terminal reset sequences.
+				defer p.colorTty.EndSyncFrame(w, h, anchorX, anchorY, hiddenAnchor)
+			}
+			if p.needSync {
+				p.screen.Sync()
+				p.needSync = false
+			} else {
+				p.screen.Show()
+			}
+		}()
+		if p.colorTty == nil && hiddenAnchor && anchorX >= 0 && anchorY >= 0 && anchorX < w && anchorY < h {
+			if rawTty, ok := p.screen.Tty(); ok && rawTty != nil {
+				_, _ = fmt.Fprintf(rawTty, "\x1b[%d;%dH", anchorY+1, anchorX+1)
+			}
 		}
 	}
 

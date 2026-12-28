@@ -35,6 +35,7 @@ type fakeTermIO struct {
 	resizes   []resizeCall
 	resizeErr error
 	sendErr   error
+	onSend    func(req appport.TerminalSendRequest) error
 }
 
 func (f *fakeTermIO) CapturePane(context.Context, string, int) (appport.TerminalCapture, error) {
@@ -50,6 +51,14 @@ func (f *fakeTermIO) SendTerminalInput(context.Context, string, string, bool) er
 }
 
 func (f *fakeTermIO) SendTerminalKeys(_ context.Context, req appport.TerminalSendRequest) error {
+	f.mu.Lock()
+	cb := f.onSend
+	f.mu.Unlock()
+	if cb != nil {
+		if err := cb(req); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sentKeys = append(f.sentKeys, req)
@@ -1670,5 +1679,158 @@ func TestWaveDCopyModePromptJump(t *testing.T) {
 	h.sendKey(tcell.KeyRune, "]", tcell.ModNone)
 	if h.m.copyRow != 4 {
 		t.Fatalf("expected ']' to jump forward to row 4, got %d", h.m.copyRow)
+	}
+}
+
+func TestTerminalInputStrictFIFOOrderingAndLiteralCoalescing(t *testing.T) {
+	h := newTermHarness(80, 24)
+
+	// Block the very first SendTerminalKeys call until all remaining keystrokes
+	// have been queued on the UI goroutine, simulating a slow Unix-socket RPC
+	// during a multi-character CJK IME commit burst.
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var callNum int
+	var callMu sync.Mutex
+	h.io.onSend = func(req appport.TerminalSendRequest) error {
+		callMu.Lock()
+		n := callNum
+		callNum++
+		callMu.Unlock()
+		if n == 0 {
+			close(firstEntered)
+			<-releaseFirst
+		}
+		return nil
+	}
+
+	// Simulate an IME commit burst: "是的命令怎么" + Backspace + Paste("hi") + Enter.
+	burst := []runtime.Msg{
+		runtime.KeyMsg{EventKey: tcell.NewEventKey(tcell.KeyRune, "是", tcell.ModNone)},
+		runtime.KeyMsg{EventKey: tcell.NewEventKey(tcell.KeyRune, "的", tcell.ModNone)},
+		runtime.KeyMsg{EventKey: tcell.NewEventKey(tcell.KeyRune, "命", tcell.ModNone)},
+		runtime.KeyMsg{EventKey: tcell.NewEventKey(tcell.KeyRune, "令", tcell.ModNone)},
+		runtime.KeyMsg{EventKey: tcell.NewEventKey(tcell.KeyRune, "怎", tcell.ModNone)},
+		runtime.KeyMsg{EventKey: tcell.NewEventKey(tcell.KeyRune, "么", tcell.ModNone)},
+		runtime.KeyMsg{EventKey: tcell.NewEventKey(tcell.KeyBackspace2, "", tcell.ModNone)},
+		runtime.PasteMsg{Text: "hi"},
+		runtime.KeyMsg{EventKey: tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone)},
+	}
+
+	firstCmd := h.sendNoDrain(burst[0])
+	if firstCmd == nil {
+		t.Fatal("expected first keystroke to dispatch immediately")
+	}
+
+	// Run firstCmd asynchronously (just like Program.dispatchCmd).
+	firstResultCh := make(chan []runtime.Msg, 1)
+	go func() {
+		firstResultCh <- execCmd(context.Background(), firstCmd)
+	}()
+	<-firstEntered
+
+	// While firstCmd is still in flight, feed every remaining event on the UI loop.
+	for i := 1; i < len(burst); i++ {
+		if cmd := h.sendNoDrain(burst[i]); cmd != nil {
+			t.Fatalf("event %d dispatched concurrently while prior input was in flight", i)
+		}
+	}
+
+	// Unblock firstCmd and feed its completion back into Update to drain the queue.
+	close(releaseFirst)
+	for _, msg := range <-firstResultCh {
+		h.send(msg)
+	}
+
+	got := h.io.keysSnapshot()
+	// Expected strict FIFO order with queued literal runes ("的命令怎么") coalesced into one RPC:
+	// [0] Literal "是", [1] Literal "的命令怎么", [2] BSpace, [3] Paste "hi", [4] Enter.
+	if len(got) != 5 {
+		t.Fatalf("expected 5 serialized RPCs (with coalesced literal batch), got %d: %+v", len(got), got)
+	}
+	if !got[0].Literal || strings.Join(got[0].Args, "") != "是" {
+		t.Fatalf("rpc[0] = %+v, want literal '是'", got[0])
+	}
+	if !got[1].Literal || strings.Join(got[1].Args, "") != "的命令怎么" {
+		t.Fatalf("rpc[1] = %+v, want coalesced literal '的命令怎么'", got[1])
+	}
+	if got[2].Literal || got[2].Paste || len(got[2].Args) != 1 || got[2].Args[0] != "BSpace" {
+		t.Fatalf("rpc[2] = %+v, want BSpace", got[2])
+	}
+	if !got[3].Paste || len(got[3].Args) != 1 || got[3].Args[0] != "hi" {
+		t.Fatalf("rpc[3] = %+v, want Paste 'hi'", got[3])
+	}
+	if got[4].Literal || got[4].Paste || len(got[4].Args) != 1 || got[4].Args[0] != "Enter" {
+		t.Fatalf("rpc[4] = %+v, want Enter", got[4])
+	}
+}
+
+func TestTerminalInputOverflowReportsWithoutAdvancingQueue(t *testing.T) {
+	h := newTermHarness(80, 24)
+	h.m.input = termInputQueue{inFlight: true, items: make([]termInputItem, maxInputQueueItems)}
+	key := runtime.KeyMsg{EventKey: tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone)}
+	cmd := h.sendNoDrain(key)
+	if cmd == nil {
+		t.Fatal("input dropped silently")
+	}
+	h.drain(cmd)
+	if len(h.notified) != 1 || !h.m.input.inFlight || len(h.m.input.items) != maxInputQueueItems {
+		t.Fatal("expected one notification and unchanged queue")
+	}
+	if h.sendNoDrain(key) != nil {
+		t.Fatal("duplicate warning while queue remains full")
+	}
+}
+
+func TestTerminalInputCannotCrossTabSwitch(t *testing.T) {
+	h := newTermHarness(80, 24)
+	h.stream.tabs = []appport.TerminalTabInfo{{ID: 1, Active: true}, {ID: 2}}
+	h.m.setTabs(h.stream.tabs, 0)
+	var delivered []string
+	h.io.onSend = func(req appport.TerminalSendRequest) error {
+		for _, tab := range h.stream.tabs {
+			if tab.Active {
+				delivered = append(delivered, fmt.Sprintf("%d:%s", tab.ID, req.Args[0]))
+			}
+		}
+		return nil
+	}
+	// Hold the first RPC while typing into both tabs.
+	first := h.sendNoDrain(runtime.PasteMsg{Text: "first"})
+	h.send(runtime.PasteMsg{Text: "before"})
+	h.send(pane.FocusActionMsg{PaneUID: "pn_term_1", Action: "next_term_tab"})
+	h.send(runtime.PasteMsg{Text: "after"})
+	h.drain(first)
+	if got := strings.Join(delivered, ","); got != "1:first,1:before,2:after" {
+		t.Fatalf("deliveries = %s", got)
+	}
+}
+
+func TestTerminalInputDroppedAfterFailedTabSwitch(t *testing.T) {
+	h := newTermHarness(80, 24)
+	h.stream.tabs = []appport.TerminalTabInfo{{ID: 1, Active: true}, {ID: 2}}
+	h.m.setTabs(h.stream.tabs, 0)
+	h.io.onSend = func(appport.TerminalSendRequest) error { t.Fatal("input sent to previous tab"); return nil }
+	switchCmd := h.m.switchTerminalTabCmd(1)
+	if switchCmd == nil {
+		t.Fatal("switch not dispatched")
+	}
+	h.send(runtime.PasteMsg{Text: "for tab two"})
+	h.send(termActionDoneMsg{action: "switch_term_tab", err: errors.New("switch failed")})
+	if h.m.input.inFlight || len(h.m.input.items) != 0 || h.m.activeTabID != 1 {
+		t.Fatal("failed switch did not restore original tab and clear queued input")
+	}
+}
+
+func TestExitedTabDiscardsOnlyItsOwnPendingInput(t *testing.T) {
+	q := termInputQueue{items: []termInputItem{
+		{kind: termInputKeys},
+		{kind: termInputMouse},
+		{kind: termInputTab},
+		{kind: termInputKeys},
+	}}
+	q.discardExitedInput()
+	if len(q.items) != 2 || q.items[0].kind != termInputTab || q.items[1].kind != termInputKeys {
+		t.Fatalf("pending after exit: %+v", q.items)
 	}
 }

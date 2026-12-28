@@ -2,6 +2,7 @@ package core
 
 import (
 	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/core/termctrl"
@@ -356,13 +357,15 @@ func (k *Kernel) TerminalShellPIDs(wsFilter string) (daemonID, root string, entr
 // KernelTerminalFrameSnapshot pairs a captured TerminalFrame with pane routing
 // identity and monotonic sideband counters for deduplicated 60fps streaming.
 type KernelTerminalFrameSnapshot struct {
-	PaneID        int
-	Frame         appport.TerminalFrame
-	ClipboardSeq  uint64
-	ClipboardText string
-	NotifySeq     uint64
-	NotifyTitle   string
-	NotifyBody    string
+	PaneID          int
+	Frame           appport.TerminalFrame
+	ClipboardSeq    uint64
+	ClipboardText   string
+	NotifySeq       uint64
+	NotifyTitle     string
+	NotifyBody      string
+	SyncOutput      bool
+	SyncOutputSince time.Time
 }
 
 // SnapshotTerminalFrame captures a full run-length encoded viewport frame for
@@ -480,6 +483,7 @@ func (k *Kernel) SnapshotTerminalFrameWithSideband(target string, width, height 
 	prog := sess.ProgressState()
 	sideband := sess.SidebandState()
 	sessTitle := sess.TitleString()
+	syncOutput, syncOutputSince := sess.SyncOutputState()
 	t.VTMu.Unlock()
 
 	title := paneCustomTitle
@@ -523,11 +527,13 @@ func (k *Kernel) SnapshotTerminalFrameWithSideband(target string, width, height 
 			ProgressState: uint8(prog.State),
 			ProgressValue: prog.Percent,
 		},
-		ClipboardSeq:  sideband.ClipboardSeq,
-		ClipboardText: sideband.ClipboardText,
-		NotifySeq:     sideband.NotifySeq,
-		NotifyTitle:   sideband.NotifyTitle,
-		NotifyBody:    sideband.NotifyBody,
+		ClipboardSeq:    sideband.ClipboardSeq,
+		ClipboardText:   sideband.ClipboardText,
+		NotifySeq:       sideband.NotifySeq,
+		NotifyTitle:     sideband.NotifyTitle,
+		NotifyBody:      sideband.NotifyBody,
+		SyncOutput:      syncOutput,
+		SyncOutputSince: syncOutputSince,
 	}, nil
 }
 

@@ -17,6 +17,7 @@ func newTerminalStreamSub(
 	key := TerminalSubKey(paneUID)
 	return func(ctx context.Context, send func(runtime.Msg)) {
 		attempt := 0
+		consecResync := 0
 		for {
 			if ctx.Err() != nil {
 				return
@@ -42,14 +43,33 @@ func newTerminalStreamSub(
 				continue
 			}
 
-			attempt = 0
-			exited := drainTerminalFrames(ctx, ch, unsub, paneUID, send)
+			exited, resync, gotNormal := drainTerminalFrames(ctx, ch, unsub, paneUID, send)
 			if ctx.Err() != nil {
 				return
 			}
 			if exited {
 				send(StreamClosedMsg{Key: key})
 				return
+			}
+			// Opening a stream alone does not establish recovery. A stream
+			// delivering only overflow markers must exhaust its retry budget.
+			if gotNormal {
+				attempt = 0
+				consecResync = 0
+			}
+			if resync {
+				consecResync++
+				if consecResync == 1 {
+					// Reconnect immediately so the server resets its dirty-row
+					// hash baseline and delivers a fresh Full=true viewport frame.
+					continue
+				}
+				resyncErr := appport.NewError(appport.CodeUnavailable, "terminal stream resync required")
+				if !waitStreamBackoff(ctx, policy, &attempt, resyncErr) {
+					send(StreamClosedMsg{Key: key, Err: resyncErr})
+					return
+				}
+				continue
 			}
 			closedErr := appport.NewError(appport.CodeUnavailable, "terminal stream closed")
 			if !waitStreamBackoff(ctx, policy, &attempt, closedErr) {
@@ -66,7 +86,7 @@ func drainTerminalFrames(
 	unsub func(),
 	paneUID string,
 	send func(runtime.Msg),
-) (exited bool) {
+) (exited bool, resync bool, gotNormal bool) {
 	defer func() {
 		if unsub != nil {
 			unsub()
@@ -75,16 +95,20 @@ func drainTerminalFrames(
 	for {
 		select {
 		case <-ctx.Done():
-			return false
+			return false, false, gotNormal
 		case frame, ok := <-ch:
 			if !ok {
-				return exited
+				return exited, false, gotNormal
 			}
 			if frame.PaneUID == "" {
 				frame.PaneUID = paneUID
 			}
 			exited = frame.Exited
 			send(TerminalFrameMsg{PaneUID: paneUID, Frame: frame})
+			if frame.ResyncRequired && !frame.Full {
+				return false, true, gotNormal
+			}
+			gotNormal = true
 		}
 	}
 }

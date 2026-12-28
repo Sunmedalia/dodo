@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
@@ -34,6 +35,17 @@ func (s *Session) registerHandlers() {
 			s.FocusReporting = enabled
 		case ansi.ModeLightDark:
 			s.ColorSchemeReporting = enabled
+		case ansi.ModeAutoWrap:
+			s.autoWrap = enabled
+		case ansi.ModeSynchronizedOutput:
+			if enabled {
+				if !s.SyncOutput {
+					s.syncOutputSince = time.Now()
+				}
+			} else {
+				s.syncOutputSince = time.Time{}
+			}
+			s.SyncOutput = enabled
 		case decModeAltScroll:
 			s.AltScroll = enabled
 		}
@@ -129,6 +141,16 @@ func (s *Session) registerHandlers() {
 		s.VT.SendText(fmt.Sprintf("\x1b[>4;%dm", level))
 		return true
 	})
+	// CSI 3 J (xterm ED 3): clear scrollback only without wiping the visible
+	// active screen (charmbracelet/x/vt@v0.1.0 erroneously clears both).
+	s.VT.RegisterCsiHandler('J', func(params ansi.Params) bool {
+		n, _, _ := params.Param(0, 0)
+		if n != 3 {
+			return false
+		}
+		s.VT.ClearScrollback()
+		return true
+	})
 	// DEC Mode 2031: color scheme query CSI ? 996 n -> CSI ? 997 ; 1/2 n
 	s.VT.RegisterCsiHandler(ansi.Command('?', 0, 'n'), func(params ansi.Params) bool {
 		n, _, ok := params.Param(0, 0)
@@ -138,18 +160,34 @@ func (s *Session) registerHandlers() {
 		s.VT.SendText(ansi.LightDarkReport(!s.isLight))
 		return true
 	})
-	// DEC Mode 2031: DECRQM query CSI ? 2031 $ p -> CSI ? 2031 ; 1/2 $ y
+	// DEC Mode 2031 & 2026: DECRQM query CSI ? Ps $ p -> CSI ? Ps ; 1/2 $ y
 	s.VT.RegisterCsiHandler(ansi.Command('?', '$', 'p'), func(params ansi.Params) bool {
 		mode, _, ok := params.Param(0, 0)
-		if !ok || mode != int(ansi.ModeLightDark) {
+		if !ok {
 			return false
 		}
-		status := 2
-		if s.ColorSchemeReporting {
-			status = 1
+		switch ansi.DECMode(mode) {
+		case ansi.ModeLightDark:
+			status := 2
+			s.stateMu.RLock()
+			if s.ColorSchemeReporting {
+				status = 1
+			}
+			s.stateMu.RUnlock()
+			s.VT.SendText(fmt.Sprintf("\x1b[?2031;%d$y", status))
+			return true
+		case ansi.ModeSynchronizedOutput:
+			status := 2
+			s.stateMu.RLock()
+			if s.SyncOutput {
+				status = 1
+			}
+			s.stateMu.RUnlock()
+			s.VT.SendText(fmt.Sprintf("\x1b[?2026;%d$y", status))
+			return true
+		default:
+			return false
 		}
-		s.VT.SendText(fmt.Sprintf("\x1b[?2031;%d$y", status))
-		return true
 	})
 	// DECSCUSR (CSI Ps SP q): track explicit cursor shape independently of
 	// charmbracelet/x/vt's SaveCursor/RestoreCursor (DECSC/DECRC must not
@@ -218,6 +256,9 @@ func (s *Session) registerHandlers() {
 		}
 		s.BracketedPaste = false
 		s.AltScroll = true
+		s.autoWrap = true
+		s.SyncOutput = false
+		s.syncOutputSince = time.Time{}
 		clear(s.mouseModes)
 		s.MouseReporting = false
 		s.MouseSGR = false
