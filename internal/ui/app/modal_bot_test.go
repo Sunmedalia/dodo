@@ -88,19 +88,39 @@ func TestBotOverlayOpenSendStreamConfirmAndHide(t *testing.T) {
 	}
 	bp.mu.Unlock()
 
-	// 4. Destructive confirmation banner responds to 'y' (Allow) when input is empty.
+	// 4. Destructive confirmation banner displays BOTH summary and detail (e.g. send_keys payload),
+	//    transcript shows pending tool args, and 'y' (Allow) works when input is empty.
 	bp.mu.Lock()
+	bp.snap.Messages = append(bp.snap.Messages, appport.BotMessage{
+		ID:   "m3",
+		Role: "assistant",
+		Tools: []appport.BotToolCall{{
+			ID:     "tc_send",
+			Name:   "dodo_send_keys",
+			Args:   `{"target":"w1:t1:p1","text":"echo hello-secret-check","enter":true}`,
+			Status: "pending_confirm",
+		}},
+	})
 	bp.snap.PendingConfirm = &appport.BotPendingConfirm{
 		ID:       "cfm-42",
-		ToolName: "dodo_kill_workspace",
-		Summary:  "Kill workspace w2 (docs)",
+		ToolName: "dodo_send_keys",
+		Summary:  `Send input to pane "w1:t1:p1"`,
+		Detail:   `target="w1:t1:p1" enter=true text="echo hello-secret-check"`,
 	}
 	bp.mu.Unlock()
-	h.Send(store.EventEnvelopeMsg{Event: appport.EventEnvelope{Type: "bot.confirm", Detail: "cfm-42", Text: "Kill workspace w2"}})
+	h.Send(store.EventEnvelopeMsg{Event: appport.EventEnvelope{Type: "bot.confirm", Detail: "cfm-42", Text: `Send input to pane "w1:t1:p1"`}})
 	h.DrainCmds(ctx)
 	h.Draw()
-	if !strings.Contains(h.ViewText(), "Confirm destructive action: dodo_kill_workspace") {
-		t.Fatalf("expected confirm banner in bot overlay:\n%s", h.ViewText())
+	confirmView := h.ViewText()
+	for _, want := range []string{
+		"Confirm destructive action: dodo_send_keys",
+		`Send input to pane "w1:t1:p1"`,
+		`echo hello-secret-check`,
+		`enter=true`,
+	} {
+		if !strings.Contains(confirmView, want) {
+			t.Fatalf("expected confirm banner/transcript to display %q before approval:\n%s", want, confirmView)
+		}
 	}
 	h.SendKey(tcell.KeyRune, 'y', tcell.ModNone)
 	h.DrainCmds(ctx)

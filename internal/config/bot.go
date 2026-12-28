@@ -529,14 +529,16 @@ func UpdateHooksConfig(configPath string, mutate func(hooks *[]AgentHookConfig) 
 				legacyNARaw = raw
 			}
 		}
-		migratedLegacy := false
-		if !hasTopHooks && len(legacyNARaw) > 0 {
+		legacyHooksPresent := false
+		if len(legacyNARaw) > 0 {
 			var legacy struct {
 				Hooks []AgentHookConfig `json:"hooks"`
 			}
 			if json.Unmarshal(legacyNARaw, &legacy) == nil && len(legacy.Hooks) > 0 {
-				cur = legacy.Hooks
-				migratedLegacy = true
+				legacyHooksPresent = true
+				if !hasTopHooks {
+					cur = legacy.Hooks
+				}
 			}
 		}
 		if err := mutate(&cur); err != nil {
@@ -546,9 +548,9 @@ func UpdateHooksConfig(configPath string, mutate func(hooks *[]AgentHookConfig) 
 			return err
 		}
 		if len(cur) == 0 {
-			if migratedLegacy {
-				// Persist an explicit empty top-level array so legacy nativeAgent.hooks
-				// does not resurrect deleted hooks on subsequent config reloads.
+			if legacyHooksPresent {
+				// Persist an explicit empty top-level array whenever legacy
+				// nativeAgent.hooks exists on disk so deleted hooks never resurrect on reload.
 				settings["hooks"] = json.RawMessage("[]")
 				return nil
 			}

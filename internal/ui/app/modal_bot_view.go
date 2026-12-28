@@ -60,7 +60,19 @@ func (m *WorkbenchModel) renderBotModal(c *render.Canvas, hm *render.HitMap) {
 		composerH := min(2, rect.H)
 		confirmH := 0
 		if snap.PendingConfirm != nil && rect.H > composerH {
-			confirmH = min(3, rect.H-composerH)
+			wantConfirmH := 3
+			det := strings.TrimSpace(snap.PendingConfirm.Detail)
+			sum := strings.TrimSpace(snap.PendingConfirm.Summary)
+			if det != "" && det != sum {
+				detailW := max(1, rect.W-2)
+				detLines := len(render.WrapText("args: "+det, detailW))
+				if detLines >= 2 && rect.H >= composerH+5+2 {
+					wantConfirmH = 5
+				} else {
+					wantConfirmH = 4
+				}
+			}
+			confirmH = min(wantConfirmH, rect.H-composerH)
 		}
 		errH := 0
 		errBanner := strings.TrimSpace(m.bot.errText)
@@ -267,6 +279,9 @@ func (m *WorkbenchModel) buildBotTranscriptLines(width int, th theme.Theme) []bo
 				} else {
 					out = append(out, botRenderedLine{text: line, style: st})
 				}
+				if tc.Status == "pending_confirm" && strings.TrimSpace(tc.Args) != "" {
+					wrapAppend("    ", "args: "+strings.TrimSpace(tc.Args), warnToolSt)
+				}
 			}
 			displayText := msg.Text
 			if isTrailingLiveAssist && m.bot.streamingText != "" {
@@ -309,30 +324,46 @@ func (m *WorkbenchModel) renderBotConfirmBanner(body *render.Canvas, hm *render.
 	body.Fill(rect, ' ', tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg))
 	warnSt := tcell.StyleDefault.Foreground(th.Warning).Background(bg).Bold(true)
 	detSt := tcell.StyleDefault.Foreground(th.TextPrimary).Background(bg)
+	argSt := tcell.StyleDefault.Foreground(th.TextSecondary).Background(bg)
 
 	x := rect.X + 1
 	w := max(1, rect.W-2)
 	body.DrawTextEllipsis(x, rect.Y, w, fmt.Sprintf("⚠ Confirm destructive action: %s", pc.ToolName), warnSt)
+
+	summary := strings.TrimSpace(pc.Summary)
+	detail := strings.TrimSpace(pc.Detail)
+	if summary == "" {
+		summary = detail
+		detail = ""
+	}
 	if rect.H >= 2 {
-		summary := strings.TrimSpace(pc.Summary)
-		if summary == "" {
-			summary = strings.TrimSpace(pc.Detail)
-		}
 		body.DrawTextEllipsis(x, rect.Y+1, w, summary, detSt)
+	}
+	btnRow := rect.Y + rect.H - 1
+	if rect.H >= 4 && detail != "" && detail != summary {
+		availDetailRows := rect.H - 3
+		wrapped := render.WrapText("args: "+detail, w)
+		for i := 0; i < availDetailRows && i < len(wrapped); i++ {
+			line := wrapped[i]
+			if i == availDetailRows-1 && len(wrapped) > availDetailRows {
+				line = strings.TrimRight(line, " ") + "…"
+			}
+			body.DrawTextEllipsis(x, rect.Y+2+i, w, line, argSt)
+		}
 	}
 	if rect.H >= 3 {
 		allowLbl := " [y] Allow "
 		denyLbl := " [n] Deny "
 		aw := render.MeasureWidth(allowLbl)
 		dw := render.MeasureWidth(denyLbl)
-		allowRect := layout.Rect{X: x, Y: rect.Y + 2, W: min(aw, w), H: 1}
+		allowRect := layout.Rect{X: x, Y: btnRow, W: min(aw, w), H: 1}
 		body.DrawText(allowRect.X, allowRect.Y, allowRect.W, allowLbl, tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Success).Bold(true))
 		if hm != nil {
 			hm.Add(render.HitTarget{Rect: allowRect, Kind: render.HitButton, ID: "bot:confirm:allow", ZIndex: z})
 		}
 		dx := allowRect.X + allowRect.W + 2
 		if dx < rect.X+rect.W-1 {
-			denyRect := layout.Rect{X: dx, Y: rect.Y + 2, W: min(dw, rect.X+rect.W-dx), H: 1}
+			denyRect := layout.Rect{X: dx, Y: btnRow, W: min(dw, rect.X+rect.W-dx), H: 1}
 			body.DrawText(denyRect.X, denyRect.Y, denyRect.W, denyLbl, tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Error).Bold(true))
 			if hm != nil {
 				hm.Add(render.HitTarget{Rect: denyRect, Kind: render.HitButton, ID: "bot:confirm:deny", ZIndex: z})

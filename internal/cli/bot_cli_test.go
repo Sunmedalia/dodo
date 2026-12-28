@@ -19,6 +19,8 @@ type fakeBotWorkbench struct {
 	evCh         chan appport.EventEnvelope
 	sent         appport.BotSendRequest
 	confirmed    []appport.BotConfirmRequest
+	cancels      int
+	busy         bool
 	pending      *appport.BotPendingConfirm
 	sendHook     func(ch chan appport.EventEnvelope)
 	lastMessages []appport.BotMessage
@@ -40,6 +42,7 @@ func (f *fakeBotWorkbench) BotSnapshot(context.Context) (appport.BotSnapshot, er
 		Enabled:        true,
 		Kind:           "openai-chat",
 		Model:          "gpt-4.1-mini",
+		Busy:           f.busy,
 		Messages:       append([]appport.BotMessage(nil), f.lastMessages...),
 		PendingConfirm: f.pending,
 	}, nil
@@ -58,6 +61,10 @@ func (f *fakeBotWorkbench) BotSend(_ context.Context, req appport.BotSendRequest
 }
 
 func (f *fakeBotWorkbench) BotCancel(context.Context) (appport.BotActionResult, error) {
+	f.mu.Lock()
+	f.cancels++
+	f.busy = false
+	f.mu.Unlock()
 	return appport.BotActionResult{OK: true, Message: "cancelled"}, nil
 }
 
@@ -232,5 +239,97 @@ func TestConfigEffectiveJSONRedactsBotHeaders(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "[REDACTED]") {
 		t.Fatalf("expected [REDACTED] placeholder in output:\n%s", out.String())
+	}
+}
+
+func TestBotCLIRecoversPartialReplyAndBufferOverflowResync(t *testing.T) {
+	// 1. Partial delta followed by stream close after server finished must reconcile missing suffix.
+	fbPartial := &fakeBotWorkbench{
+		lastMessages: []appport.BotMessage{{ID: "bm_2", Role: "assistant", Text: "Hello complete world.", Finished: true}},
+		sendHook: func(ch chan appport.EventEnvelope) {
+			ch <- appport.EventEnvelope{Type: "bot.delta", Text: "Hello "}
+			close(ch)
+		},
+	}
+	var out, errBuf bytes.Buffer
+	appPartial := New(Options{
+		Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+		AppClientFactory: func(string) appport.WorkbenchClient {
+			return appport.WorkbenchClient{Bot: fbPartial, Events: fbPartial}
+		},
+		Env: MuxCLIEnv{Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+	})
+	code, err := appPartial.Run([]string{"bot", "say hello"})
+	if code != 0 || err != nil {
+		t.Fatalf("partial disconnect reconcile failed: code=%d err=%v", code, err)
+	}
+	if strings.TrimSpace(out.String()) != "Hello complete world." {
+		t.Fatalf("expected reconciled full reply, got %q", out.String())
+	}
+
+	// 2. Live buffer overflow (ResyncRequired without stream_error) while busy keeps consuming
+	//    and reconciles complete text on bot.done without cancelling or truncating.
+	fbOverflow := &fakeBotWorkbench{
+		busy: true,
+		lastMessages: []appport.BotMessage{
+			{ID: "bm_3", Role: "assistant", Text: "Part1 ", Finished: false},
+		},
+	}
+	fbOverflow.sendHook = func(ch chan appport.EventEnvelope) {
+		ch <- appport.EventEnvelope{Type: "bot.delta", Text: "Part1 "}
+		ch <- appport.EventEnvelope{Type: "events.resync_required", ResyncRequired: true, ResyncReason: "overflow"}
+		fbOverflow.mu.Lock()
+		fbOverflow.busy = false
+		fbOverflow.lastMessages = []appport.BotMessage{
+			{ID: "bm_3", Role: "assistant", Text: "Part1 Part2 Part3.", Finished: true},
+		}
+		fbOverflow.mu.Unlock()
+		ch <- appport.EventEnvelope{Type: "bot.done", Detail: "completed"}
+	}
+	out.Reset()
+	errBuf.Reset()
+	appOverflow := New(Options{
+		Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+		AppClientFactory: func(string) appport.WorkbenchClient {
+			return appport.WorkbenchClient{Bot: fbOverflow, Events: fbOverflow}
+		},
+		Env: MuxCLIEnv{Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+	})
+	code, err = appOverflow.Run([]string{"bot", "overflow test"})
+	if code != 0 || err != nil {
+		t.Fatalf("overflow resync failed: code=%d err=%v", code, err)
+	}
+	if strings.TrimSpace(out.String()) != "Part1 Part2 Part3." {
+		t.Fatalf("expected full reconciled reply after overflow, got %q", out.String())
+	}
+	if fbOverflow.cancels != 0 {
+		t.Fatalf("expected 0 cancels on recoverable overflow, got %d", fbOverflow.cancels)
+	}
+
+	// 3. Fatal stream close while turn is still busy cancels active turn before exiting non-zero.
+	fbBusyDrop := &fakeBotWorkbench{
+		busy: true,
+		lastMessages: []appport.BotMessage{
+			{ID: "bm_4", Role: "assistant", Text: "working...", Finished: false},
+		},
+		sendHook: func(ch chan appport.EventEnvelope) {
+			close(ch)
+		},
+	}
+	out.Reset()
+	errBuf.Reset()
+	appBusyDrop := New(Options{
+		Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+		AppClientFactory: func(string) appport.WorkbenchClient {
+			return appport.WorkbenchClient{Bot: fbBusyDrop, Events: fbBusyDrop}
+		},
+		Env: MuxCLIEnv{Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+	})
+	code, err = appBusyDrop.Run([]string{"bot", "drop test"})
+	if code == 0 || err == nil {
+		t.Fatalf("expected non-zero error on fatal disconnect while busy, got code=%d err=%v", code, err)
+	}
+	if fbBusyDrop.cancels != 1 {
+		t.Fatalf("expected active turn cancelled on fatal stream disconnect, got cancels=%d", fbBusyDrop.cancels)
 	}
 }

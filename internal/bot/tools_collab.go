@@ -117,7 +117,7 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 					"pane":{"type":"string","description":"Existing running agent pane ref/UID to attach"},
 					"alias":{"type":"string"},
 					"role":{"type":"string"},
-					"worktreeMode":{"type":"string","enum":["shared","isolated"]},
+					"worktreeMode":{"type":"string","enum":["shared","isolated","worktree"],"description":"shared (default) or isolated/worktree for a dedicated git worktree"},
 					"admin":{"type":"boolean"}
 				}
 			}`),
@@ -134,13 +134,20 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
+				wtMode := strings.TrimSpace(in.WorktreeMode)
+				switch strings.ToLower(wtMode) {
+				case "isolated", "worktree", "new":
+					wtMode = "worktree"
+				case "shared", "":
+					wtMode = strings.ToLower(wtMode)
+				}
 				return ops.AddGroupMember(ctx, appport.GroupAddMemberRequest{
 					Group:        in.Group,
 					AgentID:      in.AgentID,
 					Pane:         in.Pane,
 					Alias:        in.Alias,
 					Role:         in.Role,
-					WorktreeMode: in.WorktreeMode,
+					WorktreeMode: wtMode,
 					Admin:        in.Admin,
 				})
 			},

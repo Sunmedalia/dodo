@@ -200,3 +200,77 @@ func TestLLMClientBlocksRedirects(t *testing.T) {
 		t.Fatalf("expected exactly 1 HTTP call (no redirect followed), got %d", calls)
 	}
 }
+
+func TestKeylessLocalLoopbackAllowedForAnthropicAndGemini(t *testing.T) {
+	// 1. Keyless local Anthropic endpoint succeeds without x-api-key header.
+	ap, err := NewAnthropicProvider("local-anth", ProviderConfig{
+		Kind:    "anthropic",
+		BaseURL: "http://127.0.0.1:8080",
+	}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if got := r.Header.Get("x-api-key"); got != "" {
+			t.Errorf("expected no x-api-key header for keyless local request, got %q", got)
+		}
+		return sseResponse("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"), nil
+	})
+	if _, _, err := ap.Stream(context.Background(), StreamRequest{
+		Model:    "claude-local",
+		Messages: []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, func(StreamEvent) {}); err != nil {
+		t.Fatalf("local keyless Anthropic failed: %v", err)
+	}
+
+	// 2. Remote keyless Anthropic endpoint must still fail with ErrAuth.
+	remoteAnth, err := NewAnthropicProvider("remote-anth", ProviderConfig{
+		Kind:    "anthropic",
+		BaseURL: "https://api.anthropic.com",
+	}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := remoteAnth.Stream(context.Background(), StreamRequest{
+		Model:    "claude-sonnet-4-5",
+		Messages: []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, func(StreamEvent) {}); err == nil {
+		t.Fatal("expected ErrAuth for keyless remote Anthropic endpoint")
+	}
+
+	// 3. Keyless local Gemini endpoint succeeds without x-goog-api-key header.
+	gp, err := NewGeminiProvider("local-gem", ProviderConfig{
+		Kind:    "gemini",
+		BaseURL: "http://localhost:8081/v1beta",
+	}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gp.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if got := r.Header.Get("x-goog-api-key"); got != "" {
+			t.Errorf("expected no x-goog-api-key header for keyless local request, got %q", got)
+		}
+		return sseResponse("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}\n\n"), nil
+	})
+	if _, _, err := gp.Stream(context.Background(), StreamRequest{
+		Model:    "gemini-local",
+		Messages: []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, func(StreamEvent) {}); err != nil {
+		t.Fatalf("local keyless Gemini failed: %v", err)
+	}
+
+	// 4. Remote keyless Gemini endpoint must still fail with ErrAuth.
+	remoteGem, err := NewGeminiProvider("remote-gem", ProviderConfig{
+		Kind:    "gemini",
+		BaseURL: "https://generativelanguage.googleapis.com/v1beta",
+	}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := remoteGem.Stream(context.Background(), StreamRequest{
+		Model:    "gemini-2.5-flash",
+		Messages: []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, func(StreamEvent) {}); err == nil {
+		t.Fatal("expected ErrAuth for keyless remote Gemini endpoint")
+	}
+}

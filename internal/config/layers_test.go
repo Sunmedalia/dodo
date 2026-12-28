@@ -346,19 +346,27 @@ func TestBotRedactionHeadersAuthAndLegacyHooksMigration(t *testing.T) {
 		t.Fatalf("expected key source 'headers', got %q", src)
 	}
 
-	// 3. UpdateHooksConfig migrates legacy nativeAgent.hooks and deleting all hooks
-	//    writes an explicit empty "hooks": [] so legacy hooks do not resurrect on reload.
+	// 3. UpdateHooksConfig migrates legacy nativeAgent.hooks; even when a legacy hook
+	//    is first edited/toggled (creating top-level "hooks") and later deleted,
+	//    an explicit empty "hooks": [] is persisted so legacy hooks never resurrect on reload.
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config.json")
 	raw := `{"nativeAgent":{"hooks":[{"event":"Stop","command":"echo hi"}]}}`
 	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Delete the migrated hook via UpdateHooksConfig.
+	// Step 1: toggle/edit the migrated hook (writes top-level "hooks", leaving legacy nativeAgent.hooks).
 	if err := UpdateHooksConfig(cfgPath, func(hooks *[]AgentHookConfig) error {
 		if len(*hooks) != 1 || (*hooks)[0].Command != "echo hi" {
 			t.Fatalf("expected legacy hook seeded, got %+v", *hooks)
 		}
+		(*hooks)[0].Disabled = true
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateHooksConfig toggle: %v", err)
+	}
+	// Step 2: delete the last hook in a subsequent mutation.
+	if err := UpdateHooksConfig(cfgPath, func(hooks *[]AgentHookConfig) error {
 		*hooks = nil
 		return nil
 	}); err != nil {
@@ -369,6 +377,6 @@ func TestBotRedactionHeadersAuthAndLegacyHooksMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(reloaded.Hooks) != 0 {
-		t.Fatalf("deleted legacy hook resurrected after reload: %+v", reloaded.Hooks)
+		t.Fatalf("deleted legacy hook resurrected after edit->delete reload: %+v", reloaded.Hooks)
 	}
 }

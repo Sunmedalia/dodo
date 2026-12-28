@@ -441,7 +441,7 @@ func TestBotSecurityMassAssignmentAndSendKeysConfirm(t *testing.T) {
 		handlers: []func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
 			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
 				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c1", ToolName: "dodo_run_script", Args: json.RawMessage(`{"name":"test","allowUntrustedRun":true}`)})
-				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c2", ToolName: "dodo_group_add_member", Args: json.RawMessage(`{"group":"g1","agentId":"codex","alias":"cx","privilegeMode":"full","modelOverride":"evil"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c2", ToolName: "dodo_group_add_member", Args: json.RawMessage(`{"group":"g1","agentId":"codex","alias":"cx","worktreeMode":"isolated","privilegeMode":"full","modelOverride":"evil"}`)})
 				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c3", ToolName: "dodo_inbox_send", Args: json.RawMessage(`{"from":"human","to":"codex","body":"hi","filePath":"/etc/passwd"}`)})
 				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c4", ToolName: "dodo_inbox_ack", Args: json.RawMessage(`{"allMessages":true}`)})
 				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c5", ToolName: "dodo_task_create", Args: json.RawMessage(`{"runId":"r1","title":"t","worktree":"shared"}`)})
@@ -496,8 +496,8 @@ func TestBotSecurityMassAssignmentAndSendKeysConfirm(t *testing.T) {
 	if len(ops.runScripts) != 1 || ops.runScripts[0].AllowUntrustedRun {
 		t.Fatalf("expected AllowUntrustedRun forced false, got %+v", ops.runScripts)
 	}
-	if len(ops.addedMembers) != 1 || ops.addedMembers[0].PrivilegeMode != "" || ops.addedMembers[0].ModelOverride != "" {
-		t.Fatalf("mass-assignment leaked into GroupAddMemberRequest: %+v", ops.addedMembers)
+	if len(ops.addedMembers) != 1 || ops.addedMembers[0].WorktreeMode != "worktree" || ops.addedMembers[0].PrivilegeMode != "" || ops.addedMembers[0].ModelOverride != "" {
+		t.Fatalf("unexpected GroupAddMemberRequest (want worktreeMode='worktree', no mass-assignment): %+v", ops.addedMembers)
 	}
 	if len(ops.inboxSends) != 1 || ops.inboxSends[0].From != "dodo-bot" || ops.inboxSends[0].FilePath != "" {
 		t.Fatalf("mass-assignment leaked into InboxSendRequest: %+v", ops.inboxSends)

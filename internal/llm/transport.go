@@ -169,6 +169,17 @@ func newBaseHTTPClient(id string, cfg ProviderConfig, apiKey, proxyURL string) (
 	}, nil
 }
 
+// isLocalEndpoint reports whether the configured baseURL targets loopback
+// (localhost / 127.0.0.1 / ::1), matching config.IsLocalEndpoint for keyless local proxies.
+func (b *baseHTTPClient) isLocalEndpoint() bool {
+	u, err := url.Parse(strings.TrimSpace(b.baseURL))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
 // hasCustomHeader reports whether cfg.Headers defines a non-empty value for any
 // of the given case-insensitive header names (enabling header-only auth).
 func (b *baseHTTPClient) hasCustomHeader(names ...string) bool {
