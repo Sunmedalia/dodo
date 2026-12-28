@@ -18,8 +18,14 @@ type botKeyUpdatedMsg struct {
 	err     error
 }
 
-func (m *Model) appendBotRows(rows []settingRow) []settingRow {
+func (m *Model) appendBotRows(rows []settingRow, srcBadge func(string) string) []settingRow {
 	b := m.snap.Bot
+	enabled := b.Enabled
+	confirmDestructive := b.ConfirmDestructive
+	if !m.hasLoaded {
+		enabled = true
+		confirmDestructive = true
+	}
 	keyVal := "(not set)"
 	if b.HasAPIKey {
 		if b.KeySource != "" {
@@ -30,22 +36,24 @@ func (m *Model) appendBotRows(rows []settingRow) []settingRow {
 	}
 	maxSteps := b.MaxSteps
 	if maxSteps <= 0 {
-		maxSteps = 12
+		maxSteps = 20
 	}
 	timeoutSec := b.TimeoutSec
 	if timeoutSec <= 0 {
-		timeoutSec = 90
+		timeoutSec = 120
 	}
 	rows = append(rows,
 		settingRow{
 			id:          "bot:enabled",
 			section:     secBot,
 			label:       "Bot Enabled",
-			description: "Enable the lightweight Dodo Operator Bot (Alt+B / dodo bot)",
-			value:       boolLabel(b.Enabled),
-			boolVal:     b.Enabled,
+			description: "Enable the lightweight Dodo Operator Bot (^B b / Alt+B / dodo bot)",
+			value:       boolLabel(enabled),
+			boolVal:     enabled,
 			kind:        rowBool,
-			modified:    !b.Enabled,
+			modified:    !enabled,
+			badge:       srcBadge("bot.enabled"),
+			sourceTag:   srcBadge("bot.enabled"),
 		},
 		settingRow{
 			id:          "bot:kind",
@@ -56,6 +64,8 @@ func (m *Model) appendBotRows(rows []settingRow) []settingRow {
 			options:     []string{"openai-chat", "openai-responses", "anthropic", "gemini"},
 			kind:        rowEnum,
 			modified:    b.Kind != "" && b.Kind != "openai-chat",
+			badge:       srcBadge("bot.kind"),
+			sourceTag:   srcBadge("bot.kind"),
 		},
 		settingRow{
 			id:          "bot:baseUrl",
@@ -65,6 +75,8 @@ func (m *Model) appendBotRows(rows []settingRow) []settingRow {
 			value:       nonEmpty(b.BaseURL, "(protocol default)"),
 			kind:        rowText,
 			modified:    b.BaseURL != "",
+			badge:       srcBadge("bot.baseURL"),
+			sourceTag:   srcBadge("bot.baseURL"),
 		},
 		settingRow{
 			id:          "bot:model",
@@ -74,6 +86,8 @@ func (m *Model) appendBotRows(rows []settingRow) []settingRow {
 			value:       nonEmpty(b.Model, "(not set)"),
 			kind:        rowText,
 			modified:    b.Model != "",
+			badge:       srcBadge("bot.model"),
+			sourceTag:   srcBadge("bot.model"),
 		},
 		settingRow{
 			id:          "bot:apiKey",
@@ -92,25 +106,31 @@ func (m *Model) appendBotRows(rows []settingRow) []settingRow {
 			value:       nonEmpty(b.APIKeyEnv, "(default for protocol)"),
 			kind:        rowText,
 			modified:    b.APIKeyEnv != "",
+			badge:       srcBadge("bot.apiKeyEnv"),
+			sourceTag:   srcBadge("bot.apiKeyEnv"),
 		},
 		settingRow{
 			id:          "bot:confirmDestructive",
 			section:     secBot,
 			label:       "Confirm Destructive Ops",
-			description: "Require explicit confirmation before kill_workspace, force kill_pane, scripts, integrate, or gate_resolve",
-			value:       boolLabel(b.ConfirmDestructive),
-			boolVal:     b.ConfirmDestructive,
+			description: "Require explicit confirmation before send_keys, kill_workspace, force kill_pane, scripts, integrate, or gate_resolve",
+			value:       boolLabel(confirmDestructive),
+			boolVal:     confirmDestructive,
 			kind:        rowBool,
-			modified:    !b.ConfirmDestructive,
+			modified:    !confirmDestructive,
+			badge:       srcBadge("bot.confirmDestructive"),
+			sourceTag:   srcBadge("bot.confirmDestructive"),
 		},
 		settingRow{
 			id:          "bot:maxSteps",
 			section:     secBot,
 			label:       "Max Tool Steps",
-			description: "Maximum LLM tool-calling turns per prompt (1–30)",
+			description: "Maximum LLM tool-calling turns per prompt (1–50)",
 			value:       strconv.Itoa(maxSteps),
 			kind:        rowInt,
-			modified:    maxSteps != 12,
+			modified:    maxSteps != 20,
+			badge:       srcBadge("bot.maxSteps"),
+			sourceTag:   srcBadge("bot.maxSteps"),
 		},
 		settingRow{
 			id:          "bot:timeoutSec",
@@ -119,7 +139,9 @@ func (m *Model) appendBotRows(rows []settingRow) []settingRow {
 			description: "Per-LLM-request HTTP timeout in seconds (5–600)",
 			value:       strconv.Itoa(timeoutSec),
 			kind:        rowInt,
-			modified:    timeoutSec != 90,
+			modified:    timeoutSec != 120,
+			badge:       srcBadge("bot.timeoutSec"),
+			sourceTag:   srcBadge("bot.timeoutSec"),
 		},
 		settingRow{
 			id:          "bot:allowInsecureHttp",
@@ -130,6 +152,8 @@ func (m *Model) appendBotRows(rows []settingRow) []settingRow {
 			boolVal:     b.AllowInsecureHTTP,
 			kind:        rowBool,
 			modified:    b.AllowInsecureHTTP,
+			badge:       srcBadge("bot.allowInsecureHTTP"),
+			sourceTag:   srcBadge("bot.allowInsecureHTTP"),
 		},
 	)
 	return rows
@@ -143,7 +167,22 @@ func (m *Model) handleBotKey(name string, ctx pane.Context) (runtime.Cmd, bool) 
 	if !ok || row.id != "bot:apiKey" {
 		return nil, false
 	}
-	return m.deleteBotAPIKeyCmd(), true
+	if m.snap.Bot.KeySource != "secret-file" {
+		m.setNotice(kit.ToneInfo, "No stored secret-file API key to delete", ctx)
+		return nil, true
+	}
+	cm := kit.NewConfirmModal(m.paneUID+":confirm", "Delete Dodo Bot API Key?", "")
+	cm.Open(
+		"Delete Dodo Bot API Key?",
+		"Remove the stored Bot API key from the 0600 sidecar file?",
+		nil,
+		nil,
+		kit.ConfirmOption{ID: "confirm", Key: "y", Label: "Delete Key", Tone: kit.ToneError, Primary: true},
+		kit.ConfirmOption{ID: "cancel", Key: "n", Label: "Cancel", Tone: kit.ToneNeutral},
+	)
+	m.confirmModal = cm
+	m.confirmKind = "delete_bot_key"
+	return nil, true
 }
 
 func (m *Model) activateBotRow(row settingRow, _ pane.Context) (runtime.Cmd, bool) {
@@ -207,8 +246,8 @@ func (m *Model) finishBotEdit(row settingRow, val string) (runtime.Cmd, string, 
 		return m.updateBotConfigCmd(appport.BotConfigUpdateRequest{APIKeyEnv: &val, Persist: true}), "", true
 	case "bot:maxSteps":
 		n, err := strconv.Atoi(val)
-		if err != nil || n < 1 || n > 30 {
-			return nil, "Enter Max Tool Steps between 1 and 30", true
+		if err != nil || n < 1 || n > 50 {
+			return nil, "Enter Max Tool Steps between 1 and 50", true
 		}
 		return m.updateBotConfigCmd(appport.BotConfigUpdateRequest{MaxSteps: &n, Persist: true}), "", true
 	case "bot:timeoutSec":

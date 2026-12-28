@@ -305,53 +305,6 @@ func (m *WorkbenchModel) handleGitBranchesLoaded(msg gitBranchesLoadedMsg) {
 	m.populateBranchPicker(msg)
 }
 
-// openAgentsDropdown opens an upward anchored dropdown listing active / blocked agents.
-func (m *WorkbenchModel) openAgentsDropdown(onlyPerms bool, anchorX, anchorY int, upward bool) {
-	title := "Agents"
-	if onlyPerms {
-		title = "Approvals"
-	}
-	var items []kit.MenuItem
-	for _, p := range m.store.Snapshot.Panes {
-		if !isAgentOrExternalAgentPane(p) {
-			continue
-		}
-		if onlyPerms && p.PendingPermissions <= 0 {
-			continue
-		}
-		icon := "●"
-		det := ""
-		if isPaneWaitingApproval(p) {
-			icon = "⚠"
-			n := p.PendingPermissions
-			if n < 1 {
-				n = 1
-			}
-			det = fmt.Sprintf("%d pending", n)
-		} else if isPaneRunning(p) {
-			icon = "◐"
-			det = "running"
-		} else if m.unreadDone[p.UID] != "" {
-			icon = "✓"
-			det = "done"
-		}
-		lbl := displayPaneTitle(p, m.panes[p.UID])
-		items = append(items, kit.MenuItem{
-			ID:      "agent:jump:" + p.UID,
-			Label:   lbl,
-			Detail:  det,
-			Icon:    icon,
-			Checked: p.UID == m.store.FocusedPaneUID,
-			Data:    menuTargetData{paneUID: p.UID},
-		})
-	}
-	if len(items) == 0 {
-		items = append(items, kit.MenuItem{ID: "pane_agent", Label: "Open Agent", Icon: "◆"})
-	}
-	m.contextMenu.Open(title, anchorX, anchorY, upward, items)
-	m.overlay = overlayMenu
-}
-
 func (m *WorkbenchModel) openTabContextMenu(ws *appport.WorkspaceInfo, tab appport.TabInfo, anchorX, anchorY int) {
 	if ws == nil {
 		return

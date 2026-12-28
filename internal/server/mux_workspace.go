@@ -50,6 +50,13 @@ func (d *ControlDispatcher) NewWorkspaceDomain(ctx context.Context, req muxrpc.N
 		}
 		kind = k
 	}
+	agent := strings.TrimSpace(req.AgentID)
+	if agent != "" {
+		var checkOpts core.KernelTerminalSpawnOpts
+		if err := d.resolveHookedProgram(d.k.Root(), d.k.ExtraPaths(), agent, kind, &checkOpts); err != nil {
+			return muxrpc.WorkspaceInfo{}, err
+		}
+	}
 	var ws *core.Workspace
 	var err error
 	if strings.TrimSpace(req.Worktree) != "" {
@@ -68,6 +75,25 @@ func (d *ControlDispatcher) NewWorkspaceDomain(ctx context.Context, req muxrpc.N
 		}
 	} else {
 		ws, _ = d.m.CreateSharedWorkspace(req.Title, kind)
+	}
+	if agent != "" && ws != nil {
+		var termOpts core.KernelTerminalSpawnOpts
+		if err := d.resolveHookedProgram(ws.Root, d.k.ExtraPaths(), agent, kind, &termOpts); err == nil {
+			prevUID := ""
+			if prev := ws.ActivePane(); prev != nil {
+				prevUID = prev.UID
+			}
+			focus := true
+			if _, _, tabErr := d.k.CreateTab(core.KernelCreateTabOptions{
+				Workspace: core.WorkspaceRef(ws.ID),
+				Kind:      core.PaneTerminal,
+				Title:     termOpts.Title,
+				Focus:     &focus,
+				TermOpts:  termOpts,
+			}); tabErr == nil && prevUID != "" {
+				_, _ = d.k.ClosePaneTarget(prevUID, true)
+			}
+		}
 	}
 	wi, err := d.k.SnapshotWorkspaceByID(ws.ID)
 	if err != nil {

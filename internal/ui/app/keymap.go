@@ -149,8 +149,13 @@ func (m *WorkbenchModel) handleKey(msg runtime.KeyMsg) runtime.Cmd {
 	case chordMatched:
 		m.prefixArmed = false
 		// Yield Ctrl+P only when the focused pane has an active inline/history search
-		// or picker (so Agent composer and live Terminal still open Quick Open).
+		// or picker (so live Terminal still opens Quick Open).
 		if !wasPending && action == "quick_open" && m.focusedPaneClaimsCtrlP() {
+			return m.forwardOrSyncInput(msg)
+		}
+		// Yield bare Alt+B when the focused pane accepts raw text/shell input so
+		// readline/composer backward-word stays intact (^B b works everywhere).
+		if !wasPending && action == "open_bot" && m.focusedPaneClaimsAltB() {
 			return m.forwardOrSyncInput(msg)
 		}
 		return m.executeKeyAction(action)
@@ -376,6 +381,21 @@ func (m *WorkbenchModel) focusedPaneClaimsCtrlP() bool {
 	default:
 		return false
 	}
+}
+
+func (m *WorkbenchModel) focusedPaneClaimsAltB() bool {
+	if m.sidebarFocused {
+		return false
+	}
+	fp := m.store.FocusedPane()
+	if fp == nil {
+		return false
+	}
+	pm := m.ensurePane(*fp)
+	if pm == nil {
+		return false
+	}
+	return pm.AcceptsRawKeys()
 }
 
 func (m *WorkbenchModel) toggleTermLock() runtime.Cmd {

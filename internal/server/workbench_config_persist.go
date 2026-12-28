@@ -157,8 +157,7 @@ func persistWorkbenchConfigUpdate(cfgPath string, req appport.ConfigUpdateReques
 	}
 	if req.Bot != nil {
 		if err := config.UpdateBotConfig(cfgPath, func(b *config.BotConfig) error {
-			*b = next.Bot.Clone()
-			return nil
+			return applyBotConfigPatch(b, *req.Bot)
 		}); err != nil {
 			return err
 		}

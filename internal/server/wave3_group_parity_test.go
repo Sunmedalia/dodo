@@ -3,9 +3,13 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +20,51 @@ import (
 	"dodo/internal/daemon"
 	"dodo/internal/server"
 )
+
+var (
+	fakeCodexExeOnce sync.Once
+	fakeCodexExeBin  []byte
+	fakeCodexExeErr  error
+)
+
+func setupFakeCodexBinDir(t *testing.T) string {
+	t.Helper()
+	binDir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		fakeCodexExeOnce.Do(func() {
+			buildDir, err := os.MkdirTemp("", "dodo-fake-codex-*")
+			if err != nil {
+				fakeCodexExeErr = err
+				return
+			}
+			defer os.RemoveAll(buildDir)
+			src := filepath.Join(buildDir, "main.go")
+			out := filepath.Join(buildDir, "codex.exe")
+			code := "package main\nimport (\"os\"; \"time\")\nfunc main() {\n\tif len(os.Args) > 1 && os.Args[1] == \"--help\" {\n\t\t_, _ = os.Stdout.WriteString(\"--config\\n\")\n\t\treturn\n\t}\n\ttime.Sleep(30 * time.Second)\n}\n"
+			if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
+				fakeCodexExeErr = err
+				return
+			}
+			if raw, err := exec.Command("go", "build", "-o", out, src).CombinedOutput(); err != nil {
+				fakeCodexExeErr = fmt.Errorf("go build fake codex.exe: %w: %s", err, string(raw))
+				return
+			}
+			fakeCodexExeBin, fakeCodexExeErr = os.ReadFile(out)
+		})
+		if fakeCodexExeErr != nil {
+			t.Fatalf("build fake codex.exe: %v", fakeCodexExeErr)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "codex.exe"), fakeCodexExeBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return binDir
+	}
+	script := "#!/bin/sh\nif [ \"$1\" = --help ]; then echo --config; exit 0; fi\nexec sleep 30\n"
+	if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return binDir
+}
 
 func TestWave3GroupPortParityLocalAndRPC(t *testing.T) {
 	if !daemon.Supported() {
@@ -30,14 +79,10 @@ func TestWave3GroupPortParityLocalAndRPC(t *testing.T) {
 	}
 
 	cfgDir := t.TempDir()
-	fakeCodex := filepath.Join(cfgDir, "fake-codex")
-	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgPath := filepath.Join(cfgDir, "config.json")
 	cfg := config.Default()
 	cfg.FilePath = cfgPath
-	cfg.Tools = map[string]string{"codex": fakeCodex}
+	cfg.ExtraPaths = append(cfg.ExtraPaths, setupFakeCodexBinDir(t))
 	rawCfg, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)

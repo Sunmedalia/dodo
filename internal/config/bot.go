@@ -6,8 +6,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"unicode"
 
 	"dodo/internal/filelock"
 )
@@ -16,7 +18,103 @@ const (
 	DefaultBotMaxSteps   = 20
 	MaxBotStepsLimit     = 50
 	DefaultBotTimeoutSec = 120
+	RedactedHeaderValue  = "[REDACTED]"
 )
+
+var (
+	authSchemePrefixRE = regexp.MustCompile(`(?i)^\s*(?:bearer|basic|token|apikey|digest)\s+`)
+	placeholderTokenRE = regexp.MustCompile(`\$\{(?:env:[A-Za-z_][A-Za-z0-9_]*|secret:[A-Za-z0-9_.-]+)\}`)
+)
+
+// IsSensitiveHeaderName reports whether a header or env var name likely carries credentials.
+func IsSensitiveHeaderName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" {
+		return false
+	}
+	if low == "authorization" || low == "proxy-authorization" || low == "cookie" || low == "set-cookie" {
+		return true
+	}
+	return low == "key" || strings.HasSuffix(low, "_key") || strings.HasSuffix(low, "-key") ||
+		strings.Contains(low, "api-key") || strings.Contains(low, "apikey") ||
+		strings.Contains(low, "api_key") || strings.Contains(low, "password") ||
+		strings.Contains(low, "passwd") || strings.Contains(low, "credential") ||
+		strings.Contains(low, "private") || strings.Contains(low, "token") ||
+		strings.Contains(low, "secret") || strings.Contains(low, "auth")
+}
+
+// IsPlaceholderHeaderValue reports whether v consists exclusively of optional
+// auth-scheme prefix + ${env:...}/${secret:...} placeholders with no literal secret material.
+func IsPlaceholderHeaderValue(v string) bool {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" || !placeholderTokenRE.MatchString(trimmed) {
+		return false
+	}
+	rest := authSchemePrefixRE.ReplaceAllString(trimmed, "")
+	rest = placeholderTokenRE.ReplaceAllString(rest, "")
+	for _, r := range rest {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// RedactHeaders returns a copy of in with literal sensitive header values replaced by RedactedHeaderValue.
+func RedactHeaders(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if IsSensitiveHeaderName(k) && strings.TrimSpace(v) != "" && !IsPlaceholderHeaderValue(v) {
+			out[k] = RedactedHeaderValue
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// RedactEnvMap returns a copy of in with literal sensitive environment values redacted.
+func RedactEnvMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if IsSensitiveHeaderName(k) && strings.TrimSpace(v) != "" && !IsPlaceholderHeaderValue(v) {
+			out[k] = RedactedHeaderValue
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// RedactedForDisplay returns a shallow clone of c with sensitive headers and env maps redacted.
+func (c Config) RedactedForDisplay() Config {
+	out := c
+	out.Bot = c.Bot.Clone()
+	out.Bot.Headers = RedactHeaders(c.Bot.Headers)
+	if len(c.Scripts) > 0 {
+		out.Scripts = make(map[string]ProjectScript, len(c.Scripts))
+		for k, sc := range c.Scripts {
+			cp := sc
+			cp.Env = RedactEnvMap(sc.Env)
+			out.Scripts[k] = cp
+		}
+	}
+	if len(c.Agents) > 0 {
+		out.Agents = make(map[string]AgentConfig, len(c.Agents))
+		for k, ac := range c.Agents {
+			cp := ac
+			cp.Env = RedactEnvMap(ac.Env)
+			out.Agents[k] = cp
+		}
+	}
+	return out
+}
 
 // AgentHookConfig declares one deterministic lifecycle hook executed for external CLI agents.
 type AgentHookConfig struct {
@@ -227,7 +325,8 @@ func (c *Config) normalizeBot() error {
 	return nil
 }
 
-// ResolveBotAPIKey resolves the Bot's API key from stored sidecar secret or environment.
+// ResolveBotAPIKey resolves the Bot's API key from stored sidecar secret,
+// environment, configured auth headers, or local loopback endpoint.
 func ResolveBotAPIKey(b BotConfig, storedKey string) (key string, source string) {
 	if s := strings.TrimSpace(storedKey); s != "" {
 		return s, "secret-file"
@@ -236,11 +335,17 @@ func ResolveBotAPIKey(b BotConfig, storedKey string) (key string, source string)
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 			return v, "env:" + envName
 		}
+		if hasBotAuthHeader(b.Headers) {
+			return "", "headers"
+		}
 		return "", ""
 	}
 	defEnv := DefaultBotAPIKeyEnv(b.EffectiveKind())
 	if v := strings.TrimSpace(os.Getenv(defEnv)); v != "" {
 		return v, "env:" + defEnv
+	}
+	if hasBotAuthHeader(b.Headers) {
+		return "", "headers"
 	}
 	if IsLocalEndpoint(b.EffectiveBaseURL()) {
 		return "", "local"
@@ -248,23 +353,60 @@ func ResolveBotAPIKey(b BotConfig, storedKey string) (key string, source string)
 	return "", ""
 }
 
+func hasBotAuthHeader(headers map[string]string) bool {
+	if len(headers) == 0 {
+		return false
+	}
+	expanded := ExpandBotHeaders(headers, "")
+	for hk, hv := range expanded {
+		if strings.TrimSpace(hv) == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(hk)) {
+		case "authorization", "x-api-key", "x-goog-api-key", "api-key":
+			return true
+		}
+	}
+	return false
+}
+
 // ExpandBotHeaders returns a copy of headers with ${env:VAR} and ${secret:bot} expanded.
 func ExpandBotHeaders(headers map[string]string, botKey string) map[string]string {
+	out, _ := ExpandBotHeadersWithSecrets(headers, botKey)
+	return out
+}
+
+// ExpandBotHeadersWithSecrets expands ${env:VAR} and ${secret:bot} in headers
+// and returns both the expanded header map and all resolved secret values for scrubbing.
+func ExpandBotHeadersWithSecrets(headers map[string]string, botKey string) (map[string]string, []string) {
 	if len(headers) == 0 {
-		return nil
+		return nil, nil
 	}
 	secrets := map[string]string{}
 	if strings.TrimSpace(botKey) != "" {
 		secrets["bot"] = strings.TrimSpace(botKey)
 	}
 	out := make(map[string]string, len(headers))
+	seen := make(map[string]struct{})
+	var resolved []string
 	for k, v := range headers {
-		out[k] = ExpandTemplate(v, ExpandOptions{
+		res := ExpandTemplate(v, ExpandOptions{
 			Secrets:        secrets,
 			AllowBareToken: false,
-		}).Value
+		})
+		out[k] = res.Value
+		for _, sec := range res.ResolvedSecrets {
+			sec = strings.TrimSpace(sec)
+			if sec == "" {
+				continue
+			}
+			if _, ok := seen[sec]; !ok {
+				seen[sec] = struct{}{}
+				resolved = append(resolved, sec)
+			}
+		}
 	}
-	return out
+	return out, resolved
 }
 
 // BotSecretPath returns the owner-only (0600) sidecar file storing the Bot API key.
@@ -366,19 +508,35 @@ func CheckBotSecretPermissions(configPath string) (string, bool) {
 	return path, info.Mode().Perm()&0o077 == 0
 }
 
-// UpdateHooksConfig reads only the global on-disk top-level "hooks" array,
+// UpdateHooksConfig reads only the global on-disk top-level "hooks" array
+// (seeding from legacy nativeAgent.hooks when top-level "hooks" is absent),
 // applies mutate, validates, and writes back cleanly.
 func UpdateHooksConfig(configPath string, mutate func(hooks *[]AgentHookConfig) error) error {
 	return updateSettingsMode(configPath, false, func(settings map[string]json.RawMessage) error {
 		var cur []AgentHookConfig
+		hasTopHooks := false
+		var legacyNARaw json.RawMessage
 		for existing, raw := range settings {
 			if strings.EqualFold(existing, "hooks") {
+				hasTopHooks = true
 				if err := json.Unmarshal(raw, &cur); err != nil {
 					return fmt.Errorf("parse hooks config: %w", err)
 				}
 				if existing != "hooks" {
 					delete(settings, existing)
 				}
+			} else if strings.EqualFold(existing, "nativeAgent") {
+				legacyNARaw = raw
+			}
+		}
+		migratedLegacy := false
+		if !hasTopHooks && len(legacyNARaw) > 0 {
+			var legacy struct {
+				Hooks []AgentHookConfig `json:"hooks"`
+			}
+			if json.Unmarshal(legacyNARaw, &legacy) == nil && len(legacy.Hooks) > 0 {
+				cur = legacy.Hooks
+				migratedLegacy = true
 			}
 		}
 		if err := mutate(&cur); err != nil {
@@ -388,6 +546,12 @@ func UpdateHooksConfig(configPath string, mutate func(hooks *[]AgentHookConfig) 
 			return err
 		}
 		if len(cur) == 0 {
+			if migratedLegacy {
+				// Persist an explicit empty top-level array so legacy nativeAgent.hooks
+				// does not resurrect deleted hooks on subsequent config reloads.
+				settings["hooks"] = json.RawMessage("[]")
+				return nil
+			}
 			delete(settings, "hooks")
 			return nil
 		}

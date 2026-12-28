@@ -43,7 +43,7 @@ func orchestrationCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 	fs.StringVar(&q.Title, "title", "", "run or task title")
 	fs.StringVar(&q.Spec, "task", "", "worker prompt")
 	fs.StringVar(&q.Name, "name", "", "worktree name")
-	fs.StringVar(&q.Agent, "agent", "", "dodo, codex, claude or gemini")
+	fs.StringVar(&q.Agent, "agent", "", "codex, claude or gemini")
 	fs.StringVar(&q.Worktree, "worktree", "", "new, new-child, current, existing:<workspace>")
 	fs.StringVar(&q.RequestID, "request-id", "", "idempotency key")
 	fs.StringVar(&q.Status, "status", "", "succeeded or failed")

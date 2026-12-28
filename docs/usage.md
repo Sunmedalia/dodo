@@ -76,7 +76,7 @@ irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 ```sh
 git clone https://github.com/Sunmedalia/dodo.git && cd dodo
 make build               # 构建一体化 dodo 二进制
-make build-all           # 构建全部解耦二进制：dodo、dodo-server、dodo-tui、dodo-agent
+make build-all           # 构建全部解耦二进制：dodo、dodo-server、dodo-tui
 ./dodo .                 # 在当前目录启动工作台
 ```
 
@@ -88,9 +88,9 @@ make build-all           # 构建全部解耦二进制：dodo、dodo-server、do
 |---|---|---|
 | **Workspace** | 一项独立的工作，绑定一个目录：共享仓库根目录，或独立的 Git Worktree（独立分支）。每个 Workspace 有自己的 Diff 审阅基线。与命令行、`dodo mux` 中的 *workspace* 一致。 | `Alt+N` 新建，`Alt+1..9` 切换，侧栏 `r` 重命名、`x` 关闭 |
 | **Tab** | Workspace 内的一个布局页。每个 Tab 有独立的分屏、焦点与缩放状态，适合把“写代码”和“跑测试”分开摆放。 | `Alt+Shift+N` 新建，`Alt+,` / `Alt+.` 切换 |
-| **Pane** | Tab 中的一个面板，共四种：**Agent**、**Terminal**、**Diff**、**Files**（只读）。 | `Alt+A/T/D/F` 打开或聚焦，`Alt+V/S` 自由分屏 |
+| **Pane** | Tab 中的一个面板，支持 **Terminal**（含外部 CLI Agent）、**Diff**、**Files**（只读）、**Group**、**Inbox**、**Settings**。 | `^B t/f/g/M/i/C` 打开或聚焦，`^B v/s` 自由分屏 |
 
-启动后默认有一个 Workspace（`main`），里面一个 Tab，Tab 里一个 Agent 面板。
+启动后默认有一个 Workspace（`main`），里面一个 Tab，Tab 里默认打开一个 **Terminal** 面板。按 `^B b`（非文本输入框也可按 `Alt+B`）随时唤出轻量级 **Dodo Operator Bot** 弹窗操作工作台。
 
 ## 界面布局
 
@@ -483,21 +483,20 @@ dodo mux batch < ops.jsonl                         # 单连接批量执行多条
 
 目标（`-t`）写法：留空 / `active` / `.` 表示当前面板（在 dodo 终端与内置 Agent 子进程内默认注入 `$DODO_DAEMON_SOCK` / `$DODO_PANE_REF` / `$DODO_PANE_UID` / `$DODO_WORKSPACE_REF`）；**规范稳定句柄**为带作用域的 `w1:t1:p2`（以及 `w1:t1`、`w1`）或跨重启持久化的不透明 UID（`pn_<hex>`、`tb_<hex>`、`ws_<hex>`）；`last` / `next` / `prev` / `left` / `right` / `up` / `down` 表示相对/方向定位；`term` / `agent` / `diff` / `files` 会依次检索当前 Tab 可见面板、隐藏保活面板、其他 Tab 与其他 Workspace；`ws:pane` 支持跨工作区定位（如 `w1:term`、`fix-auth:t2:p3`）；还支持 `uid:`、`ref:`、`title:`、`cwd:`、`agent:`、`state:busy|idle|perm|hidden` 谓词选择器。
 
-## 无头运行
+## 无头检查与 Dodo Bot CLI
 
 ```sh
-dodo --doctor                                   # 检查工具链与内置 dodo Agent
-dodo --agent-run "explain main.go"              # 无头运行一次内置 dodo
-dodo --agent-run "fix the failing test" \
-     --agent-mode auto --agent-auto-approve \
-     --agent-max-steps 50 --agent-max-cost 2 --agent-timeout 30m --agent-json
+dodo --doctor                                   # 检查工具链、外部 CLI Agent 与 Dodo Bot 配置
+dodo config bot-key set                         # 安全保存 Dodo Bot API Key（0600 sidecar 文件）
+dodo bot "列出所有工作区并展示未读收件箱消息"      # 自然语言操作 Dodo 框架（不修改项目源码）
+dodo bot --read-only --json "检查当前工作台状态"  # 只读巡检 + 结构化 JSON 输出
 ```
 
-`--agent-run` 的退出码：`0` 完成，`1` 出错，`2` 取消、达到步数或预算上限、`max_tokens` 或模型拒绝。`--agent-provider` / `--agent-model` 可临时覆盖模型；`--agent-trust-workspace-mcp` 允许启动工作区里 `.dodo/mcp.json` / `.mcp.json` 声明的 MCP 服务器。
+Dodo Bot 仅通过受限的框架控制工具操作工作区、标签页、终端/外部 Agent、群组、收件箱与多 Agent 编排，不会直接编辑项目源代码或执行任意本地代码；破坏性操作（发送终端按键、销毁工作区、强制关闭窗格、执行项目脚本、集成变更、决议人工门禁等）默认需用户确认（CLI 可用 `-y/--yes` 自动确认）。
 
 ## 前后端解耦架构与独立组件
 
-dodo 支持真正的前后端物理分离架构：纯无头后端负责工作区、PTY、Git/Diff、编排与持久化，独立的 RPC TUI 前端负责渲染与本地交互状态；同时内置原生 Agent 可独立作为 CLI 或 Go SDK 使用。
+dodo 支持真正的前后端物理分离架构：纯无头后端负责工作区、PTY、Git/Diff、外部 CLI 编排、Dodo Bot 与持久化，独立的 RPC TUI 前端负责渲染与本地交互状态。
 
 ### TUI v2 启动与迁移
 
@@ -517,16 +516,15 @@ dodo --no-daemon .      # 退出时结束前台进程
 - **断开连接**。依次按 `Ctrl+B`、`d`，后台的 Agent 和终端会继续运行。
 - **停止守护进程**。依次按 `Ctrl+B`、`Shift+Q` 打开退出菜单。选择 `s` 安全停止空闲守护进程，选择 `f` 会强制终止仍在运行的终端和 Agent。
 
-### 独立二进制与 `sdk/agent`
+### 独立二进制
 
-运行 `make build-all` 可同时产出四个职责单一的独立二进制：
+运行 `make build-all` 可同时产出三个职责单一的独立二进制：
 
-| 产物 / 包 | 职责与边界 | 常用启动示例 |
+| 产物 | 职责与边界 | 常用启动示例 |
 |---|---|---|
-| **`dodo-server`** | 纯无头后端守护进程（零 `internal/tui` / `tcell` 依赖），与 `dodo --daemon-serve --daemon-no-tui` 同构 | `dodo-server --root . --socket /tmp/dodo.sock`（支持 `--config`、`--no-session`、`--restore-session`、`--resume`、`--agent-backend native\|none`） |
-| **`dodo-tui`** | 独立结构化 RPC TUI 前端（零 `internal/core` / `internal/agent` / SQLite 依赖） | `dodo-tui .` 或 `dodo-tui --socket /tmp/dodo.sock --theme dark`（支持 `--root`、`--mode structured\|attach`、`--theme dark\|light`、`--client-id`、`ssh://` 端点） |
-| **`dodo-agent`** | 独立无头原生 Agent CLI（零 `internal/core` / `internal/tui` / `internal/daemon` 依赖） | `dodo-agent --workspace . --prompt "run tests" --auto-approve --json`（支持 `--mode`、`--provider`、`--model`、`--approve-stdin`、`--goal`、`--loop`、`--capabilities`、`--list-sessions`） |
-| **`sdk/agent`** | 可嵌入外部 Go 应用的原生 Agent SDK（无任何 `internal/*` 导入要求） | 调用 `agent.NewSession(ctx, cfg)`、`agent.ResumeSession(ctx, cfg, id)` 与 `agent.ListSessions(sessionDir, ws, 50)` |
+| **`dodo`** | 一体化 CLI、TUI 工作台与内置守护进程 | `dodo .`、`dodo mux ls`、`dodo bot "..."`、`dodo group ...` |
+| **`dodo-server`** | 纯无头后端守护进程（零 `internal/ui` / `tcell` 依赖），与 `dodo --daemon-serve --daemon-no-tui` 同构 | `dodo-server --root . --socket /tmp/dodo.sock`（支持 `--config`、`--no-session`、`--restore-session`） |
+| **`dodo-tui`** | 独立结构化 RPC TUI 前端（零 `internal/core` / `internal/bot` / `internal/llm` / SQLite 依赖） | `dodo-tui .` 或 `dodo-tui --socket /tmp/dodo.sock --theme dark`（支持 `--root`、`--theme dark\|light`、`--client-id`、`ssh://` 端点） |
 
 ```sh
 # 独立组合运行示例：纯无头后端 + 独立结构化前端
@@ -542,7 +540,7 @@ dodo-tui --socket /tmp/my-dodo.sock --client-id dev-1
 - Linux：`~/.config/dodo/config.json`
 - Windows：`%AppData%\dodo\config.json`
 
-可以用 `--config <path>` 指定其他位置。API Key 保存在配置文件旁的 `config.json.agent-secrets.json`（权限 `0600`），可以用 `/apikey` 写入，也可以通过各 Provider 的 `apiKeyEnv` 环境变量提供。在界面中保存的设置（主题、模型、API Key 等）会通知同目录的其他守护进程重新加载；手动编辑配置文件后，需要重启守护进程（`dodo --kill-daemon .` 后再运行 `dodo .`）才会生效。
+可以用 `--config <path>` 指定其他位置。Dodo Bot 的 API Key 保存在配置文件旁的 `config.json.bot-secret.json`（权限 `0600`），可通过 Settings → Bot 或 `dodo config bot-key set` 写入，也可以通过 `bot.apiKeyEnv` 环境变量提供。在界面中保存的设置会通知同目录的其他守护进程热重载。
 
 完整示例见 [`config.example.json`](../config.example.json)。常用字段：
 
@@ -561,16 +559,9 @@ dodo-tui --socket /tmp/my-dodo.sock --client-id dev-1
 | `scripts` | 项目快捷命令（仅受信任项目生效）：支持字符串简写（`"test": "go test ./..."`）或对象（`cmd`/`cwd`/`env`/`mode`: `once`/`service`/`popup`/`title`）；支持在 `Ctrl+K` 命令面板与 `dodo mux scripts` / `run-script` 中一键执行，并自动只读发现 `package.json` / `Makefile` 目标 |
 | `agentReview.defaultViewMode` | Diff 审阅默认视图模式（`unified` / `split`） |
 | `agents.<id>` | 外部终端 CLI Agent（如 `claude`、`codex`、`gemini`）在 `dodo hook` 下的钩子策略：`hooks`、`inheritHooks`、`disabled` |
-| `nativeAgent.defaultProvider` / `defaultModel` / `defaultMode` | dodo 默认的 Provider、模型与模式 |
-| `nativeAgent.providers.<id>` | Provider 定义：`kind`（`anthropic` / `openai-chat` / `openai-responses` / `gemini`）、`baseURL`、`apiKeyEnv`、`models`、`headers` |
-| `nativeAgent.maxStepsPerTurn` / `maxCostUSDPerTurn` | 每轮步数与费用上限，`0` 表示不限 |
-| `nativeAgent.autoCompact` / `compactionThreshold` | 上下文达到阈值时自动压缩 |
-| `nativeAgent.backgroundCompaction` | 默认关闭。开启自动压缩且未设置单轮费用上限时，在接近阈值时提前生成摘要。未使用的摘要也可能计费 |
-| `nativeAgent.sensitiveFilePolicy` | 访问 `.env*`、`*.pem`、`*.key` 等敏感文件时的策略 |
-| `nativeAgent.requireCommandPermission` | `false`（默认）时 auto 模式只对高危命令弹审批；`true` 时构建、测试等普通命令也需审批 |
-| `nativeAgent.mcpServers` | MCP 服务器（`stdio` 或 `http`）。在 Settings → MCP 中增删改、切换信任工作区或配置绑定凭据（`0600` `.agent-secrets.json` 中的 `mcpSecrets`）会自动热重载运行中的会话，无需重启 |
-| `nativeAgent.hooks` | 在 `PreToolUse` / `PostToolUse` / `PostEdit` / `Stop` 事件上运行的命令 |
-| `nativeAgent.skills` | Skills 开关与额外目录。默认会读取项目内的 `.dodo/skills`、`.claude/skills`、`.agents/skills`，以及 `~/.claude/skills`、`~/.agents/skills` |
-| `nativeAgent.ui.thinkingDisplay` | thinking 的显示方式：`stream_collapse`（默认）/ `collapsed` / `expanded` |
+| `hooks` | 顶层外部 CLI 生命周期钩子数组（`PreToolUse` / `PostToolUse` / `PostEdit` / `Stop`），兼容自动迁移旧版 `nativeAgent.hooks` |
+| `bot.enabled` / `bot.kind` / `bot.model` | 轻量级 Dodo Operator Bot 开关、协议（`openai-chat` / `openai-responses` / `anthropic` / `gemini`）与模型 ID |
+| `bot.baseURL` / `bot.apiKeyEnv` / `bot.headers` | Dodo Bot 接口地址、环境变量密钥名与自定义请求头（支持 `${env:VAR}` / `${secret:bot}`） |
+| `bot.maxSteps` / `bot.timeoutSec` / `bot.confirmDestructive` | 单轮工具调用上限（默认 `20`，最大 `50`）、单次请求超时秒数（默认 `120`）与破坏性操作确认开关（默认 `true`） |
 
-旧版本配置中多余的字段会被静默忽略，不会报错。命令面板中的 **Reload Config** 或 Unix `SIGHUP` 会热重载 `config.json` 与 `.agent-secrets.json`（含主题、快捷键、工具路径、终端回滚行数与 MCP 连接）。
+旧版本配置中多余的字段（包括旧版 `nativeAgent.*`）会被静默忽略，不会报错。命令面板中的 **Reload Config**、文件监视器或 Unix `SIGHUP` 会热重载 `config.json` 与 `.bot-secret.json`（含主题、快捷键、工具路径、终端回滚行数与 Dodo Bot 配置）。

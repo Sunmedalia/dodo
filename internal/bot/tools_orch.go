@@ -56,19 +56,33 @@ func registerOrchTools(ops WorkbenchOps) []botTool {
 					"title":{"type":"string","description":"Task title"},
 					"spec":{"type":"string","description":"Detailed task instructions for the external CLI worker"},
 					"agent":{"type":"string","enum":["claude","codex","gemini"],"description":"External CLI agent (default claude)"},
-					"worktree":{"type":"string","description":"Worktree mode: new or shared"},
+					"worktree":{"type":"string","description":"Worktree mode: new, new-child, current (or shared), or existing:<workspace>"},
 					"depends":{"type":"array","items":{"type":"string"},"description":"Optional prerequisite task IDs"}
 				}
 			}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in appport.CreateTaskRequest
+				var in struct {
+					RunID    string   `json:"runId"`
+					Title    string   `json:"title"`
+					Spec     string   `json:"spec"`
+					Agent    string   `json:"agent"`
+					Worktree string   `json:"worktree"`
+					Depends  []string `json:"depends"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
 				if strings.TrimSpace(in.RunID) == "" || strings.TrimSpace(in.Title) == "" {
 					return nil, fmt.Errorf("runId and title are required")
 				}
-				return ops.CreateTask(ctx, in)
+				return ops.CreateTask(ctx, appport.CreateTaskRequest{
+					RunID:    in.RunID,
+					Title:    in.Title,
+					Spec:     in.Spec,
+					Agent:    in.Agent,
+					Worktree: normalizeBotWorktreeMode(in.Worktree),
+					Depends:  in.Depends,
+				})
 			},
 		},
 		{
@@ -82,18 +96,32 @@ func registerOrchTools(ops WorkbenchOps) []botTool {
 					"title":{"type":"string","description":"Title for new task"},
 					"spec":{"type":"string","description":"Prompt/spec for new task"},
 					"agent":{"type":"string","enum":["claude","codex","gemini"],"description":"External CLI agent (default claude)"},
-					"worktree":{"type":"string","description":"Worktree mode: new or shared"}
+					"worktree":{"type":"string","description":"Worktree mode: new, new-child, current (or shared), or existing:<workspace>"}
 				}
 			}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in appport.StartWorkerRequest
+				var in struct {
+					RunID    string `json:"runId"`
+					TaskID   string `json:"taskId"`
+					Title    string `json:"title"`
+					Spec     string `json:"spec"`
+					Agent    string `json:"agent"`
+					Worktree string `json:"worktree"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
 				if strings.TrimSpace(in.TaskID) == "" && strings.TrimSpace(in.Spec) == "" {
 					return nil, fmt.Errorf("taskId or spec is required")
 				}
-				return ops.StartWorker(ctx, in)
+				return ops.StartWorker(ctx, appport.StartWorkerRequest{
+					RunID:    in.RunID,
+					TaskID:   in.TaskID,
+					Title:    in.Title,
+					Spec:     in.Spec,
+					Agent:    in.Agent,
+					Worktree: normalizeBotWorktreeMode(in.Worktree),
+				})
 			},
 		},
 		{
@@ -261,4 +289,12 @@ func registerOrchTools(ops WorkbenchOps) []botTool {
 			},
 		},
 	}
+}
+
+func normalizeBotWorktreeMode(mode string) string {
+	m := strings.TrimSpace(mode)
+	if strings.EqualFold(m, "shared") {
+		return "current"
+	}
+	return m
 }

@@ -499,9 +499,11 @@ func (m *WorkbenchModel) sendTextToAgentPane(text string) runtime.Cmd {
 			}
 		}
 		for _, p := range panes {
-			if canonicalKind(p.Kind) == "terminal" && strings.TrimSpace(p.ExternalAgent) != "" {
-				cp := p
-				return &cp
+			if canonicalKind(p.Kind) == "terminal" && !p.Exited && strings.TrimSpace(p.ExternalAgent) != "" {
+				if pm := m.ensurePane(p); pm != nil && allowsLiveSyncInput(pm) {
+					cp := p
+					return &cp
+				}
 			}
 		}
 		return nil

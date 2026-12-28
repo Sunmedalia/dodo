@@ -173,11 +173,15 @@ func (m *WorkbenchModel) handleBotMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 			m.bot.errText = ev.err.Error()
 			return nil, true
 		}
+		if ev.snap.Revision > 0 && ev.snap.Revision < m.bot.snap.Revision {
+			return nil, true
+		}
 		m.bot.errText = ""
 		m.bot.snap = ev.snap
+		// Snapshot already includes all streamed deltas up to ev.snap.Revision.
+		m.bot.streamingText = ""
 		if !ev.snap.Busy {
 			m.bot.sending = false
-			m.bot.streamingText = ""
 			m.bot.liveToolNote = ""
 		}
 		return nil, true
@@ -190,11 +194,13 @@ func (m *WorkbenchModel) handleBotMsg(msg runtime.Msg) (runtime.Cmd, bool) {
 		}
 		m.bot.errText = ""
 		if ev.res.Snapshot != nil {
-			m.bot.snap = *ev.res.Snapshot
-			m.bot.loaded = true
-			if !ev.res.Snapshot.Busy {
+			if ev.res.Snapshot.Revision == 0 || ev.res.Snapshot.Revision >= m.bot.snap.Revision {
+				m.bot.snap = *ev.res.Snapshot
+				m.bot.loaded = true
 				m.bot.streamingText = ""
-				m.bot.liveToolNote = ""
+				if !ev.res.Snapshot.Busy {
+					m.bot.liveToolNote = ""
+				}
 			}
 			return nil, true
 		}
@@ -227,18 +233,28 @@ func (m *WorkbenchModel) handleBotEvent(ev appport.EventEnvelope) runtime.Cmd {
 		} else {
 			summary := strings.TrimSpace(ev.Text)
 			if summary == "" {
-				summary = "Action requires confirmation — press Alt+B"
+				summary = "Action requires confirmation — press ^B b"
 			}
 			cmds = append(cmds, m.pushNotification(kit.ToastWarning, "Dodo Bot Confirm", summary))
 		}
 		return runtime.Batch(cmds...)
-	case "bot.done", "bot.error", "bot.updated":
+	case "bot.updated":
+		if ev.Detail != "started" {
+			m.bot.sending = false
+		}
+		if ev.Detail == "cleared" || ev.Detail == "cancelling" {
+			m.bot.streamingText = ""
+			m.bot.liveToolNote = ""
+		}
+		if m.overlay == overlayBot {
+			return m.loadBotSnapshotCmd()
+		}
+		return nil
+	case "bot.done", "bot.error":
 		m.bot.sending = false
 		m.bot.streamingText = ""
 		m.bot.liveToolNote = ""
-		if ev.Type == "bot.done" || ev.Type == "bot.error" {
-			m.bot.snap.Busy = false
-		}
+		m.bot.snap.Busy = false
 		if ev.Type == "bot.error" && strings.TrimSpace(ev.Text) != "" {
 			m.bot.errText = strings.TrimSpace(ev.Text)
 		}
@@ -279,6 +295,13 @@ func (m *WorkbenchModel) handleBotKey(ev *tcell.EventKey) runtime.Cmd {
 	switch name {
 	case "escape":
 		m.closeOverlay()
+		return nil
+	case "alt+b":
+		if inputEmpty {
+			m.closeOverlay()
+			return nil
+		}
+		m.bot.input.HandleKey(ev, name)
 		return nil
 	case "ctrl+c":
 		if m.bot.snap.Busy || m.bot.sending {
@@ -334,20 +357,31 @@ func (m *WorkbenchModel) submitBotInput() runtime.Cmd {
 	if raw == "" {
 		return nil
 	}
-	m.bot.input.Clear()
-	m.bot.histIdx = -1
-	m.bot.scroll = 0
 
 	switch strings.ToLower(raw) {
 	case "/clear", "/reset":
+		m.bot.input.Clear()
+		m.bot.histIdx = -1
+		m.bot.scroll = 0
 		return m.clearBotCmd()
 	case "/cancel", "/stop":
+		m.bot.input.Clear()
+		m.bot.histIdx = -1
 		return m.cancelBotCmd()
 	case "/settings", "/config":
+		m.bot.input.Clear()
+		m.bot.histIdx = -1
 		m.closeOverlay()
 		return m.openSettingsSection("bot")
 	}
 
+	if m.bot.snap.Busy || m.bot.sending {
+		return m.pushToast(kit.ToastWarning, "Dodo Bot", "Bot is busy — press Ctrl+C to cancel first")
+	}
+
+	m.bot.input.Clear()
+	m.bot.histIdx = -1
+	m.bot.scroll = 0
 	if len(m.bot.history) == 0 || m.bot.history[len(m.bot.history)-1] != raw {
 		m.bot.history = append(m.bot.history, raw)
 		if len(m.bot.history) > 50 {
@@ -402,10 +436,6 @@ func (m *WorkbenchModel) handleBotMouse(ev *tcell.EventMouse) runtime.Cmd {
 	case "bot:open_settings":
 		m.closeOverlay()
 		return m.openSettingsSection("bot")
-	case "bot:clear":
-		return m.clearBotCmd()
-	case "bot:cancel":
-		return m.cancelBotCmd()
 	}
 	return nil
 }

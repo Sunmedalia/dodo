@@ -9,7 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"dodo/internal/appport"
 	"dodo/internal/config"
@@ -89,19 +88,6 @@ func NewSession(opts Options) *Session {
 	return s
 }
 
-func defaultProviderFactory(cfg config.BotConfig, apiKey string) (llm.Provider, error) {
-	headers := config.ExpandBotHeaders(cfg.Headers, apiKey)
-	pCfg := llm.ProviderConfig{
-		Kind:              cfg.EffectiveKind(),
-		BaseURL:           cfg.EffectiveBaseURL(),
-		Headers:           headers,
-		AllowInsecureHTTP: cfg.AllowInsecureHTTP,
-		TimeoutSec:        cfg.EffectiveTimeoutSec(),
-		DefaultModel:      cfg.Model,
-	}
-	return llm.NewProvider("dodo-bot", pCfg, apiKey, "")
-}
-
 func (s *Session) nextID(prefix string) string {
 	return fmt.Sprintf("%s_%d", prefix, s.idSeq.Add(1))
 }
@@ -115,7 +101,7 @@ func (s *Session) emit(ev Event) {
 func (s *Session) currentConfig() (config.BotConfig, string, string, bool) {
 	cfg, storedKey := s.cfgProvider()
 	key, keySrc := config.ResolveBotAPIKey(cfg, storedKey)
-	configured := cfg.IsEnabled() && strings.TrimSpace(cfg.Model) != "" && (key != "" || keySrc == "local")
+	configured := cfg.IsEnabled() && strings.TrimSpace(cfg.Model) != "" && (key != "" || keySrc == "local" || keySrc == "headers")
 	return cfg, key, keySrc, configured
 }
 
@@ -170,7 +156,7 @@ func (s *Session) Send(ctx context.Context, req appport.BotSendRequest) (appport
 	if strings.TrimSpace(cfg.Model) == "" {
 		return appport.BotActionResult{}, appport.NewError(appport.CodeUnavailable, "Dodo Bot model is not configured (open Settings -> Bot or set bot.model in config.json)")
 	}
-	if apiKey == "" && keySrc != "local" {
+	if apiKey == "" && keySrc != "local" && keySrc != "headers" {
 		envName := cfg.APIKeyEnv
 		if envName == "" {
 			envName = config.DefaultBotAPIKeyEnv(cfg.EffectiveKind())
@@ -229,7 +215,7 @@ func (s *Session) Send(ctx context.Context, req appport.BotSendRequest) (appport
 	assistID := assistMsg.ID
 	s.mu.Unlock()
 
-	s.emit(Event{Type: "bot.updated", Detail: "started"})
+	s.emit(Event{Type: "bot.updated", TurnID: assistID, Detail: "started"})
 
 	go s.runTurn(turnCtx, done, provider, cfg, req, assistID)
 
@@ -286,22 +272,50 @@ func (s *Session) Cancel() appport.BotActionResult {
 }
 
 // Clear resets the Bot conversation history (cancelling any active turn first).
-func (s *Session) Clear() appport.BotActionResult {
-	s.Cancel()
-	_ = s.WaitIdle(context.Background())
-
-	s.mu.Lock()
-	s.messages = nil
-	s.llmHistory = nil
-	s.lastError = ""
-	s.pendingConfirm = nil
-	s.confirmCh = nil
-	s.revision++
-	s.mu.Unlock()
+func (s *Session) Clear(ctx context.Context) (appport.BotActionResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		s.mu.Lock()
+		if !s.busy {
+			s.messages = nil
+			s.llmHistory = nil
+			s.lastError = ""
+			s.pendingConfirm = nil
+			s.confirmCh = nil
+			s.revision++
+			s.mu.Unlock()
+			break
+		}
+		cancel := s.cancelTurn
+		ch := s.confirmCh
+		done := s.turnDone
+		s.confirmCh = nil
+		s.pendingConfirm = nil
+		s.revision++
+		s.mu.Unlock()
+		if ch != nil {
+			select {
+			case ch <- false:
+			default:
+			}
+		}
+		if cancel != nil {
+			cancel()
+		}
+		if done != nil {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return appport.BotActionResult{}, ctx.Err()
+			}
+		}
+	}
 
 	s.emit(Event{Type: "bot.updated", Detail: "cleared"})
 	snap := s.Snapshot()
-	return appport.BotActionResult{OK: true, Message: "cleared", Snapshot: &snap}
+	return appport.BotActionResult{OK: true, Message: "cleared", Snapshot: &snap}, nil
 }
 
 // Confirm approves or denies the pending destructive tool call matching req.ConfirmID.
@@ -380,9 +394,9 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 		s.mu.Unlock()
 
 		if finalErr != nil {
-			s.emit(Event{Type: "bot.error", Detail: finalErr.Error(), Text: finalErr.Error()})
+			s.emit(Event{Type: "bot.error", TurnID: assistID, Detail: finalErr.Error(), Text: finalErr.Error()})
 		} else {
-			s.emit(Event{Type: "bot.done", Detail: "completed"})
+			s.emit(Event{Type: "bot.done", TurnID: assistID, Detail: "completed"})
 		}
 	}()
 
@@ -405,12 +419,14 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 		s.mu.Unlock()
 
 		var stepText strings.Builder
+		var thinkingBlocks []llm.ContentPart
 		type pendingCall struct {
-			id      string
-			name    string
-			args    json.RawMessage
-			invalid bool
-			errMsg  string
+			id        string
+			name      string
+			args      json.RawMessage
+			signature string
+			invalid   bool
+			errMsg    string
 		}
 		var calls []pendingCall
 
@@ -433,14 +449,19 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 				}
 				s.revision++
 				s.mu.Unlock()
-				s.emit(Event{Type: "bot.delta", Text: ev.Text})
+				s.emit(Event{Type: "bot.delta", TurnID: assistID, Text: ev.Text})
+			case llm.EventThinkingBlockDone:
+				if ev.Block != nil {
+					thinkingBlocks = append(thinkingBlocks, *ev.Block)
+				}
 			case llm.EventToolCallDone:
 				calls = append(calls, pendingCall{
-					id:      ev.ToolCallID,
-					name:    ev.ToolName,
-					args:    ev.Args,
-					invalid: ev.ArgsInvalid,
-					errMsg:  ev.ArgsError,
+					id:        ev.ToolCallID,
+					name:      ev.ToolName,
+					args:      ev.Args,
+					signature: ev.Signature,
+					invalid:   ev.ArgsInvalid,
+					errMsg:    ev.ArgsError,
 				})
 			}
 		})
@@ -449,34 +470,50 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 			return
 		}
 
-		var assistParts []llm.ContentPart
+		assistParts := append([]llm.ContentPart(nil), thinkingBlocks...)
 		if txt := stepText.String(); txt != "" {
 			assistParts = append(assistParts, llm.ContentPart{Type: "text", Text: txt})
 		}
-		for _, c := range calls {
+		for i := range calls {
+			if calls[i].id == "" {
+				calls[i].id = s.nextID("tc")
+			}
 			assistParts = append(assistParts, llm.ContentPart{
 				Type:       "tool_use",
-				ToolCallID: c.id,
-				ToolName:   c.name,
-				Input:      c.args,
+				ToolCallID: calls[i].id,
+				ToolName:   calls[i].name,
+				Input:      calls[i].args,
+				Signature:  calls[i].signature,
 			})
 		}
-		if len(assistParts) > 0 {
-			s.mu.Lock()
-			s.llmHistory = append(s.llmHistory, llm.Message{Role: llm.RoleAssistant, Parts: assistParts})
-			s.trimHistoryLocked()
-			s.mu.Unlock()
-		}
-
 		if len(calls) == 0 {
+			if len(assistParts) > 0 {
+				s.mu.Lock()
+				s.llmHistory = append(s.llmHistory, llm.Message{Role: llm.RoleAssistant, Parts: assistParts})
+				s.trimHistoryLocked()
+				s.mu.Unlock()
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			finalErr = ctx.Err()
 			return
 		}
 
-		var resultParts []llm.ContentPart
+		// Execute all calls, guaranteeing every tool_use gets a paired tool_result
+		// even if cancelled mid-loop or if a tool handler panics.
+		resultParts := make([]llm.ContentPart, 0, len(calls))
 		for _, c := range calls {
 			if ctx.Err() != nil {
 				finalErr = ctx.Err()
-				return
+				resultParts = append(resultParts, llm.ContentPart{
+					Type:       "tool_result",
+					ToolCallID: c.id,
+					ToolName:   c.name,
+					Text:       "cancelled: " + ctx.Err().Error(),
+					IsError:    true,
+				})
+				continue
 			}
 			outText, isErr := s.executeToolCall(ctx, cfg, req, assistID, c.id, c.name, c.args, c.invalid, c.errMsg)
 			resultParts = append(resultParts, llm.ContentPart{
@@ -489,9 +526,15 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 		}
 
 		s.mu.Lock()
-		s.llmHistory = append(s.llmHistory, llm.Message{Role: llm.RoleTool, Parts: resultParts})
+		s.llmHistory = append(s.llmHistory,
+			llm.Message{Role: llm.RoleAssistant, Parts: assistParts},
+			llm.Message{Role: llm.RoleTool, Parts: resultParts},
+		)
 		s.trimHistoryLocked()
 		s.mu.Unlock()
+		if finalErr != nil {
+			return
+		}
 	}
 
 	limitNote := fmt.Sprintf("\n[Stopped after reaching max steps limit (%d).]", maxSteps)
@@ -501,7 +544,7 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 	}
 	s.revision++
 	s.mu.Unlock()
-	s.emit(Event{Type: "bot.delta", Text: limitNote})
+	s.emit(Event{Type: "bot.delta", TurnID: assistID, Text: limitNote})
 }
 
 func (s *Session) executeToolCall(
@@ -523,7 +566,7 @@ func (s *Session) executeToolCall(
 		Status: "running",
 	}
 	s.upsertToolCall(assistID, rec)
-	s.emit(Event{Type: "bot.tool", Detail: name, Tool: &rec})
+	s.emit(Event{Type: "bot.tool", TurnID: assistID, Detail: name, Tool: &rec})
 
 	if invalid {
 		return s.finishToolCall(assistID, rec, time.Now(), "invalid tool arguments: "+invalidReason, true, "error")
@@ -547,12 +590,15 @@ func (s *Session) executeToolCall(
 			}
 			rec.Status = "running"
 			s.upsertToolCall(assistID, rec)
-			s.emit(Event{Type: "bot.tool", Detail: name, Tool: &rec})
+			s.emit(Event{Type: "bot.tool", TurnID: assistID, Detail: name, Tool: &rec})
 		}
+	}
+	if ctx.Err() != nil {
+		return s.finishToolCall(assistID, rec, time.Now(), "cancelled: "+ctx.Err().Error(), true, "denied")
 	}
 
 	start := time.Now()
-	val, err := tool.Execute(ctx, args)
+	val, err := safeExecuteTool(ctx, tool, args)
 	if err != nil {
 		return s.finishToolCall(assistID, rec, start, err.Error(), true, "error")
 	}
@@ -575,13 +621,17 @@ func (s *Session) awaitConfirmation(ctx context.Context, assistID string, rec ap
 	rec.Status = "pending_confirm"
 
 	s.mu.Lock()
+	if ctx.Err() != nil {
+		s.mu.Unlock()
+		return false, ctx.Err()
+	}
 	s.pendingConfirm = &pc
 	s.confirmCh = ch
 	s.upsertToolCallLocked(assistID, rec)
 	s.revision++
 	s.mu.Unlock()
 
-	s.emit(Event{Type: "bot.confirm", Detail: pc.ID, Text: pc.Summary, Tool: &rec, Confirm: &pc})
+	s.emit(Event{Type: "bot.confirm", TurnID: assistID, Detail: pc.ID, Text: pc.Summary, Tool: &rec, Confirm: &pc})
 
 	select {
 	case allow := <-ch:
@@ -604,7 +654,7 @@ func (s *Session) finishToolCall(assistID string, rec appport.BotToolCall, start
 	rec.DurationMs = time.Since(started).Milliseconds()
 	rec.Result = truncateText(text, 600)
 	s.upsertToolCall(assistID, rec)
-	s.emit(Event{Type: "bot.tool", Detail: rec.Name, Tool: &rec})
+	s.emit(Event{Type: "bot.tool", TurnID: assistID, Detail: rec.Name, Tool: &rec})
 	return text, isErr
 }
 
@@ -664,31 +714,21 @@ func (s *Session) trimHistoryLocked() {
 	if len(s.llmHistory) <= maxLLMHistoryMsgs {
 		return
 	}
-	cut := len(s.llmHistory) - maxLLMHistoryMsgs
-	// Advance cut forward until we land on a clean User turn so tool_use/tool_result pairs are never split.
-	for cut < len(s.llmHistory)-1 && s.llmHistory[cut].Role != llm.RoleUser {
+	lastUser := -1
+	for i := len(s.llmHistory) - 1; i >= 0; i-- {
+		if s.llmHistory[i].Role == llm.RoleUser {
+			lastUser = i
+			break
+		}
+	}
+	if lastUser <= 0 {
+		return // Never slice inside the active turn's tool_use/tool_result pairs.
+	}
+	cut := min(len(s.llmHistory)-maxLLMHistoryMsgs, lastUser)
+	for cut < lastUser && s.llmHistory[cut].Role != llm.RoleUser {
 		cut++
 	}
-	s.llmHistory = append([]llm.Message(nil), s.llmHistory[cut:]...)
-}
-
-func unmarshalArgs(raw json.RawMessage, dst any) error {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
+	if cut > 0 && cut <= lastUser && s.llmHistory[cut].Role == llm.RoleUser {
+		s.llmHistory = append([]llm.Message(nil), s.llmHistory[cut:]...)
 	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		return fmt.Errorf("invalid arguments: %w", err)
-	}
-	return nil
-}
-
-func truncateText(s string, maxBytes int) string {
-	if len(s) <= maxBytes || maxBytes <= 0 {
-		return s
-	}
-	n := maxBytes
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n] + "…(truncated)"
 }

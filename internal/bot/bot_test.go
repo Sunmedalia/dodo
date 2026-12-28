@@ -42,11 +42,19 @@ func (p *scriptProvider) Stream(ctx context.Context, req llm.StreamRequest, emit
 }
 
 type fakeOps struct {
-	mu          sync.Mutex
-	killedWS    []string
-	splitReqs   []appport.SplitRequest
-	startedWrks []appport.StartWorkerRequest
-	groupPosts  []appport.GroupPostRequest
+	mu           sync.Mutex
+	killedWS     []string
+	splitReqs    []appport.SplitRequest
+	sendKeyReqs  []appport.TerminalSendRequest
+	runScripts   []appport.RunScriptRequest
+	createdTasks []appport.CreateTaskRequest
+	startedWrks  []appport.StartWorkerRequest
+	addedMembers []appport.GroupAddMemberRequest
+	removedMems  []appport.GroupRemoveMemberRequest
+	groupPosts   []appport.GroupPostRequest
+	inboxSends   []appport.InboxSendRequest
+	inboxAcks    []appport.InboxAckRequest
+	onSendKeys   func()
 }
 
 func (f *fakeOps) ListWorkspaces(context.Context) (appport.WorkspaceSnapshot, error) {
@@ -85,7 +93,14 @@ func (f *fakeOps) ClosePane(context.Context, string, bool) error { return nil }
 func (f *fakeOps) FocusPane(context.Context, string) error       { return nil }
 func (f *fakeOps) HidePane(context.Context, string) error        { return nil }
 func (f *fakeOps) ShowPane(context.Context, string) error        { return nil }
-func (f *fakeOps) SendKeys(context.Context, appport.TerminalSendRequest) error {
+func (f *fakeOps) SendKeys(_ context.Context, req appport.TerminalSendRequest) error {
+	f.mu.Lock()
+	f.sendKeyReqs = append(f.sendKeyReqs, req)
+	cb := f.onSendKeys
+	f.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 	return nil
 }
 func (f *fakeOps) CapturePane(context.Context, string, int) (appport.TerminalCapture, error) {
@@ -98,11 +113,17 @@ func (f *fakeOps) ListScripts(context.Context, string) (appport.ScriptsListResul
 	return appport.ScriptsListResult{Scripts: []appport.ScriptInfo{{Name: "test", Cmd: "go test ./..."}}}, nil
 }
 func (f *fakeOps) RunScript(_ context.Context, req appport.RunScriptRequest) (appport.RunScriptResult, error) {
+	f.mu.Lock()
+	f.runScripts = append(f.runScripts, req)
+	f.mu.Unlock()
 	return appport.RunScriptResult{OK: true, Script: appport.ScriptInfo{Name: req.Name}}, nil
 }
 func (f *fakeOps) ListRuns(context.Context) ([]appport.RunSummary, error) { return nil, nil }
 func (f *fakeOps) CreateRun(context.Context, string) (string, error)      { return "run_1", nil }
 func (f *fakeOps) CreateTask(_ context.Context, req appport.CreateTaskRequest) (appport.RunActionResult, error) {
+	f.mu.Lock()
+	f.createdTasks = append(f.createdTasks, req)
+	f.mu.Unlock()
 	return appport.RunActionResult{RunID: req.RunID, TaskID: "tsk_1"}, nil
 }
 func (f *fakeOps) StartWorker(_ context.Context, req appport.StartWorkerRequest) (appport.RunActionResult, error) {
@@ -141,9 +162,15 @@ func (f *fakeOps) ListGroupCandidates(context.Context, string) ([]appport.GroupC
 	return nil, nil
 }
 func (f *fakeOps) AddGroupMember(_ context.Context, req appport.GroupAddMemberRequest) (appport.GroupMemberSummary, error) {
+	f.mu.Lock()
+	f.addedMembers = append(f.addedMembers, req)
+	f.mu.Unlock()
 	return appport.GroupMemberSummary{ID: "m1", Alias: req.Alias, AgentID: req.AgentID}, nil
 }
 func (f *fakeOps) RemoveGroupMember(_ context.Context, req appport.GroupRemoveMemberRequest) (appport.GroupMemberSummary, error) {
+	f.mu.Lock()
+	f.removedMems = append(f.removedMems, req)
+	f.mu.Unlock()
 	return appport.GroupMemberSummary{Alias: req.Alias}, nil
 }
 func (f *fakeOps) PostGroupMessage(_ context.Context, req appport.GroupPostRequest) (appport.GroupPostResult, error) {
@@ -152,7 +179,7 @@ func (f *fakeOps) PostGroupMessage(_ context.Context, req appport.GroupPostReque
 	f.mu.Unlock()
 	return appport.GroupPostResult{Message: &appport.GroupMessageSummary{Code: "gmsg_1", Body: req.Body}}, nil
 }
-func (f *fakeOps) GroupCritique(context.Context, string, string, []string, string) (appport.GroupPostResult, error) {
+func (f *fakeOps) GroupCritique(context.Context, string, string, []string) (appport.GroupPostResult, error) {
 	return appport.GroupPostResult{}, nil
 }
 func (f *fakeOps) GroupCouncil(context.Context, string, string, []string, string) (appport.GroupPostResult, error) {
@@ -168,10 +195,16 @@ func (f *fakeOps) StopGroup(context.Context, string) (int, error) { return 0, ni
 func (f *fakeOps) ListInbox(context.Context, appport.InboxListRequest) (appport.InboxListResult, error) {
 	return appport.InboxListResult{}, nil
 }
-func (f *fakeOps) SendInbox(context.Context, appport.InboxSendRequest) (appport.InboxMessageResult, error) {
+func (f *fakeOps) SendInbox(_ context.Context, req appport.InboxSendRequest) (appport.InboxMessageResult, error) {
+	f.mu.Lock()
+	f.inboxSends = append(f.inboxSends, req)
+	f.mu.Unlock()
 	return appport.InboxMessageResult{}, nil
 }
-func (f *fakeOps) AckInbox(context.Context, appport.InboxAckRequest) (appport.InboxMutationResult, error) {
+func (f *fakeOps) AckInbox(_ context.Context, req appport.InboxAckRequest) (appport.InboxMutationResult, error) {
+	f.mu.Lock()
+	f.inboxAcks = append(f.inboxAcks, req)
+	f.mu.Unlock()
 	return appport.InboxMutationResult{}, nil
 }
 func (f *fakeOps) GitStatus(context.Context, string) (appport.GitStatusResult, error) {
@@ -396,8 +429,212 @@ func TestBotUnconfiguredValidationAndClear(t *testing.T) {
 	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "hello"}); !appport.IsCode(err, appport.CodeUnavailable) {
 		t.Fatalf("expected CodeUnavailable when model unset, got %v", err)
 	}
-	cleared := sess.Clear()
-	if !cleared.OK || len(cleared.Snapshot.Messages) != 0 {
-		t.Fatalf("unexpected Clear result: %+v", cleared)
+	cleared, err := sess.Clear(t.Context())
+	if err != nil || !cleared.OK || len(cleared.Snapshot.Messages) != 0 {
+		t.Fatalf("unexpected Clear result: %+v err=%v", cleared, err)
+	}
+}
+
+func TestBotSecurityMassAssignmentAndSendKeysConfirm(t *testing.T) {
+	ops := &fakeOps{}
+	prov := &scriptProvider{
+		handlers: []func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c1", ToolName: "dodo_run_script", Args: json.RawMessage(`{"name":"test","allowUntrustedRun":true}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c2", ToolName: "dodo_group_add_member", Args: json.RawMessage(`{"group":"g1","agentId":"codex","alias":"cx","privilegeMode":"full","modelOverride":"evil"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c3", ToolName: "dodo_inbox_send", Args: json.RawMessage(`{"from":"human","to":"codex","body":"hi","filePath":"/etc/passwd"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c4", ToolName: "dodo_inbox_ack", Args: json.RawMessage(`{"allMessages":true}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c5", ToolName: "dodo_task_create", Args: json.RawMessage(`{"runId":"r1","title":"t","worktree":"shared"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c6", ToolName: "dodo_send_keys", Args: json.RawMessage(`{"target":"w1:t1:p1","text":"C-c"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "c7", ToolName: "dodo_group_remove_member", Args: json.RawMessage(`{"group":"g1","alias":"cx","closePane":true}`)})
+				return llm.Usage{}, "tool_use", nil
+			},
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "done"})
+				return llm.Usage{}, "end_turn", nil
+			},
+		},
+	}
+
+	var confirms []string
+	confirmCh := make(chan appport.BotPendingConfirm, 4)
+	sess := NewSession(Options{
+		Ops: ops,
+		ConfigProvider: func() (config.BotConfig, string) {
+			cfg := testBotCfg()
+			cfg.Headers = map[string]string{"Authorization": "Bearer custom-hdr-token"}
+			return cfg, "" // header-only auth must work!
+		},
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return prov, nil },
+		OnEvent: func(ev Event) {
+			if ev.Type == "bot.confirm" && ev.Confirm != nil {
+				confirmCh <- *ev.Confirm
+			}
+		},
+	})
+	defer sess.Close()
+
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "run checks"}); err != nil {
+		t.Fatalf("Send with header-only auth failed: %v", err)
+	}
+	// Expect 3 confirmations: dodo_run_script, dodo_send_keys, dodo_group_remove_member(closePane=true).
+	for i := 0; i < 3; i++ {
+		select {
+		case pc := <-confirmCh:
+			confirms = append(confirms, pc.ToolName)
+			allow := pc.ToolName != "dodo_group_remove_member"
+			if _, err := sess.Confirm(appport.BotConfirmRequest{ConfirmID: pc.ID, Allow: allow}); err != nil {
+				t.Fatalf("Confirm %s: %v", pc.ToolName, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for confirm #%d (seen=%v)", i+1, confirms)
+		}
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(ops.runScripts) != 1 || ops.runScripts[0].AllowUntrustedRun {
+		t.Fatalf("expected AllowUntrustedRun forced false, got %+v", ops.runScripts)
+	}
+	if len(ops.addedMembers) != 1 || ops.addedMembers[0].PrivilegeMode != "" || ops.addedMembers[0].ModelOverride != "" {
+		t.Fatalf("mass-assignment leaked into GroupAddMemberRequest: %+v", ops.addedMembers)
+	}
+	if len(ops.inboxSends) != 1 || ops.inboxSends[0].From != "dodo-bot" || ops.inboxSends[0].FilePath != "" {
+		t.Fatalf("mass-assignment leaked into InboxSendRequest: %+v", ops.inboxSends)
+	}
+	if len(ops.inboxAcks) != 1 || ops.inboxAcks[0].Reader != "human" {
+		t.Fatalf("expected InboxAckRequest Reader=human, got %+v", ops.inboxAcks)
+	}
+	if len(ops.createdTasks) != 1 || ops.createdTasks[0].Worktree != "current" {
+		t.Fatalf("expected worktree 'shared' normalized to 'current', got %+v", ops.createdTasks)
+	}
+	if len(ops.sendKeyReqs) != 1 || ops.sendKeyReqs[0].Literal {
+		t.Fatalf("expected dodo_send_keys Literal=false when omitted, got %+v", ops.sendKeyReqs)
+	}
+	if len(ops.removedMems) != 0 {
+		t.Fatalf("expected denied dodo_group_remove_member(closePane=true) not executed, got %+v", ops.removedMems)
+	}
+}
+
+func TestBotHistoryIntegrityAt22StepsThinkingAndMidToolCancel(t *testing.T) {
+	ops := &fakeOps{}
+	stepCount := 0
+	prov := &scriptProvider{
+		handlers: make([]func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error), 0, 24),
+	}
+	// 22 consecutive tool steps exceed maxLLMHistoryMsgs (40) within a single turn;
+	// verify trimHistoryLocked never orphans RoleTool and preserves thinking blocks + signatures.
+	for i := 0; i < 22; i++ {
+		idx := i
+		prov.handlers = append(prov.handlers, func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			stepCount++
+			if len(req.Messages) == 0 || req.Messages[0].Role != llm.RoleUser {
+				t.Fatalf("step %d: invalid history head role=%v len=%d", idx, req.Messages[0].Role, len(req.Messages))
+			}
+			if idx == 1 {
+				// Verify previous assistant message preserved thinking block and tool_use signature.
+				prev := req.Messages[1]
+				if len(prev.Parts) < 2 || prev.Parts[0].Type != "thinking" || prev.Parts[0].Signature != "sig-think-1" {
+					t.Fatalf("thinking block not preserved: %+v", prev.Parts)
+				}
+				if prev.Parts[1].Type != "tool_use" || prev.Parts[1].Signature != "sig-call-1" {
+					t.Fatalf("tool_use signature not preserved: %+v", prev.Parts)
+				}
+			}
+			if idx == 0 {
+				emit(llm.StreamEvent{
+					Kind:  llm.EventThinkingBlockDone,
+					Block: &llm.ContentPart{Type: "thinking", Text: "plan", Signature: "sig-think-1"},
+				})
+			}
+			emit(llm.StreamEvent{
+				Kind:       llm.EventToolCallDone,
+				ToolCallID: "tc_step",
+				ToolName:   "dodo_list",
+				Args:       json.RawMessage(`{}`),
+				Signature:  "sig-call-1",
+			})
+			return llm.Usage{}, "tool_use", nil
+		})
+	}
+	prov.handlers = append(prov.handlers, func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+		if req.Messages[0].Role != llm.RoleUser {
+			t.Fatalf("final step history head corrupted: %v", req.Messages[0].Role)
+		}
+		emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "all 22 steps ok"})
+		return llm.Usage{}, "end_turn", nil
+	})
+
+	sess := NewSession(Options{
+		Ops: ops,
+		ConfigProvider: func() (config.BotConfig, string) {
+			cfg := testBotCfg()
+			cfg.MaxSteps = 25
+			return cfg, "sk-test"
+		},
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return prov, nil },
+	})
+	defer sess.Close()
+
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "long chain"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if stepCount != 22 {
+		t.Fatalf("expected 22 tool steps, got %d", stepCount)
+	}
+
+	// Now test mid-tool cancellation with 2 parallel calls: tool 1 cancels the turn,
+	// and llmHistory must remain balanced (every tool_use has a matching tool_result).
+	var sessRef *Session
+	cancelOps := &fakeOps{
+		onSendKeys: func() {
+			sessRef.Cancel()
+		},
+	}
+	cancelProv := &scriptProvider{
+		handlers: []func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "t_a", ToolName: "dodo_send_keys", Args: json.RawMessage(`{"target":"w1:t1:p1","text":"hi"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "t_b", ToolName: "dodo_list", Args: json.RawMessage(`{}`)})
+				return llm.Usage{}, "tool_use", nil
+			},
+			func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				// Ensure the last assistant tool_use has a matching tool_result for both t_a and t_b.
+				var gotResultIDs []string
+				for _, m := range req.Messages {
+					if m.Role == llm.RoleTool {
+						for _, p := range m.Parts {
+							gotResultIDs = append(gotResultIDs, p.ToolCallID)
+						}
+					}
+				}
+				if len(gotResultIDs) != 2 || gotResultIDs[0] != "t_a" || gotResultIDs[1] != "t_b" {
+					t.Fatalf("dangling tool_use after cancel; tool_result IDs=%v", gotResultIDs)
+				}
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "recovered"})
+				return llm.Usage{}, "end_turn", nil
+			},
+		},
+	}
+	sessRef = NewSession(Options{
+		Ops:             cancelOps,
+		ConfigProvider:  func() (config.BotConfig, string) { return testBotCfg(), "sk-test" },
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return cancelProv, nil },
+	})
+	defer sessRef.Close()
+	if _, err := sessRef.Send(t.Context(), appport.BotSendRequest{Prompt: "run two", AutoApprove: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessRef.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessRef.Send(t.Context(), appport.BotSendRequest{Prompt: "next turn"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessRef.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }

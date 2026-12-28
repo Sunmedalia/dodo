@@ -146,14 +146,25 @@ func newBaseHTTPClient(id string, cfg ProviderConfig, apiKey, proxyURL string) (
 		cloned.Headers = resolvedHeaders
 	}
 	cloned.Models = append([]ModelConfig(nil), cfg.Models...)
+	cloned.ExpandedSecrets = nil
+	var expandedSecrets []string
+	if len(cfg.ExpandedSecrets) > 0 {
+		expandedSecrets = append([]string(nil), cfg.ExpandedSecrets...)
+	}
 	return &baseHTTPClient{
-		id:      id,
-		kind:    strings.ToLower(strings.TrimSpace(cfg.Kind)),
-		cfg:     cloned,
-		apiKey:  strings.TrimSpace(apiKey),
-		baseURL: base,
+		id:              id,
+		kind:            strings.ToLower(strings.TrimSpace(cfg.Kind)),
+		cfg:             cloned,
+		apiKey:          strings.TrimSpace(apiKey),
+		baseURL:         base,
+		expandedSecrets: expandedSecrets,
 		httpClient: &http.Client{
 			Transport: tr,
+			// Never auto-follow redirects: prevents HTTPS->HTTP downgrades and
+			// credential header leakage (x-api-key / Authorization) to third-party hosts.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}, nil
 }

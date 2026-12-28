@@ -10,10 +10,9 @@ dodo group add review --agent pi --as reviewer --model provider/model --effort h
 
 ## 启动权限
 
-群组新启动的 Agent（包括内置 Dodo 和外部 CLI）默认使用 `full`。这可能允许成员直接执行命令、修改文件、启动项目 MCP 服务或运行未经审核的 hook。**只在可信项目中使用。** 若要保留工具自身的权限设置（如 Dodo 的 `nativeAgent.defaultMode`），在 **Launch / Edit → Privilege mode** 选择 `default`，或者使用预设字段 `privilegeMode` 或 CLI 参数。
+群组新启动的外部 CLI Agent 默认使用 `full`。这可能允许成员直接执行命令、修改文件、启动项目 MCP 服务或运行未经审核的 hook。**只在可信项目中使用。** 若要保留工具自身的权限设置，在 **Launch / Edit → Privilege mode** 选择 `default`，或者使用预设字段 `privilegeMode` 或 CLI 参数。
 
 ```sh
-dodo group add review --agent dodo --privilege-mode default
 dodo group add review --agent claude --privilege-mode default
 dodo group add review --agent codex --privilege-mode read-only
 dodo group edit review codex --privilege-mode workspace-write --restart
@@ -26,7 +25,6 @@ Dodo 按本机交互式命令的帮助选择参数，仅为本次进程传参或
 
 | Agent | 免确认方式与限制 |
 | --- | --- |
-| Dodo | 启动或恢复会话时调用 `SetMode("bypass")`，跳过命令与文件审批。选择 `default` 时沿用 `nativeAgent.defaultMode`。 |
 | Codex | 保持 `--sandbox danger-full-access --ask-for-approval never`。支持时用 `-c` 信任当前工作目录或独立 worktree，并用 `--dangerously-bypass-hook-trust` 运行已启用的 hook。另可选 `workspace-write` 或 `read-only`，两者都按需审批。 |
 | Claude Code | `--dangerously-skip-permissions`，通过 `--settings` 跳过首次 bypass 警告。新目录可能仍需单独信任。 |
 | AGY | `--dangerously-skip-permissions`，用会话 `--settings` 设置 `trustedWorkspaces`。登录仍需本人完成。 |
@@ -47,7 +45,6 @@ Dodo 按本机交互式命令的帮助选择参数，仅为本次进程传参或
 
 | Agent | 启动参数 | 弹窗的模型来源与限制 |
 | --- | --- | --- |
-| Dodo | 创建原生会话，设置 provider、model 和 effort | 已启用的提供商与模型，使用 `provider/model` |
 | agy | `agy --model ID --effort LEVEL` | `agy models`，列表可能需要几秒才能返回 |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md) | `pi --model provider/ID --thinking LEVEL` | `pi --list-models`，不支持思考时只提供默认和 off |
 | OMP | `omp --model ID --thinking=LEVEL` | `omp models --json --no-extensions` 返回的选择器和思考档位 |

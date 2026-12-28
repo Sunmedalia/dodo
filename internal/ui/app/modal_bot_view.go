@@ -55,31 +55,34 @@ func (m *WorkbenchModel) renderBotModal(c *render.Canvas, hm *render.HitMap) {
 			return
 		}
 
-		// Reserve bottom rows for composer (+ optional confirm / error banner).
-		composerH := 2 // rule + input line
+		// Reserve bottom rows for composer and confirm banner first so small
+		// terminals never clip interactive confirmation controls or the input bar.
+		composerH := min(2, rect.H)
 		confirmH := 0
-		if snap.PendingConfirm != nil {
-			confirmH = 3
+		if snap.PendingConfirm != nil && rect.H > composerH {
+			confirmH = min(3, rect.H-composerH)
 		}
 		errH := 0
 		errBanner := strings.TrimSpace(m.bot.errText)
 		if errBanner == "" {
 			errBanner = strings.TrimSpace(snap.LastError)
 		}
-		if errBanner != "" {
+		if errBanner != "" && rect.H > composerH+confirmH {
 			errH = 1
 		}
 
-		transcriptH := max(1, rect.H-composerH-confirmH-errH)
+		transcriptH := max(0, rect.H-composerH-confirmH-errH)
 		txRect := layout.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: transcriptH}
 
-		switch {
-		case !m.bot.loaded && m.bot.loading:
-			body.DrawTextEllipsis(txRect.X+2, txRect.Y+1, max(1, txRect.W-4), "Loading Dodo Bot session…", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
-		case m.bot.loaded && !snap.Configured:
-			m.renderBotSetupGuide(body, hm, txRect, th, bodyZ)
-		default:
-			m.renderBotTranscript(body, txRect, th)
+		if transcriptH > 0 {
+			switch {
+			case !m.bot.loaded && m.bot.loading:
+				body.DrawTextEllipsis(txRect.X+2, txRect.Y+1, max(1, txRect.W-4), "Loading Dodo Bot session…", tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+			case m.bot.loaded && !snap.Configured:
+				m.renderBotSetupGuide(body, hm, txRect, th, bodyZ)
+			default:
+				m.renderBotTranscript(body, txRect, th)
+			}
 		}
 
 		curY := rect.Y + transcriptH
@@ -207,8 +210,9 @@ func (m *WorkbenchModel) buildBotTranscriptLines(width int, th theme.Theme) []bo
 
 	var out []botRenderedLine
 	wrapAppend := func(prefix, text string, st tcell.Style) {
+		avail := max(8, width-render.MeasureWidth(prefix))
 		for _, para := range strings.Split(text, "\n") {
-			wrapped := wrapBotText(para, max(8, width-render.MeasureWidth(prefix)))
+			wrapped := render.WrapText(para, avail)
 			if len(wrapped) == 0 {
 				out = append(out, botRenderedLine{text: prefix, style: st})
 				continue
@@ -219,7 +223,10 @@ func (m *WorkbenchModel) buildBotTranscriptLines(width int, th theme.Theme) []bo
 		}
 	}
 
-	for _, msg := range m.bot.snap.Messages {
+	isLive := m.bot.snap.Busy || m.bot.sending
+	mergedLive := false
+	for i, msg := range m.bot.snap.Messages {
+		isTrailingLiveAssist := isLive && i == len(m.bot.snap.Messages)-1 && msg.Role == "assistant" && !msg.Finished
 		switch msg.Role {
 		case "user":
 			out = append(out, botRenderedLine{text: "▸ You", style: userHdr})
@@ -227,7 +234,12 @@ func (m *WorkbenchModel) buildBotTranscriptLines(width int, th theme.Theme) []bo
 				wrapAppend("  ", msg.Text, bodySt)
 			}
 		case "assistant":
-			out = append(out, botRenderedLine{text: "◆ Dodo Bot", style: botHdr})
+			hdr := "◆ Dodo Bot"
+			if isTrailingLiveAssist {
+				hdr = "◆ Dodo Bot (streaming…)"
+				mergedLive = true
+			}
+			out = append(out, botRenderedLine{text: hdr, style: botHdr})
 			for _, tc := range msg.Tools {
 				glyph, st := "⟳", warnToolSt
 				switch tc.Status {
@@ -246,12 +258,28 @@ func (m *WorkbenchModel) buildBotTranscriptLines(width int, th theme.Theme) []bo
 				}
 				line := fmt.Sprintf("  [%s %s%s]", glyph, tc.Name, dur)
 				if tc.IsError && strings.TrimSpace(tc.Result) != "" {
-					line += " " + strings.TrimSpace(tc.Result)
+					errText := strings.TrimSpace(tc.Result)
+					first, rest, hasNL := strings.Cut(errText, "\n")
+					out = append(out, botRenderedLine{text: line + " " + first, style: st})
+					if hasNL && strings.TrimSpace(rest) != "" {
+						wrapAppend("    ", strings.TrimSpace(rest), st)
+					}
+				} else {
+					out = append(out, botRenderedLine{text: line, style: st})
 				}
-				out = append(out, botRenderedLine{text: line, style: st})
 			}
-			if strings.TrimSpace(msg.Text) != "" {
-				wrapAppend("  ", msg.Text, bodySt)
+			displayText := msg.Text
+			if isTrailingLiveAssist && m.bot.streamingText != "" {
+				displayText += m.bot.streamingText
+			}
+			if strings.TrimSpace(displayText) != "" {
+				wrapAppend("  ", displayText, bodySt)
+			} else if isTrailingLiveAssist {
+				status := "⟳ Thinking…"
+				if strings.TrimSpace(m.bot.liveToolNote) != "" {
+					status = "⟳ " + strings.TrimSpace(m.bot.liveToolNote)
+				}
+				out = append(out, botRenderedLine{text: "  " + status, style: warnToolSt})
 			}
 		default:
 			if strings.TrimSpace(msg.Text) != "" {
@@ -261,7 +289,7 @@ func (m *WorkbenchModel) buildBotTranscriptLines(width int, th theme.Theme) []bo
 		out = append(out, botRenderedLine{text: "", style: bodySt})
 	}
 
-	if m.bot.snap.Busy || m.bot.sending {
+	if isLive && !mergedLive {
 		if strings.TrimSpace(m.bot.streamingText) != "" {
 			out = append(out, botRenderedLine{text: "◆ Dodo Bot (streaming…)", style: botHdr})
 			wrapAppend("  ", m.bot.streamingText, bodySt)
@@ -349,30 +377,4 @@ func (m *WorkbenchModel) renderBotComposer(body *render.Canvas, rect layout.Rect
 	m.bot.input.SetScrollX(scrollX)
 	drawClippedPromptText(body, x, rect.Y, w, scrollX, string(runes), inSt)
 	body.SetIMEAnchor(x+min(max(0, cursorCol-scrollX), max(0, w-1)), rect.Y)
-}
-
-func wrapBotText(s string, maxW int) []string {
-	if maxW <= 0 || s == "" {
-		return nil
-	}
-	var lines []string
-	var cur strings.Builder
-	curW := 0
-	for _, r := range s {
-		rw := render.MeasureWidth(string(r))
-		if rw <= 0 {
-			rw = 1
-		}
-		if curW+rw > maxW && cur.Len() > 0 {
-			lines = append(lines, cur.String())
-			cur.Reset()
-			curW = 0
-		}
-		cur.WriteRune(r)
-		curW += rw
-	}
-	if cur.Len() > 0 {
-		lines = append(lines, cur.String())
-	}
-	return lines
 }

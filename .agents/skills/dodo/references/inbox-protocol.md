@@ -17,32 +17,9 @@ Common daemon flags accepted by all subcommands: `--daemon <id>`, `--socket <pat
 | `dodo inbox clear` | — | `-w`/`--workspace <id>`, `--all`, `-t`/`--target <pane>`, `--inbox-file <path>`. Offline mode without `$DODO_WORKSPACE_ID` requires `--workspace <id>` or `--all`. |
 | `dodo inbox path` | — | Accepts `-w`/`--workspace` (all workspaces share one project JSONL file). Prints the JSONL path (`--json`: `{"ok": true, "path": "..."}`). Does **not** accept `--inbox-file`; silently falls back to local path if daemon is unreachable and exits `0`. |
 
-## Native Dodo Agent `Inbox` Tool Schema
+## Dodo Operator Bot Inbox Tools
 
-Available directly inside Dodo's built-in Native Agent. In read-only modes (`plan`, `ask`, `review`, or read-only host), only `list` and `get` are permitted (`send`, `ack`, `unack`, `delete` return `permissionDenied`). Uses the live `WorkspaceManager` handler inside a workbench, or falls back to `$DODO_INBOX_FILE` / workspace default JSONL when running standalone (`--agent-run`).
-
-```json
-{
-  "action": "list | get | send | ack | unack | delete",
-  "to": "claude | codex | gemini | dodo | human | w1:t1:p2 | pn_7c1e4a09 | *",
-  "unread_only": false,
-  "include_broadcasts": false,
-  "include_superseded": false,
-  "all_workspaces": false,
-  "since_id": "msg_a7f3c91e4b2d",
-  "message_id": "msg_a7f3c91e4b2d",
-  "reply_to": "msg_a7f3c91e4b2d",
-  "supersedes": "msg_a7f3c91e4b2d",
-  "limit": 20,
-  "kind": "message | hook | permission | error | done | alert",
-  "title": "Optional short headline (<= 160 bytes)",
-  "message": "Message body (<= 4096 bytes)",
-  "ids": ["msg_a7f3c91e4b2d"],
-  "up_to_id": "msg_a7f3c91e4b2d"
-}
-```
-- **Default `list` scope for native `dodo`**: omitting `to` lists all workspace conversations (including peer-to-peer messages); set `unread_only: true` to restrict to messages unread and acknowledgeable by `dodo`. For non-`dodo` callers, omitting `to` scopes to the caller's own aliases + broadcasts.
-- **Untrusted framing**: `list` and `get` responses include an explicit untrusted-data header reminding the model that sender labels are unverified.
+Inside Dodo's lightweight Operator Bot (`dodo bot` / `^B b`), inbox access is exposed via `dodo_inbox_list`, `dodo_inbox_send` (always attributed to `from: "dodo-bot"`), and `dodo_inbox_ack` (default `reader: "human"`). External CLI harnesses use the `dodo inbox` CLI commands above.
 - **Scoped read mutations**: `ack` and `unack` call `SetRead` scoped to the calling agent's aliases and workspace (`up_to_id` omitted/`"0"` with empty `ids` acks all visible messages in the workspace; `unack` requires `ids` or `message_id`).
 
 ## Message Schema (`inbox.Message`)

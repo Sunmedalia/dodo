@@ -171,3 +171,32 @@ func TestProviderKindValidation(t *testing.T) {
 		t.Fatal("expected error for remote insecure HTTP without opt-in")
 	}
 }
+
+func TestLLMClientBlocksRedirects(t *testing.T) {
+	calls := 0
+	p, err := NewOpenAIChatProvider("redir", ProviderConfig{Kind: "openai-chat", BaseURL: "https://api.example.com/v1"}, "sk-secret", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls > 1 {
+			t.Fatalf("HTTP client followed redirect to %s with Authorization=%q", r.URL.String(), r.Header.Get("Authorization"))
+		}
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": []string{"http://evil.example.net/steal"}},
+			Body:       io.NopCloser(strings.NewReader("redirect")),
+		}, nil
+	})
+	_, _, err = p.Stream(context.Background(), StreamRequest{
+		Model:    "gpt-4o-mini",
+		Messages: []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+	}, func(StreamEvent) {})
+	if err == nil {
+		t.Fatal("expected HTTP 302 error when server redirects")
+	}
+	if calls != 1 {
+		t.Fatalf("expected exactly 1 HTTP call (no redirect followed), got %d", calls)
+	}
+}

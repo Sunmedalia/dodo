@@ -30,10 +30,11 @@ const (
 // WorkbenchDomainService owns the transport-free Files, Git/Worktree, and
 // Config domain operations backing both muxrpc and localAppClient.
 type WorkbenchDomainService struct {
-	m         *core.WorkspaceManager
-	k         *core.Kernel
-	botKeyMu  sync.RWMutex
-	memBotKey string
+	m            *core.WorkspaceManager
+	k            *core.Kernel
+	botKeyMu     sync.RWMutex
+	memBotKey    string
+	memBotKeySet bool
 }
 
 // NewWorkbenchDomainService constructs a WorkbenchDomainService bound to mgr.

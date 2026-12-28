@@ -75,9 +75,7 @@ func (m *WorkbenchModel) dynamicKeybindingTable() []ShortcutEntry {
 	}
 	return []ShortcutEntry{
 		{Group: "Splits & Panes", Key: splitRight, Label: "Split right (terminal)"},
-		{Group: "Splits & Panes", Key: sc("split_right_agent", p+" V"), Label: "Split right (agent)"},
 		{Group: "Splits & Panes", Key: splitDown, Label: "Split down (terminal)"},
-		{Group: "Splits & Panes", Key: sc("split_down_agent", p+" S"), Label: "Split down (agent)"},
 		{Group: "Splits & Panes", Key: pair("toggle_zoom", p+" z", "hide_pane", p+" I") + " / " + strings.TrimPrefix(sc("restore_hidden", p+" R"), p+" "), Label: "Zoom / Hide / Restore hidden pane"},
 		{Group: "Splits & Panes", Key: pair("close_pane", p+" x", "rename_pane", p+" r"), Label: "Close / Rename active pane"},
 		{Group: "Splits & Panes", Key: pair("swap_prev", p+" {", "swap_next", p+" }"), Label: "Swap pane prev / next"},
@@ -86,7 +84,7 @@ func (m *WorkbenchModel) dynamicKeybindingTable() []ShortcutEntry {
 		{Group: "Navigation", Key: p + " Arrows", Label: "Focus pane in direction"},
 		{Group: "Navigation", Key: p + " H/J/K/L", Label: "Resize split Left/Down/Up/Right"},
 		{Group: "Navigation", Key: pair("focus_next_pane", p+" o", "focus_last_pane", p+" ;") + " / " + strings.TrimPrefix(sc("jump_pane", p+" N"), p+" "), Label: "Next / Last / Jump to pane"},
-		{Group: "Navigation", Key: p + " a / t / f / g", Label: "Focus or split Agent/Term/Files/Diff"},
+		{Group: "Navigation", Key: p + " t / f / g", Label: "Focus or split Term/Files/Diff"},
 		{Group: "Navigation", Key: pair("pane_inbox", p+" i", "pane_group", p+" M") + " / " + strings.TrimPrefix(sc("pane_config", p+" C"), p+" "), Label: "Inbox / Group Chat / Settings"},
 		{Group: "Navigation", Key: pair("agent_switcher", p+" A", "jump_permission", p+" P"), Label: "Agent switcher / Jump to approval"},
 		{Group: "Navigation", Key: sc("jump_back", p+" -"), Label: "Return to previous pane after jump"},
@@ -95,6 +93,7 @@ func (m *WorkbenchModel) dynamicKeybindingTable() []ShortcutEntry {
 		{Group: "Tabs & Workspaces", Key: pair("next_tab", p+" n", "prev_tab", p+" p") + " / 1..9", Label: "Next / Prev / Jump to tab 1..9"},
 		{Group: "Tabs & Workspaces", Key: pair("switch_workspace", p+" w", "new_workspace", p+" W") + " / " + strings.TrimPrefix(sc("rename_workspace", p+" $"), p+" "), Label: "Switch / New / Rename workspace"},
 		{Group: "Tabs & Workspaces", Key: "Alt+1..9", Label: "Switch workspace 1..9"},
+		{Group: "Workbench & Modes", Key: sc("open_bot", p+" b") + " / Alt+B", Label: "Open Dodo Operator Bot"},
 		{Group: "Workbench & Modes", Key: sc("quick_open", "^P") + " / " + p + " F", Label: "Quick Open file (MRU)"},
 		{Group: "Workbench & Modes", Key: pair("toggle_sidebar", p+" e", "focus_sidebar", p+" 0"), Label: "Toggle / Focus sidebar"},
 		{Group: "Workbench & Modes", Key: pair("toggle_popup", p+" u", "run_popup_cmd", p+" U"), Label: "Floating popup / Run command"},

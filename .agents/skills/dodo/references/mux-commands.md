@@ -138,13 +138,12 @@ Supported action names:
   - Timeout (exit `124`): flat `MuxWaitResponse` → `{paneRef, paneUid, workspaceRef, paneId, workspaceId, matched: false, reason: "timeout", elapsedMs, capture}`.
 - **Control error codes**: `timeout`, `not_found`, `invalid`, `unsupported`, `busy`.
 
-## Headless One-Shot Agent (No Mux Daemon Required)
+## Dodo Operator Bot CLI (`dodo bot`)
 
 ```sh
-dodo --doctor                                     # Verify toolchain and built-in dodo agent
-dodo --agent-run "fix the failing test" \
-  --agent-mode auto --agent-auto-approve \
-  --agent-max-steps 50 --agent-max-cost 2 --agent-timeout 30m --agent-json [dir]
+dodo --doctor                                     # Verify toolchain, external CLIs, and Dodo Bot config
+dodo config bot-key set                           # Store Bot API key in 0600 sidecar file
+dodo bot "list all workspaces and unread inbox"   # Operate Dodo workbench via natural language
+dodo bot --read-only --json "check workbench"     # Read-only inspection + JSON output
 ```
-- Flags: `--agent-mode <auto|plan|ask|review|bypass>`, `--agent-provider <id>`, `--agent-model <id>`, `--agent-auto-approve`, `--agent-trust-workspace-mcp`, `--agent-json` (NDJSON events), `--agent-max-steps <N>` (`-1` config, `0` unlimited), `--agent-max-cost <USD>` (`-1` config, `0` unlimited), `--agent-timeout <dur>`.
-- Exit codes for `--agent-run`: `0` = completed (`end_turn`), `1` = error, `2` = cancelled / step or cost limit (`max_turn_requests`) / `max_tokens` / refusal / timeout.
+- Flags: `-y`/`--yes` (auto-approve destructive ops), `--read-only`, `--clear`, `--status`, `--cancel`, `-w`/`--workspace <ref>`, `--timeout <dur>` (default `5m`), `--json`, plus global `--dir`/`--daemon`/`--socket`/`--config`.

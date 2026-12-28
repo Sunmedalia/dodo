@@ -13,35 +13,54 @@ import (
 )
 
 func (s *WorkbenchDomainService) storedBotAPIKey(cfgPath string) string {
-	if strings.TrimSpace(cfgPath) != "" {
-		if key, err := config.LoadBotAPIKey(cfgPath); err == nil {
-			return key
-		}
-		return ""
-	}
 	s.botKeyMu.RLock()
-	defer s.botKeyMu.RUnlock()
-	return s.memBotKey
+	if s.memBotKeySet || strings.TrimSpace(cfgPath) == "" {
+		v := s.memBotKey
+		s.botKeyMu.RUnlock()
+		return v
+	}
+	s.botKeyMu.RUnlock()
+	if key, err := config.LoadBotAPIKey(cfgPath); err == nil {
+		return key
+	}
+	return ""
 }
 
-func (s *WorkbenchDomainService) setStoredBotAPIKey(cfgPath, apiKey string) error {
-	key := strings.TrimSpace(apiKey)
-	if strings.TrimSpace(cfgPath) != "" {
-		return config.SaveBotAPIKey(cfgPath, key)
-	}
+func (s *WorkbenchDomainService) clearMemBotAPIKeyOverride() {
 	s.botKeyMu.Lock()
-	s.memBotKey = key
+	s.memBotKey = ""
+	s.memBotKeySet = false
 	s.botKeyMu.Unlock()
+}
+
+func (s *WorkbenchDomainService) setStoredBotAPIKey(cfgPath, apiKey string, persist bool) error {
+	key := strings.TrimSpace(apiKey)
+	if !persist || strings.TrimSpace(cfgPath) == "" {
+		s.botKeyMu.Lock()
+		s.memBotKey = key
+		s.memBotKeySet = true
+		s.botKeyMu.Unlock()
+		return nil
+	}
+	if err := config.SaveBotAPIKey(cfgPath, key); err != nil {
+		return err
+	}
+	s.clearMemBotAPIKeyOverride()
 	return nil
 }
 
-func (s *WorkbenchDomainService) deleteStoredBotAPIKey(cfgPath string) error {
-	if strings.TrimSpace(cfgPath) != "" {
-		return config.DeleteBotAPIKey(cfgPath)
+func (s *WorkbenchDomainService) deleteStoredBotAPIKey(cfgPath string, persist bool) error {
+	if !persist || strings.TrimSpace(cfgPath) == "" {
+		s.botKeyMu.Lock()
+		s.memBotKey = ""
+		s.memBotKeySet = true
+		s.botKeyMu.Unlock()
+		return nil
 	}
-	s.botKeyMu.Lock()
-	s.memBotKey = ""
-	s.botKeyMu.Unlock()
+	if err := config.DeleteBotAPIKey(cfgPath); err != nil {
+		return err
+	}
+	s.clearMemBotAPIKeyOverride()
 	return nil
 }
 
@@ -54,7 +73,7 @@ func (s *WorkbenchDomainService) buildBotConfigInfo(cfg config.Config) appport.B
 		BaseURL:            strings.TrimSpace(cfg.Bot.BaseURL),
 		APIKeyEnv:          strings.TrimSpace(cfg.Bot.APIKeyEnv),
 		Model:              strings.TrimSpace(cfg.Bot.Model),
-		HasAPIKey:          strings.TrimSpace(resolvedKey) != "",
+		HasAPIKey:          strings.TrimSpace(resolvedKey) != "" || keySrc == "headers",
 		KeySource:          keySrc,
 		Headers:            redactHeaders(cfg.Bot.Headers),
 		AllowInsecureHTTP:  cfg.Bot.AllowInsecureHTTP,
@@ -119,12 +138,12 @@ func applyBotConfigPatch(dst *config.BotConfig, req appport.BotConfigUpdateReque
 	return nil
 }
 
-func (s *WorkbenchDomainService) applyBotAPIKeyUpdate(cfgPath string, req appport.BotConfigUpdateRequest) error {
+func (s *WorkbenchDomainService) applyBotAPIKeyUpdate(cfgPath string, req appport.BotConfigUpdateRequest, persist bool) error {
 	if req.ClearAPIKey {
-		return s.deleteStoredBotAPIKey(cfgPath)
+		return s.deleteStoredBotAPIKey(cfgPath, persist)
 	}
 	if req.APIKey != nil {
-		return s.setStoredBotAPIKey(cfgPath, *req.APIKey)
+		return s.setStoredBotAPIKey(cfgPath, *req.APIKey, persist)
 	}
 	return nil
 }
@@ -155,15 +174,15 @@ func (s *WorkbenchDomainService) WorkbenchUpdateBotConfig(ctx context.Context, r
 	}
 	if req.Persist && strings.TrimSpace(cfg.FilePath) != "" {
 		if err := config.UpdateBotConfig(cfg.FilePath, func(b *config.BotConfig) error {
-			*b = next.Bot.Clone()
-			return nil
+			return applyBotConfigPatch(b, req)
 		}); err != nil {
 			return appport.BotConfigInfo{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 	}
-	if err := s.applyBotAPIKeyUpdate(cfg.FilePath, req); err != nil {
+	if err := s.applyBotAPIKeyUpdate(cfg.FilePath, req, req.Persist); err != nil {
 		return appport.BotConfigInfo{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 	}
+	next.BotAPIKey = s.storedBotAPIKey(cfg.FilePath)
 
 	s.k.UpdateConfig(next)
 	if req.Persist && strings.TrimSpace(cfg.FilePath) != "" {
@@ -182,13 +201,16 @@ func (s *WorkbenchDomainService) WorkbenchSetBotAPIKey(ctx context.Context, apiK
 		return appport.BotConfigInfo{}, appport.NewError(appport.CodeUnavailable, "workspace manager unavailable")
 	}
 	cfg := s.k.Config()
-	if err := s.setStoredBotAPIKey(cfg.FilePath, apiKey); err != nil {
+	if err := s.setStoredBotAPIKey(cfg.FilePath, apiKey, true); err != nil {
 		return appport.BotConfigInfo{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 	}
+	next := cfg
+	next.BotAPIKey = s.storedBotAPIKey(cfg.FilePath)
+	s.k.UpdateConfig(next)
 	notifySiblingDaemonsConfigChanged(cfg.FilePath, s.k.DaemonID())
 	s.k.PublishEvent(events.Event{Type: "config.updated", Detail: "bot:key_set"})
 	s.k.PublishEvent(events.Event{Type: "bot.updated", Detail: "key_set"})
-	return s.buildBotConfigInfo(s.k.Config()), nil
+	return s.buildBotConfigInfo(next), nil
 }
 
 func (s *WorkbenchDomainService) WorkbenchDeleteBotAPIKey(ctx context.Context) (appport.BotConfigInfo, error) {
@@ -199,13 +221,16 @@ func (s *WorkbenchDomainService) WorkbenchDeleteBotAPIKey(ctx context.Context) (
 		return appport.BotConfigInfo{}, appport.NewError(appport.CodeUnavailable, "workspace manager unavailable")
 	}
 	cfg := s.k.Config()
-	if err := s.deleteStoredBotAPIKey(cfg.FilePath); err != nil {
+	if err := s.deleteStoredBotAPIKey(cfg.FilePath, true); err != nil {
 		return appport.BotConfigInfo{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 	}
+	next := cfg
+	next.BotAPIKey = s.storedBotAPIKey(cfg.FilePath)
+	s.k.UpdateConfig(next)
 	notifySiblingDaemonsConfigChanged(cfg.FilePath, s.k.DaemonID())
 	s.k.PublishEvent(events.Event{Type: "config.updated", Detail: "bot:key_deleted"})
 	s.k.PublishEvent(events.Event{Type: "bot.updated", Detail: "key_deleted"})
-	return s.buildBotConfigInfo(s.k.Config()), nil
+	return s.buildBotConfigInfo(next), nil
 }
 
 func (s *WorkbenchDomainService) WorkbenchInspectEcosystem(ctx context.Context) (appport.EcosystemSnapshot, error) {

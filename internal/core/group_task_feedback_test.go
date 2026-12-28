@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -278,7 +279,28 @@ func TestGroupTaskFeedbackRestartRecoveryAndIdempotency(t *testing.T) {
 func TestGroupTaskStartPersistsGroupLinkage(t *testing.T) {
 	// Empty non-Git directory forces an immediate launch failure so we verify
 	// both persisted linkage metadata and Created -> Worker failed ordering.
-	m := newTestGroupManager(t, t.TempDir())
+	// Provide a fake codex binary via ExtraPaths so clean CI runners reach the
+	// Git HEAD check instead of failing early on binary resolution.
+	dir := t.TempDir()
+	binDir := t.TempDir()
+	binName := "codex"
+	binBody := []byte("#!/bin/sh\nexit 0\n")
+	if runtime.GOOS == "windows" {
+		binName = "codex.exe"
+		binBody = []byte("MZ")
+	}
+	if err := os.WriteFile(filepath.Join(binDir, binName), binBody, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.ExtraPaths = append(cfg.ExtraPaths, binDir)
+	m := NewWorkspaceManager(ManagerOptions{
+		Root:        dir,
+		Config:      cfg,
+		InboxPath:   filepath.Join(dir, "inbox.jsonl"),
+		SkipTermPTY: true,
+	})
+	t.Cleanup(m.Close)
 	e, err := m.GroupEngine()
 	if err != nil {
 		t.Fatal(err)

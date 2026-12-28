@@ -565,7 +565,9 @@ func runStandaloneV2(cfg config.Config, target, resumeID string, noSession bool)
 		}()
 	}
 
-	localClient := server.NewLocalAppClient(mgr)
+	disp := server.NewControlDispatcher(mgr)
+	defer disp.Close()
+	localClient := server.NewLocalAppClientWithDispatcher(mgr, disp)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

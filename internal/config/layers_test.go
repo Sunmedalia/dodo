@@ -312,3 +312,63 @@ func TestBotConfigLayersRegistryAndSchema(t *testing.T) {
 		t.Fatalf("expected case-colliding key error, got %v", err)
 	}
 }
+
+func TestBotRedactionHeadersAuthAndLegacyHooksMigration(t *testing.T) {
+	// 1. Header redaction preserves pure placeholders (including "Bearer ${secret:bot}")
+	//    and redacts mixed or literal secrets.
+	hdrs := RedactHeaders(map[string]string{
+		"Authorization": "Bearer ${secret:bot}",
+		"X-API-Key":     "${env:A} sk-real-secret ${env:B}",
+		"X-Auth-Token":  "Bearer sk-literal-123",
+		"X-Custom":      "plain-value",
+	})
+	if hdrs["Authorization"] != "Bearer ${secret:bot}" {
+		t.Fatalf("pure placeholder Authorization over-redacted: %q", hdrs["Authorization"])
+	}
+	if hdrs["X-API-Key"] != RedactedHeaderValue {
+		t.Fatalf("mixed secret X-API-Key not redacted: %q", hdrs["X-API-Key"])
+	}
+	if hdrs["X-Auth-Token"] != RedactedHeaderValue {
+		t.Fatalf("literal X-Auth-Token not redacted: %q", hdrs["X-Auth-Token"])
+	}
+	if hdrs["X-Custom"] != "plain-value" {
+		t.Fatalf("non-sensitive header altered: %q", hdrs["X-Custom"])
+	}
+
+	// 2. Header-only auth is recognized by ResolveBotAPIKey.
+	t.Setenv("OPENAI_API_KEY", "")
+	_, src := ResolveBotAPIKey(BotConfig{
+		Kind:    "openai-chat",
+		BaseURL: "https://proxy.example.com/v1",
+		Headers: map[string]string{"Authorization": "Bearer custom-token"},
+	}, "")
+	if src != "headers" {
+		t.Fatalf("expected key source 'headers', got %q", src)
+	}
+
+	// 3. UpdateHooksConfig migrates legacy nativeAgent.hooks and deleting all hooks
+	//    writes an explicit empty "hooks": [] so legacy hooks do not resurrect on reload.
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	raw := `{"nativeAgent":{"hooks":[{"event":"Stop","command":"echo hi"}]}}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Delete the migrated hook via UpdateHooksConfig.
+	if err := UpdateHooksConfig(cfgPath, func(hooks *[]AgentHookConfig) error {
+		if len(*hooks) != 1 || (*hooks)[0].Command != "echo hi" {
+			t.Fatalf("expected legacy hook seeded, got %+v", *hooks)
+		}
+		*hooks = nil
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateHooksConfig delete: %v", err)
+	}
+	reloaded, err := LoadWithOptions(LoadOptions{GlobalPath: cfgPath, WorkspaceRoot: tmp, SkipEnvLayer: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Hooks) != 0 {
+		t.Fatalf("deleted legacy hook resurrected after reload: %+v", reloaded.Hooks)
+	}
+}

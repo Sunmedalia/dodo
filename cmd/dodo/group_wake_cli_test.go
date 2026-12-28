@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,12 +20,8 @@ func TestGroupCLIWake(t *testing.T) {
 		t.Skip("daemon unsupported on this platform")
 	}
 	dir := t.TempDir()
-	fakeCodex := filepath.Join(dir, "fake-codex")
-	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\nsleep 30\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
 	cfg := config.Default()
-	cfg.Tools = map[string]string{"codex": fakeCodex}
+	cfg.ExtraPaths = append(cfg.ExtraPaths, setupFakeCodexBinDir(t))
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:   dir,
 		Config: cfg,
@@ -112,12 +106,8 @@ func TestGroupCLIHide(t *testing.T) {
 		t.Skip("daemon unsupported on this platform")
 	}
 	dir := t.TempDir()
-	fakeCodex := filepath.Join(dir, "fake-codex")
-	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\nsleep 30\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
 	cfg := config.Default()
-	cfg.Tools = map[string]string{"codex": fakeCodex}
+	cfg.ExtraPaths = append(cfg.ExtraPaths, setupFakeCodexBinDir(t))
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:   dir,
 		Config: cfg,

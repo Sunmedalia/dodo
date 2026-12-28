@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dodo/internal/config"
+	"golang.org/x/term"
 )
 
 type configCLIEnv struct {
@@ -244,7 +245,7 @@ func configCmdEffective(args []string, env configCLIEnv) (int, error) {
 		payload := map[string]any{
 			"globalPath":  cfg.FilePath,
 			"projectPath": cfg.ProjectFilePath,
-			"config":      cfg,
+			"config":      cfg.RedactedForDisplay(),
 			"sources":     cfg.Sources,
 			"warnings":    cfg.LoadWarnings,
 		}
@@ -303,8 +304,8 @@ func configCmdBotKey(args []string, env configCLIEnv) (int, error) {
 		secPath, permOK := config.CheckBotSecretPermissions(cfgPath)
 		if *asJSON {
 			payload := map[string]any{
-				"configured":     strings.TrimSpace(resolved) != "" || src == "local",
-				"hasKey":         strings.TrimSpace(resolved) != "",
+				"configured":     strings.TrimSpace(resolved) != "" || src == "local" || src == "headers",
+				"hasKey":         strings.TrimSpace(resolved) != "" || src == "headers",
 				"source":         src,
 				"secretPath":     secPath,
 				"permissionsOk":  permOK,
@@ -332,6 +333,14 @@ func configCmdBotKey(args []string, env configCLIEnv) (int, error) {
 		var key string
 		if len(posArgs) > 0 {
 			key = strings.TrimSpace(posArgs[0])
+		} else if f, ok := env.Stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+			fmt.Fprint(env.Stderr, "Enter Dodo Bot API key: ")
+			rawKey, rErr := term.ReadPassword(int(f.Fd()))
+			fmt.Fprintln(env.Stderr)
+			if rErr != nil {
+				return 1, rErr
+			}
+			key = strings.TrimSpace(string(rawKey))
 		} else {
 			reader := bufio.NewReader(env.Stdin)
 			line, rErr := reader.ReadString('\n')

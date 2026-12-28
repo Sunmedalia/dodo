@@ -68,14 +68,22 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 				}
 			}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in appport.GroupCreateRequest
+				var in struct {
+					Name   string `json:"name"`
+					Topic  string `json:"topic"`
+					Preset string `json:"preset"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
 				if strings.TrimSpace(in.Name) == "" {
 					return nil, fmt.Errorf("group name is required")
 				}
-				return ops.CreateGroup(ctx, in)
+				return ops.CreateGroup(ctx, appport.GroupCreateRequest{
+					Name:   in.Name,
+					Topic:  in.Topic,
+					Preset: in.Preset,
+				})
 			},
 		},
 		{
@@ -114,16 +122,32 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 				}
 			}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in appport.GroupAddMemberRequest
+				var in struct {
+					Group        string `json:"group"`
+					AgentID      string `json:"agentId"`
+					Pane         string `json:"pane"`
+					Alias        string `json:"alias"`
+					Role         string `json:"role"`
+					WorktreeMode string `json:"worktreeMode"`
+					Admin        bool   `json:"admin"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
-				return ops.AddGroupMember(ctx, in)
+				return ops.AddGroupMember(ctx, appport.GroupAddMemberRequest{
+					Group:        in.Group,
+					AgentID:      in.AgentID,
+					Pane:         in.Pane,
+					Alias:        in.Alias,
+					Role:         in.Role,
+					WorktreeMode: in.WorktreeMode,
+					Admin:        in.Admin,
+				})
 			},
 		},
 		{
 			Name:        "dodo_group_remove_member",
-			Description: "Remove a member from a group room.",
+			Description: "Remove a member from a group room (closing its spawned pane requires confirmation).",
 			Schema: json.RawMessage(`{
 				"type":"object",
 				"required":["group","alias"],
@@ -133,12 +157,32 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 					"closePane":{"type":"boolean"}
 				}
 			}`),
+			Destructive: func(raw json.RawMessage) (bool, string, string) {
+				var in struct {
+					Group     string `json:"group"`
+					Alias     string `json:"alias"`
+					ClosePane bool   `json:"closePane"`
+				}
+				_ = json.Unmarshal(raw, &in)
+				if !in.ClosePane {
+					return false, "", ""
+				}
+				return true, fmt.Sprintf("Remove @%s and close its pane", in.Alias), fmt.Sprintf("group=%q alias=%q closePane=true", in.Group, in.Alias)
+			},
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in appport.GroupRemoveMemberRequest
+				var in struct {
+					Group     string `json:"group"`
+					Alias     string `json:"alias"`
+					ClosePane bool   `json:"closePane"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
-				return ops.RemoveGroupMember(ctx, in)
+				return ops.RemoveGroupMember(ctx, appport.GroupRemoveMemberRequest{
+					Group:     in.Group,
+					Alias:     in.Alias,
+					ClosePane: in.ClosePane,
+				})
 			},
 		},
 		{
@@ -156,11 +200,23 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 				}
 			}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in appport.GroupPostRequest
+				var in struct {
+					Group   string `json:"group"`
+					Body    string `json:"body"`
+					ReplyTo string `json:"replyTo"`
+					Discuss bool   `json:"discuss"`
+					Any     bool   `json:"any"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
-				return ops.PostGroupMessage(ctx, in)
+				return ops.PostGroupMessage(ctx, appport.GroupPostRequest{
+					Group:   in.Group,
+					Body:    in.Body,
+					ReplyTo: in.ReplyTo,
+					Discuss: in.Discuss,
+					Any:     in.Any,
+				})
 			},
 		},
 		{
@@ -172,8 +228,7 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 				"properties":{
 					"group":{"type":"string"},
 					"targetRef":{"type":"string","description":"Message code/seq to critique (default latest)"},
-					"aliases":{"type":"array","items":{"type":"string"},"description":"Reviewer aliases"},
-					"focus":{"type":"string","description":"Optional critique focus"}
+					"aliases":{"type":"array","items":{"type":"string"},"description":"Reviewer aliases"}
 				}
 			}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -181,25 +236,24 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 					Group     string   `json:"group"`
 					TargetRef string   `json:"targetRef"`
 					Aliases   []string `json:"aliases"`
-					Focus     string   `json:"focus"`
 				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
-				return ops.GroupCritique(ctx, in.Group, in.TargetRef, in.Aliases, in.Focus)
+				return ops.GroupCritique(ctx, in.Group, in.TargetRef, in.Aliases)
 			},
 		},
 		{
 			Name:        "dodo_group_council",
-			Description: "Run a multi-agent council round in a group (blind independent responses + optional summarizer).",
+			Description: "Run a multi-agent council round in a group (blind independent responses + chair summarizer).",
 			Schema: json.RawMessage(`{
 				"type":"object",
-				"required":["group","topic"],
+				"required":["group","topic","reviewers","summarizer"],
 				"properties":{
 					"group":{"type":"string"},
 					"topic":{"type":"string"},
-					"reviewers":{"type":"array","items":{"type":"string"}},
-					"summarizer":{"type":"string"}
+					"reviewers":{"type":"array","items":{"type":"string"},"minItems":1,"description":"Reviewer member aliases (at least one required)"},
+					"summarizer":{"type":"string","description":"Chair/summarizer member alias (required)"}
 				}
 			}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -212,6 +266,12 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
+				if len(in.Reviewers) == 0 {
+					return nil, fmt.Errorf("reviewers must contain at least one member alias")
+				}
+				if strings.TrimSpace(in.Summarizer) == "" {
+					return nil, fmt.Errorf("summarizer (chair) alias is required")
+				}
 				return ops.GroupCouncil(ctx, in.Group, in.Topic, in.Reviewers, in.Summarizer)
 			},
 		},
@@ -220,11 +280,11 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 			Description: "Ask a group member to summarize a discussion round.",
 			Schema: json.RawMessage(`{
 				"type":"object",
-				"required":["group"],
+				"required":["group","alias"],
 				"properties":{
 					"group":{"type":"string"},
 					"roundRef":{"type":"string"},
-					"alias":{"type":"string"}
+					"alias":{"type":"string","description":"Member alias that will write the summary (required)"}
 				}
 			}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -235,6 +295,9 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
+				}
+				if strings.TrimSpace(in.Alias) == "" {
+					return nil, fmt.Errorf("alias is required")
 				}
 				return ops.GroupSummarize(ctx, in.Group, in.RoundRef, in.Alias)
 			},
@@ -300,14 +363,26 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 			}`),
 			ReadOnly: true,
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in appport.InboxListRequest
+				var in struct {
+					AllWorkspaces bool   `json:"allWorkspaces"`
+					UnreadOnly    bool   `json:"unreadOnly"`
+					To            string `json:"to"`
+					From          string `json:"from"`
+					Limit         int    `json:"limit"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
 				if in.Limit <= 0 {
 					in.Limit = 25
 				}
-				return ops.ListInbox(ctx, in)
+				return ops.ListInbox(ctx, appport.InboxListRequest{
+					AllWorkspaces: in.AllWorkspaces,
+					UnreadOnly:    in.UnreadOnly,
+					To:            in.To,
+					From:          in.From,
+					Limit:         in.Limit,
+				})
 			},
 		},
 		{
@@ -318,24 +393,35 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 				"required":["body"],
 				"properties":{
 					"to":{"type":"string","description":"Target pane/agent/all"},
-					"kind":{"type":"string","description":"message | question | handoff | review | notice"},
+					"kind":{"type":"string","enum":["message","handoff","status","question","reply","blocked"],"description":"Message kind (default message)"},
 					"title":{"type":"string"},
 					"body":{"type":"string"},
 					"replyToRef":{"type":"string"}
 				}
 			}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in appport.InboxSendRequest
+				var in struct {
+					To         string `json:"to"`
+					Kind       string `json:"kind"`
+					Title      string `json:"title"`
+					Body       string `json:"body"`
+					ReplyToRef string `json:"replyToRef"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
-				if strings.TrimSpace(in.From) == "" {
-					in.From = "dodo-bot"
+				kind := strings.TrimSpace(in.Kind)
+				if kind == "" {
+					kind = "message"
 				}
-				if strings.TrimSpace(in.Kind) == "" {
-					in.Kind = "message"
-				}
-				return ops.SendInbox(ctx, in)
+				return ops.SendInbox(ctx, appport.InboxSendRequest{
+					From:       "dodo-bot",
+					To:         in.To,
+					Kind:       kind,
+					Title:      in.Title,
+					Body:       in.Body,
+					ReplyToRef: in.ReplyToRef,
+				})
 			},
 		},
 		{
@@ -344,17 +430,32 @@ func registerCollabTools(ops WorkbenchOps) []botTool {
 			Schema: json.RawMessage(`{
 				"type":"object",
 				"properties":{
+					"reader":{"type":"string","description":"Reader identity (default human)"},
 					"messageRefs":{"type":"array","items":{"type":"string"}},
 					"upToRef":{"type":"string"},
 					"allMessages":{"type":"boolean"}
 				}
 			}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in appport.InboxAckRequest
+				var in struct {
+					Reader      string   `json:"reader"`
+					MessageRefs []string `json:"messageRefs"`
+					UpToRef     string   `json:"upToRef"`
+					AllMessages bool     `json:"allMessages"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
-				return ops.AckInbox(ctx, in)
+				reader := strings.TrimSpace(in.Reader)
+				if reader == "" {
+					reader = "human"
+				}
+				return ops.AckInbox(ctx, appport.InboxAckRequest{
+					Reader:      reader,
+					MessageRefs: in.MessageRefs,
+					UpToRef:     in.UpToRef,
+					AllMessages: in.AllMessages,
+				})
 			},
 		},
 	}

@@ -308,7 +308,7 @@ func (m *WorkbenchModel) handleOpsTasksKey(name string) runtime.Cmd {
 		if m.ops.sel >= 0 && m.ops.sel < len(entries) && entries[m.ops.sel].task != nil {
 			ent := entries[m.ops.sel]
 			t := ent.task
-			agents := []string{"codex", "claude", "dodo", "gemini"}
+			agents := []string{"codex", "claude", "gemini"}
 			idx := 0
 			for i, ag := range agents {
 				if strings.EqualFold(ag, t.Agent) {

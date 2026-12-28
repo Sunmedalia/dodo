@@ -202,7 +202,6 @@ type Model struct {
 	groupsPort  appport.GroupPort
 	membersPort appport.GroupMemberPort
 	filesPort   appport.FilesPort
-	configPort  appport.ConfigPort
 
 	initialized bool
 	loading     bool
@@ -371,13 +370,6 @@ func New(
 		followBottom:  true,
 		selectedMsg:   -1,
 		hits:          render.NewHitMap(),
-	}
-}
-
-// SetConfigPort injects optional ConfigPort for native provider/model lookup in member forms.
-func (m *Model) SetConfigPort(cfg appport.ConfigPort) {
-	if m != nil {
-		m.configPort = cfg
 	}
 }
 

@@ -86,13 +86,20 @@ func (s *BotService) publishEvent(ev bot.Event) {
 	}
 	detail := ev.Detail
 	text := ev.Text
-	if ev.Type == "bot.tool" && ev.Tool != nil {
-		detail = ev.Tool.Name + ":" + ev.Tool.Status
-		if text == "" {
-			if ev.Tool.Result != "" {
-				text = ev.Tool.Result
-			} else {
-				text = ev.Tool.Args
+	switch ev.Type {
+	case "bot.delta", "bot.done", "bot.error":
+		if ev.TurnID != "" {
+			detail = ev.TurnID
+		}
+	case "bot.tool":
+		if ev.Tool != nil {
+			detail = ev.Tool.Name + ":" + ev.Tool.Status
+			if text == "" {
+				if ev.Tool.Result != "" {
+					text = ev.Tool.Result
+				} else {
+					text = ev.Tool.Args
+				}
 			}
 		}
 	}
@@ -151,7 +158,11 @@ func (s *BotService) BotClear(ctx context.Context) (appport.BotActionResult, err
 	if err := s.requireSession(); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	return s.session.Clear(), nil
+	res, err := s.session.Clear(ctx)
+	if err != nil {
+		return appport.BotActionResult{}, mapControlErr(err)
+	}
+	return res, nil
 }
 
 // BotConfirm approves or denies a pending destructive Bot action.
@@ -506,7 +517,7 @@ func (a *botWorkbenchAdapter) PostGroupMessage(ctx context.Context, req appport.
 	return a.local.PostGroupMessage(ctx, req)
 }
 
-func (a *botWorkbenchAdapter) GroupCritique(ctx context.Context, groupRef, targetRef string, aliases []string, _ string) (appport.GroupPostResult, error) {
+func (a *botWorkbenchAdapter) GroupCritique(ctx context.Context, groupRef, targetRef string, aliases []string) (appport.GroupPostResult, error) {
 	return a.local.CritiqueGroupRound(ctx, appport.GroupCritiqueRequest{
 		Group:    groupRef,
 		RoundRef: targetRef,

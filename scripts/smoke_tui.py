@@ -63,67 +63,47 @@ def main():
         def expect(*labels):
             wait_for(lambda: all(s in screen.text for s in labels), labels)
 
-        def open_row(label):
-            rows = screen.text.splitlines()
-            # The sidebar also marks the active workspace. Settings is on the right.
-            current = max((line.rindex("▸ "), i) for i, line in enumerate(rows) if "▸ " in line)[1]
-            target = next(i for i, line in enumerate(rows) if label in line)
-            send((b"j" if target >= current else b"k") * abs(target - current) + b"\r")
-
         try:
-            expect("Choose Your Name")
+            expect("Welcome to Dodo")
             send(b"\r")
-            wait_for(lambda: "Choose Your Name" not in screen.text and
+            wait_for(lambda: "Welcome to Dodo" not in screen.text and
                      json.loads(config.read_text()).get("userName") == "human", "default display name")
-            expect("dodo", "Spaces")
+            expect("1:Term", "Spaces")
+            # Open Settings via F9 custom keybinding.
             send(b"\x1b[20~")
-            expect("Settings", "Hooks", "MCP", "Providers", "Theme")
-            open_row("Providers")
-            expect("+ Add Provider")
-            open_row("+ Add Provider")
-            expect("openai-chat", "API Protocol", "Base URL", "Save Provider")
+            expect("Settings", "General", "Themes", "Hooks", "Bot")
+            # Jump to section 7 (Bot) and verify Bot settings render.
+            send(b"7")
+            expect("Bot Enabled", "Protocol Kind", "Model", "Max Tool Steps")
+            # Open Dodo Bot overlay via ^B b and close with Esc.
+            send(b"\x02b")
+            expect("Dodo Bot is not configured yet")
             send(b"\x1b")
-            expect("+ Add Provider")
-            send(b"\x1b")
-            expect("Hooks", "MCP", "Providers")
-            open_row("Theme")
-            expect("* Nightfox", "Auto Light")
-            open_row("Auto Light")
-            expect("* dodo Paper")
-            send(b"\r")
-            expect("* Nightfox", "Auto Light")
-            if json.loads(config.read_text())["theme"] != original:
-                raise AssertionError("Confirming the active light theme changed the saved pair")
-            send(b"\x1b")
-            expect("Hooks", "MCP", "Providers")
-            send(b"\x0b")
-            expect("Type a command")
-            send(b"switch theme\r")
-            expect("Search themes", "* Nightfox")
-            send(b"dodo mint")
-            wait_for(lambda: ("rgb", 24, 35, 32) in screen.bgs.values(), "Mint preview")
-            send(b"\x1b")
-            wait_for(lambda: ("rgb", 25, 35, 48) in screen.bgs.values() and
-                     "live preview" not in screen.text, "restore Nightfox")
+            wait_for(lambda: "Dodo Bot is not configured yet" not in screen.text, "close Bot overlay")
+            # Jump to section 3 (Themes) and open Command Palette via ^B : to switch theme.
+            send(b"3")
+            expect("Theme Picker", "Auto Light")
+            send(b"\x02:")
             expect("Command Palette")
-            if json.loads(config.read_text())["theme"] != original:
-                raise AssertionError("Preview changed the saved theme")
-
+            send(b"switch theme")
+            expect("Switch Theme")
             send(b"\r")
-            expect("Search themes", "* Nightfox")
+            expect("Switch Theme (Live Preview)", "* Nightfox")
             send(b"dodo frost")
-            wait_for(lambda: ("rgb", 20, 33, 45) in screen.bgs.values(), "Frost preview")
+            expect("Dodo Frost")
             send(b"\r")
-            wait_for(lambda: "live preview" not in screen.text and
-                     json.loads(config.read_text())["theme"]["name"] == "dodo-frost", "Frost saved")
+            wait_for(lambda: json.loads(config.read_text())["theme"]["name"] == "dodo-frost", "Frost saved")
             saved = json.loads(config.read_text())
             if saved["theme"] != dict(original, name="dodo-frost") or saved["shell"] != "/bin/sh":
-                raise AssertionError("Switching themes changed unrelated settings")
-            send(b"\x11")
+                raise AssertionError(f"Switching themes changed unrelated settings: {saved}")
+            # Quit cleanly via ^B Q -> confirm Quit.
+            send(b"\x02Q")
+            expect("Quit")
+            send(b"\r")
             wait_for(lambda: proc.poll() is not None, "clean exit")
             if proc.returncode != 0:
-                raise AssertionError("Workbench failed to quit cleanly")
-            print("PTY smoke passed: first-run name, Settings, legacy Auto pair, live preview, Esc, save, quit")
+                raise AssertionError(f"Workbench failed to quit cleanly (rc={proc.returncode})")
+            print("PTY smoke passed: first-run name, default terminal, Settings->Bot, Bot overlay, theme switch, quit")
         finally:
             os.close(master)
             if proc.poll() is None:

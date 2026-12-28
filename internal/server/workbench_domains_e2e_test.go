@@ -64,15 +64,11 @@ func TestHeadlessServerRPCWorkbenchDomainsE2E(t *testing.T) {
 
 	// 2. Create a real config file with Bot config (and an API key secret that must stay redacted).
 	cfgDir := t.TempDir()
-	fakeCodex := filepath.Join(cfgDir, "fake-codex")
-	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgPath := filepath.Join(cfgDir, "config.json")
 	cfg := config.Default()
 	cfg.FilePath = cfgPath
 	cfg.UserName = "alice"
-	cfg.Tools = map[string]string{"codex": fakeCodex}
+	cfg.ExtraPaths = append(cfg.ExtraPaths, setupFakeCodexBinDir(t))
 	cfg.Bot.Kind = "openai-responses"
 	cfg.Bot.Model = "gpt-4.1-mini"
 	cfg.Bot.BaseURL = "https://api.openai.com/v1"

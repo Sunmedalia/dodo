@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -29,7 +31,7 @@ func (p *scriptedBotProvider) Stream(_ context.Context, _ llm.StreamRequest, emi
 		emit(llm.StreamEvent{
 			Kind:       llm.EventToolCallDone,
 			ToolCallID: "tc_1",
-			ToolName:   "dodo_list_workspaces",
+			ToolName:   "dodo_list",
 			Args:       json.RawMessage(`{}`),
 		})
 		return llm.Usage{}, "tool_use", nil
@@ -118,7 +120,8 @@ func TestBotServiceEndToEndRPCAndEvents(t *testing.T) {
 	if !snap.Configured || snap.Busy || len(snap.Messages) != 2 {
 		t.Fatalf("unexpected bot snapshot: %+v", snap)
 	}
-	if snap.Messages[1].Text != "Found 1 active workspace." || len(snap.Messages[1].Tools) != 1 || snap.Messages[1].Tools[0].Name != "dodo_list_workspaces" {
+	if snap.Messages[1].Text != "Found 1 active workspace." || len(snap.Messages[1].Tools) != 1 ||
+		snap.Messages[1].Tools[0].Name != "dodo_list" || snap.Messages[1].Tools[0].Status != "done" || snap.Messages[1].Tools[0].IsError {
 		t.Fatalf("unexpected assistant message: %+v", snap.Messages[1])
 	}
 
@@ -129,5 +132,64 @@ func TestBotServiceEndToEndRPCAndEvents(t *testing.T) {
 	snapAfter, err := local.BotSnapshot(ctx)
 	if err != nil || len(snapAfter.Messages) != 0 {
 		t.Fatalf("expected cleared bot messages, got %+v err=%v", snapAfter.Messages, err)
+	}
+}
+
+func TestBotConfigUpdateRespectsPersistFalseAndGlobalIsolation(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	globalPath := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(globalPath, []byte(`{"bot":{"model":"global-model","maxSteps":20}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.FilePath = globalPath
+	// Simulate trusted project override in memory ("project-model") on top of global ("global-model").
+	cfg.Bot.Model = "project-model"
+	cfg.Bot.MaxSteps = 20
+
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:        tmp,
+		Config:      cfg,
+		DaemonID:    "d-bot-cfg",
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+	disp := NewControlDispatcher(mgr)
+	defer disp.Close()
+
+	// 1. Persist: false API key update must NOT write .bot-secret.json on disk.
+	memKey := "sk-ephemeral-mem-only"
+	info, err := disp.wb.WorkbenchUpdateBotConfig(ctx, appport.BotConfigUpdateRequest{
+		APIKey:  &memKey,
+		Persist: false,
+	})
+	if err != nil || !info.HasAPIKey {
+		t.Fatalf("Persist:false API key update failed: info=%+v err=%v", info, err)
+	}
+	if _, statErr := os.Stat(config.BotSecretPath(globalPath)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no .bot-secret.json written on Persist:false, statErr=%v", statErr)
+	}
+	if got := mgr.Config().BotAPIKey; got != memKey {
+		t.Fatalf("expected WorkspaceManager Config.BotAPIKey synced, got %q", got)
+	}
+
+	// 2. Persist: true update of MaxSteps must NOT leak project override "project-model" into global config.json.
+	newSteps := 35
+	if _, err := disp.wb.WorkbenchUpdateBotConfig(ctx, appport.BotConfigUpdateRequest{
+		MaxSteps: &newSteps,
+		Persist:  true,
+	}); err != nil {
+		t.Fatalf("Persist:true MaxSteps update failed: %v", err)
+	}
+	reloadedGlobal, err := config.LoadWithOptions(config.LoadOptions{
+		GlobalPath:   globalPath,
+		SkipEnvLayer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedGlobal.Bot.Model != "global-model" || reloadedGlobal.Bot.MaxSteps != 35 {
+		t.Fatalf("global config leaked project override or missed patch: %+v", reloadedGlobal.Bot)
 	}
 }

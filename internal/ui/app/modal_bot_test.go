@@ -39,11 +39,14 @@ func TestBotOverlayOpenSendStreamConfirmAndHide(t *testing.T) {
 		},
 	}
 
-	m, h, _ := newTestWorkbench(t, fb, func(o *Options) {
+	m, h, recs := newTestWorkbench(t, fb, func(o *Options) {
 		o.Client.Bot = bp
 	})
 
-	// 1. Alt+B opens the Dodo Bot overlay on demand and loads snapshot.
+	// 1. On a non-raw pane (e.g. Files/Diff/Sidebar), Alt+B opens the Dodo Bot overlay directly.
+	if fp := m.store.FocusedPane(); fp != nil && recs[fp.UID] != nil {
+		recs[fp.UID].acceptsRaw = false
+	}
 	h.SendKey(tcell.KeyRune, 'b', tcell.ModAlt)
 	h.DrainCmds(ctx)
 	if m.ActiveOverlay() != "bot" {
@@ -161,4 +164,69 @@ func TestBotOverlayUnconfiguredSetupShortcutOpensBotSettings(t *testing.T) {
 		t.Fatalf("expected pendingConfigSection='section:bot', got %q", m.ops.pendingConfigSection)
 	}
 	_ = runtime.QuitMsg{}
+}
+
+func TestBotOverlayNoDuplicateStreamAndAltBYieldsToRawPane(t *testing.T) {
+	ctx := context.Background()
+	fb := newFakeBackend()
+	bp := &fakeBotPort{
+		snap: appport.BotSnapshot{
+			Configured: true,
+			Enabled:    true,
+			Kind:       "openai-chat",
+			Model:      "gpt-4o-mini",
+			Busy:       true,
+			Revision:   5,
+			Messages: []appport.BotMessage{
+				{ID: "bm_1", Role: "user", Text: "status", Finished: true},
+				{ID: "bm_2", Role: "assistant", Text: "Already streamed ", Finished: false},
+			},
+		},
+	}
+	m, h, recs := newTestWorkbench(t, fb, func(o *Options) {
+		o.Client.Bot = bp
+	})
+
+	// 1. When focused pane accepts raw keys (e.g. terminal / composer), bare Alt+B yields to pane,
+	//    while ^B b still opens the Dodo Bot overlay.
+	fp := m.store.FocusedPane()
+	if fp == nil || recs[fp.UID] == nil {
+		t.Fatal("missing focused recording pane")
+	}
+	recs[fp.UID].acceptsRaw = true
+	h.SendKey(tcell.KeyRune, 'b', tcell.ModAlt)
+	if m.ActiveOverlay() == "bot" {
+		t.Fatal("expected bare Alt+B to yield when focused pane accepts raw keys")
+	}
+	sendPrefix(h, tcell.KeyRune, 'b', tcell.ModNone)
+	h.DrainCmds(ctx)
+	if m.ActiveOverlay() != "bot" {
+		t.Fatalf("expected ^B b to open bot overlay even on raw pane, got %q", m.ActiveOverlay())
+	}
+
+	// 2. Unfinished assistant message + incremental bot.delta must render ONE header and merged text (no duplicate).
+	h.Send(store.EventEnvelopeMsg{Event: appport.EventEnvelope{Type: "bot.delta", Text: "delta."}})
+	h.Draw()
+	view := h.ViewText()
+	if strings.Count(view, "◆ Dodo Bot") != 1 {
+		t.Fatalf("expected single Dodo Bot header during live stream, got:\n%s", view)
+	}
+	if !strings.Contains(view, "Already streamed delta.") {
+		t.Fatalf("expected merged live text, got:\n%s", view)
+	}
+
+	// 3. Submitting non-slash text while busy preserves input draft.
+	for _, r := range "follow up" {
+		h.SendKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	if got := m.bot.input.Value(); got != "follow up" {
+		t.Fatalf("expected busy submit to preserve input draft, got %q", got)
+	}
+	// Clear input and verify Alt+B toggles overlay closed when input is empty.
+	m.bot.input.Clear()
+	h.SendKey(tcell.KeyRune, 'b', tcell.ModAlt)
+	if m.ActiveOverlay() != "" {
+		t.Fatalf("expected Alt+B with empty input to close bot overlay, got %q", m.ActiveOverlay())
+	}
 }

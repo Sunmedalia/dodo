@@ -39,9 +39,9 @@ Checks:
      tui/{tty,attach} also cannot transitively depend on internal/terminal
    - internal/core/{events,layout}: pure stdlib; cannot depend on any dodo/*
      internal package, tcell, ultraviolet, x/vt, or x/ansi
-   - all 13 internal/core/* subpackages (events, layout, ports, session,
+   - all 12 internal/core/* subpackages (events, layout, ports, session,
      inboxsvc, gitworkbench, termctrl, orchsvc, grouporch, groupctx,
-     agentctrl, reviewctrl, hookctrl): strict DAG — cannot transitively
+     reviewctrl, hookctrl): strict DAG — cannot transitively
      depend on exact dodo/internal/core, dodo/internal/daemon,
      dodo/internal/server, tui, cli, clipboard, or tcell
    - non-terminal core subpackages + internal/server/muxrpc: cannot

@@ -17,43 +17,10 @@ import (
 
 // --- Config & Theme Domain Operations ---
 
-const redactedHeaderValue = "[REDACTED]"
-
-func isSensitiveHeaderName(name string) bool {
-	low := strings.ToLower(strings.TrimSpace(name))
-	if low == "" {
-		return false
-	}
-	if low == "authorization" || low == "proxy-authorization" || low == "cookie" || low == "set-cookie" {
-		return true
-	}
-	return low == "key" || strings.HasSuffix(low, "_key") || strings.HasSuffix(low, "-key") ||
-		strings.Contains(low, "api-key") || strings.Contains(low, "apikey") ||
-		strings.Contains(low, "api_key") || strings.Contains(low, "password") ||
-		strings.Contains(low, "passwd") || strings.Contains(low, "credential") ||
-		strings.Contains(low, "private") || strings.Contains(low, "token") ||
-		strings.Contains(low, "secret") || strings.Contains(low, "auth")
-}
-
-func isPlaceholderHeaderValue(v string) bool {
-	t := strings.TrimSpace(v)
-	return (strings.HasPrefix(t, "${env:") && strings.HasSuffix(t, "}")) ||
-		(strings.HasPrefix(t, "${secret:") && strings.HasSuffix(t, "}"))
-}
+const redactedHeaderValue = config.RedactedHeaderValue
 
 func redactHeaders(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		if isSensitiveHeaderName(k) && strings.TrimSpace(v) != "" && !isPlaceholderHeaderValue(v) {
-			out[k] = redactedHeaderValue
-		} else {
-			out[k] = v
-		}
-	}
-	return out
+	return config.RedactHeaders(in)
 }
 
 func notifySiblingDaemonsConfigChanged(cfgPath, excludeDaemonID string) {
@@ -449,9 +416,10 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 		}
 	}
 	if req.Bot != nil {
-		if err := s.applyBotAPIKeyUpdate(cfg.FilePath, *req.Bot); err != nil {
+		if err := s.applyBotAPIKeyUpdate(cfg.FilePath, *req.Bot, req.Persist); err != nil {
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
+		next.BotAPIKey = s.storedBotAPIKey(cfg.FilePath)
 	}
 
 	s.k.UpdateConfig(next)
@@ -480,6 +448,7 @@ func (s *WorkbenchDomainService) WorkbenchReloadConfig(ctx context.Context) (app
 		if err != nil {
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
+		s.clearMemBotAPIKeyOverride()
 		s.k.ReloadConfig(fresh)
 	} else {
 		s.k.ReloadConfig(cfg)

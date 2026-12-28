@@ -305,7 +305,7 @@ func (m *WorkbenchModel) handleOpsTasksKeyExt(name string) (runtime.Cmd, bool) {
 			m.overlay = overlayConfirm
 			return nil, true
 		case "r":
-			agents := []string{"codex", "claude", "dodo", "gemini"}
+			agents := []string{"codex", "claude", "gemini"}
 			idx := 0
 			for i, ag := range agents {
 				if strings.EqualFold(ag, t.Agent) {

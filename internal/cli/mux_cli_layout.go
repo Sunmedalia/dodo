@@ -103,7 +103,7 @@ func muxCmdNewWorkspace(g muxGlobalOpts, args []string, env muxCLIEnv) (int, err
 	fs.StringVar(&title, "title", "", "workspace title")
 	fs.StringVar(&worktree, "w", "", "create isolated Git worktree with branch slug")
 	fs.StringVar(&worktree, "worktree", "", "create isolated Git worktree with branch slug")
-	fs.StringVar(&agentID, "agent", "", "agent ID for initial agent pane")
+	fs.StringVar(&agentID, "agent", "", "launch a hooked CLI agent in initial terminal (e.g. claude, codex, gemini, pi)")
 	fs.StringVar(&kind, "kind", "", "initial pane kind (default: terminal)")
 	fs.BoolVar(&noSetup, "no-setup", false, "skip configured worktree copyFiles and setup commands")
 	fs.BoolVar(&waitSetup, "wait-setup", false, "wait for worktree setup commands to complete before returning")
@@ -386,8 +386,8 @@ func muxCmdKillPane(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) 
 	bindCommonMuxFlags(fs, &g)
 	bindTargetMuxFlag(fs, &g)
 	var force bool
-	fs.BoolVar(&force, "f", false, "force close running agent pane")
-	fs.BoolVar(&force, "force", false, "force close running agent pane")
+	fs.BoolVar(&force, "f", false, "force close busy terminal or external agent pane")
+	fs.BoolVar(&force, "force", false, "force close busy terminal or external agent pane")
 	posArgs, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {

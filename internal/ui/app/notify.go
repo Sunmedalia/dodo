@@ -71,15 +71,6 @@ type paneAttentionSnapshot struct {
 	hasError   bool
 }
 
-func isActiveAgentState(state string) bool {
-	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "running", "thinking", "working", "verifying", "streaming":
-		return true
-	default:
-		return false
-	}
-}
-
 func isExternalStateStale(p appport.PaneInfo) bool {
 	if !strings.EqualFold(strings.TrimSpace(p.Kind), "terminal") {
 		return false

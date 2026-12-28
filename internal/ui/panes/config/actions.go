@@ -547,6 +547,15 @@ func (m *Model) resetSelectedSetting(ctx pane.Context) runtime.Cmd {
 		"themeForeground":            "theme.foreground",
 		"themeAccent":                "theme.accent",
 		"themeSyntax":                "theme.syntax",
+		"bot:enabled":                "bot.enabled",
+		"bot:kind":                   "bot.kind",
+		"bot:baseUrl":                "bot.baseURL",
+		"bot:model":                  "bot.model",
+		"bot:apiKeyEnv":              "bot.apiKeyEnv",
+		"bot:confirmDestructive":     "bot.confirmDestructive",
+		"bot:maxSteps":               "bot.maxSteps",
+		"bot:timeoutSec":             "bot.timeoutSec",
+		"bot:allowInsecureHttp":      "bot.allowInsecureHTTP",
 	}
 	key, ok := resetMap[row.id]
 	if !ok {

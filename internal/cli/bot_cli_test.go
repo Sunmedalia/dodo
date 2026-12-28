@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -159,5 +161,76 @@ func TestBotCLIJSONAndReadOnlyFlags(t *testing.T) {
 	}
 	if !fb.sent.ReadOnly || !fb.sent.AutoApprove || fb.sent.Prompt != "list workspaces" {
 		t.Fatalf("unexpected BotSendRequest: %+v", fb.sent)
+	}
+}
+
+func TestBotCLIDisconnectExitsNonZeroAndJSONAutoDeniesConfirm(t *testing.T) {
+	// 1. Stream closing without bot.done must NOT exit 0.
+	fbDisc := &fakeBotWorkbench{
+		sendHook: func(ch chan appport.EventEnvelope) {
+			ch <- appport.EventEnvelope{Type: "bot.delta", Text: "partial"}
+			close(ch)
+		},
+	}
+	var out, errBuf bytes.Buffer
+	appDisc := New(Options{
+		Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+		AppClientFactory: func(string) appport.WorkbenchClient {
+			return appport.WorkbenchClient{Bot: fbDisc, Events: fbDisc}
+		},
+		Env: MuxCLIEnv{Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+	})
+	code, err := appDisc.Run([]string{"bot", "check"})
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "disconnected") {
+		t.Fatalf("expected non-zero disconnect error, got code=%d err=%v", code, err)
+	}
+
+	// 2. --json without --yes auto-denies destructive confirmation instead of blocking stdin.
+	fbConfirm := &fakeBotWorkbench{
+		pending: &appport.BotPendingConfirm{ID: "cf_json", ToolName: "dodo_kill_workspace", Summary: "Kill w2"},
+		sendHook: func(ch chan appport.EventEnvelope) {
+			ch <- appport.EventEnvelope{Type: "bot.confirm", Detail: "cf_json", Text: "Kill w2"}
+		},
+	}
+	out.Reset()
+	errBuf.Reset()
+	appJSON := New(Options{
+		Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+		AppClientFactory: func(string) appport.WorkbenchClient {
+			return appport.WorkbenchClient{Bot: fbConfirm, Events: fbConfirm}
+		},
+		Env: MuxCLIEnv{Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+	})
+	code, err = appJSON.Run([]string{"bot", "--json", "kill w2"})
+	if code != 0 || err != nil {
+		t.Fatalf("expected --json auto-deny flow to finish cleanly, got code=%d err=%v out=%s", code, err, out.String())
+	}
+	fbConfirm.mu.Lock()
+	defer fbConfirm.mu.Unlock()
+	if len(fbConfirm.confirmed) != 1 || fbConfirm.confirmed[0].ConfirmID != "cf_json" || fbConfirm.confirmed[0].Allow {
+		t.Fatalf("expected Allow=false in --json without --yes, got %+v", fbConfirm.confirmed)
+	}
+}
+
+func TestConfigEffectiveJSONRedactsBotHeaders(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	raw := `{"bot":{"model":"gpt-4o-mini","headers":{"Authorization":"Bearer sk-super-secret-value","X-Trace":"ok"}}}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	app := New(Options{
+		Env: MuxCLIEnv{Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return tmp, nil }},
+	})
+	code, err := app.Run([]string{"config", "effective", "--config", cfgPath, "--json"})
+	if err != nil || code != 0 {
+		t.Fatalf("config effective --json failed: code=%d err=%v stderr=%q", code, err, errBuf.String())
+	}
+	if strings.Contains(out.String(), "sk-super-secret-value") {
+		t.Fatalf("plaintext secret leaked in config effective --json output:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] placeholder in output:\n%s", out.String())
 	}
 }

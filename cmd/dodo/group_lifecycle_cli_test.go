@@ -30,11 +30,7 @@ func TestGroupCLIPresetsEditAndArchive(t *testing.T) {
 	metaPath := filepath.Join(root, "d.json")
 
 	cfg := config.Default()
-	fakeCodex := filepath.Join(root, "fake-codex")
-	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	cfg.Tools = map[string]string{"codex": fakeCodex}
+	cfg.ExtraPaths = append(cfg.ExtraPaths, setupFakeCodexBinDir(t))
 	mode := "independent"
 	hops := 2
 	cfg.GroupPresets = map[string]config.GroupPreset{

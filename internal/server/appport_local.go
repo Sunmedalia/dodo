@@ -23,6 +23,15 @@ func NewLocalAppClient(m *core.WorkspaceManager) appport.WorkbenchClient {
 	if m != nil {
 		disp = NewControlDispatcher(m)
 	}
+	return NewLocalAppClientWithDispatcher(m, disp)
+}
+
+// NewLocalAppClientWithDispatcher binds a local WorkbenchClient to an explicit
+// ControlDispatcher so callers (e.g. standalone mode) can Close() it on exit.
+func NewLocalAppClientWithDispatcher(m *core.WorkspaceManager, disp *ControlDispatcher) appport.WorkbenchClient {
+	if disp == nil && m != nil {
+		disp = NewControlDispatcher(m)
+	}
 	ad := &localAppClient{m: m, disp: disp}
 	return appport.WorkbenchClient{
 		Queries:        ad,

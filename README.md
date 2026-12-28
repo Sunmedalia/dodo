@@ -102,7 +102,7 @@ irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 
 | 快捷键 | 前缀 | 功能 |
 |---|---|---|
-| `Alt+B` | `^B b` | 呼出 / 隐藏 Dodo Bot（框架操作助手） |
+| `Alt+B`（非输入态） | `^B b` | 呼出 / 隐藏 Dodo Bot（框架操作助手） |
 | `Alt+T` | `^B t` | 打开 / 聚焦 / 隐藏 Terminal 面板 |
 | `Alt+D` | `Ctrl+Space d` | 打开 / 聚焦 / 隐藏 Diff 审阅面板 |
 | `Alt+F` | `Ctrl+Space f` | 打开 / 聚焦 / 隐藏 Files 只读预览 |

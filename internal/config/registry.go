@@ -6,9 +6,9 @@ import "strings"
 // It is shared as the single source of truth by JSON Schema generation,
 // project-layer trust enforcement, Reset-to-Default, and the TUI Setting Registry.
 type SettingMeta struct {
-	ID            string   // Canonical dotted key path, e.g. "nativeAgent.maxStepsPerTurn"
-	Path          []string // JSON object key segments, e.g. []string{"nativeAgent", "maxStepsPerTurn"}
-	Category      string   // "general" | "model" | "display" | "safety" | "theme" | "agents" | "hooks" | "mcp" | "skills" | "secrets"
+	ID            string   // Canonical dotted key path, e.g. "bot.maxSteps"
+	Path          []string // JSON object key segments, e.g. []string{"bot", "maxSteps"}
+	Category      string   // "general" | "display" | "theme" | "agents" | "hooks" | "bot"
 	Label         string
 	Description   string
 	Keywords      []string
@@ -262,6 +262,7 @@ func SettingMetadata() []SettingMeta {
 			Type:        "boolean",
 			Default:     true,
 			Scope:       "both",
+			TrustGated:  true,
 		},
 		{
 			ID:          "bot.kind",
@@ -274,6 +275,7 @@ func SettingMetadata() []SettingMeta {
 			Enum:        []string{"openai-chat", "openai-responses", "anthropic", "gemini"},
 			Default:     "openai-chat",
 			Scope:       "both",
+			TrustGated:  true,
 		},
 		{
 			ID:          "bot.baseURL",
@@ -285,6 +287,7 @@ func SettingMetadata() []SettingMeta {
 			Type:        "string",
 			Default:     "",
 			Scope:       "both",
+			TrustGated:  true,
 		},
 		{
 			ID:          "bot.apiKeyEnv",
@@ -296,6 +299,7 @@ func SettingMetadata() []SettingMeta {
 			Type:        "string",
 			Default:     "",
 			Scope:       "both",
+			TrustGated:  true,
 		},
 		{
 			ID:          "bot.model",
@@ -307,6 +311,7 @@ func SettingMetadata() []SettingMeta {
 			Type:        "string",
 			Default:     "",
 			Scope:       "both",
+			TrustGated:  true,
 		},
 		{
 			ID:          "bot.maxSteps",
@@ -320,6 +325,7 @@ func SettingMetadata() []SettingMeta {
 			Max:         floatPtr(MaxBotStepsLimit),
 			Default:     DefaultBotMaxSteps,
 			Scope:       "both",
+			TrustGated:  true,
 		},
 		{
 			ID:          "bot.timeoutSec",
@@ -333,6 +339,7 @@ func SettingMetadata() []SettingMeta {
 			Max:         floatPtr(600),
 			Default:     DefaultBotTimeoutSec,
 			Scope:       "both",
+			TrustGated:  true,
 		},
 		{
 			ID:          "bot.confirmDestructive",
@@ -344,6 +351,7 @@ func SettingMetadata() []SettingMeta {
 			Type:        "boolean",
 			Default:     true,
 			Scope:       "both",
+			TrustGated:  true,
 		},
 	}
 }

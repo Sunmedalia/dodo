@@ -23,8 +23,8 @@ import (
 )
 
 // DefaultPaneFactory returns the default pane.Factory for the workbench shell,
-// wiring all concrete Wave U2 vertical panes (agent, terminal, review/diff,
-// files) and falling back cleanly to FallbackPane for Wave U3/custom kinds.
+// wiring all concrete vertical panes (terminal, review/diff, files, inbox,
+// group, config) and falling back cleanly to FallbackPane for custom kinds.
 func DefaultPaneFactory() pane.Factory {
 	return func(kind, paneUID string, workspaceID int, client appport.WorkbenchClient) pane.Model {
 		switch strings.ToLower(strings.TrimSpace(kind)) {
@@ -39,9 +39,7 @@ func DefaultPaneFactory() pane.Factory {
 		case "inbox":
 			return inbox.New(paneUID, workspaceID, client.Inbox)
 		case "group":
-			pm := group.New(paneUID, workspaceID, client.Groups, client.GroupMembers, client.Files)
-			pm.SetConfigPort(client.Config)
-			return pm
+			return group.New(paneUID, workspaceID, client.Groups, client.GroupMembers, client.Files)
 		case "config", "settings":
 			return config.New(paneUID, workspaceID, client.Config)
 		default:

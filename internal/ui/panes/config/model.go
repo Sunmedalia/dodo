@@ -546,7 +546,7 @@ func (m *Model) allRows() []settingRow {
 	}
 
 	rows = m.appendEcosystemRows(rows)
-	rows = m.appendBotRows(rows)
+	rows = m.appendBotRows(rows, srcBadge)
 	return rows
 }
 

@@ -145,13 +145,30 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 	}
 	defer unsub()
 
-	if _, err := wb.Bot.BotSend(ctx, appport.BotSendRequest{
+	sendRes, err := wb.Bot.BotSend(ctx, appport.BotSendRequest{
 		Prompt:      prompt,
 		ReadOnly:    readOnly,
 		AutoApprove: yes,
 		Workspace:   workspace,
-	}); err != nil {
+	})
+	if err != nil {
 		return 1, err
+	}
+	turnID := ""
+	if sendRes.Snapshot != nil && len(sendRes.Snapshot.Messages) > 0 {
+		last := sendRes.Snapshot.Messages[len(sendRes.Snapshot.Messages)-1]
+		if last.Role == "assistant" {
+			turnID = last.ID
+		}
+	}
+	matchesTurn := func(detail string) bool {
+		if turnID == "" {
+			return true
+		}
+		if strings.HasPrefix(detail, "bm_") {
+			return detail == turnID
+		}
+		return true
 	}
 
 	stdinReader := bufio.NewReader(env.Stdin)
@@ -160,7 +177,40 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 		streamed    strings.Builder
 		wroteStdout bool
 		ended       bool
+		completed   bool
 	)
+
+	reconcileDisconnect := func(reason string) {
+		snapCtx, sCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		snap, sErr := wb.Bot.BotSnapshot(snapCtx)
+		sCancel()
+		if sErr != nil {
+			turnErr = fmt.Sprintf("event stream disconnected (%s): %v", reason, sErr)
+			return
+		}
+		if len(snap.Messages) > 0 {
+			last := snap.Messages[len(snap.Messages)-1]
+			if last.Role == "assistant" && (turnID == "" || last.ID == turnID) && last.Finished {
+				if streamed.Len() == 0 && last.Text != "" {
+					streamed.WriteString(last.Text)
+					if !g.JSON {
+						_, _ = io.WriteString(env.Stdout, last.Text)
+						wroteStdout = true
+					}
+				}
+				if snap.LastError != "" {
+					turnErr = snap.LastError
+				}
+				completed = true
+				return
+			}
+		}
+		if snap.LastError != "" {
+			turnErr = snap.LastError
+			return
+		}
+		turnErr = fmt.Sprintf("event stream disconnected before bot turn completed (%s)", reason)
+	}
 
 	for !ended {
 		select {
@@ -169,16 +219,33 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 			_, _ = wb.Bot.BotCancel(cancelCtx)
 			cCancel()
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) && sigCtx.Err() == nil {
-				return muxExitTimeout, errors.New("dodo bot timed out")
+				return finishBotCLI(g.JSON, env.Stdout, wb, turnID, "dodo bot timed out", streamed.String(), wroteStdout, muxExitTimeout)
 			}
-			return 130, errors.New("dodo bot cancelled")
+			return finishBotCLI(g.JSON, env.Stdout, wb, turnID, "dodo bot cancelled", streamed.String(), wroteStdout, 130)
 		case ev, ok := <-evCh:
 			if !ok {
+				if !completed {
+					reconcileDisconnect("stream closed")
+				}
 				ended = true
+				break
+			}
+			if ev.NeedsResync() {
+				reason := strings.TrimSpace(ev.ResyncReason)
+				if reason == "" {
+					reason = "resync required"
+				}
+				reconcileDisconnect(reason)
+				if completed || turnErr != "" {
+					ended = true
+				}
 				break
 			}
 			switch ev.Type {
 			case "bot.delta":
+				if !matchesTurn(ev.Detail) {
+					continue
+				}
 				if ev.Text != "" {
 					streamed.WriteString(ev.Text)
 					if !g.JSON {
@@ -193,22 +260,38 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 			case "bot.confirm":
 				allow := yes
 				if !allow {
-					summary := ev.Text
-					detail := ""
-					if snap, sErr := wb.Bot.BotSnapshot(ctx); sErr == nil && snap.PendingConfirm != nil {
-						if snap.PendingConfirm.Summary != "" {
-							summary = snap.PendingConfirm.Summary
+					if g.JSON {
+						fmt.Fprintln(env.Stderr, "[bot] destructive confirmation denied automatically in --json mode (pass --yes to auto-approve)")
+					} else {
+						summary := ev.Text
+						detail := ""
+						if snap, sErr := wb.Bot.BotSnapshot(ctx); sErr == nil && snap.PendingConfirm != nil {
+							if snap.PendingConfirm.Summary != "" {
+								summary = snap.PendingConfirm.Summary
+							}
+							detail = snap.PendingConfirm.Detail
 						}
-						detail = snap.PendingConfirm.Detail
+						fmt.Fprintf(env.Stderr, "\nConfirm destructive Dodo action: %s\n", summary)
+						if detail != "" {
+							fmt.Fprintf(env.Stderr, "  args: %s\n", detail)
+						}
+						fmt.Fprint(env.Stderr, "Allow? [y/N]: ")
+						line, rErr := readBotConfirmLineCtx(ctx, stdinReader)
+						if errors.Is(rErr, context.Canceled) || errors.Is(rErr, context.DeadlineExceeded) {
+							cancelCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
+							_, _ = wb.Bot.BotCancel(cancelCtx)
+							cCancel()
+							if errors.Is(ctx.Err(), context.DeadlineExceeded) && sigCtx.Err() == nil {
+								return finishBotCLI(g.JSON, env.Stdout, wb, turnID, "dodo bot timed out", streamed.String(), wroteStdout, muxExitTimeout)
+							}
+							return finishBotCLI(g.JSON, env.Stdout, wb, turnID, "dodo bot cancelled", streamed.String(), wroteStdout, 130)
+						}
+						if errors.Is(rErr, io.EOF) && strings.TrimSpace(line) == "" {
+							fmt.Fprintln(env.Stderr, "\n[bot] stdin EOF; denied destructive action (pass --yes to auto-approve)")
+						}
+						ans := strings.ToLower(strings.TrimSpace(line))
+						allow = ans == "y" || ans == "yes"
 					}
-					fmt.Fprintf(env.Stderr, "\nConfirm destructive Dodo action: %s\n", summary)
-					if detail != "" {
-						fmt.Fprintf(env.Stderr, "  args: %s\n", detail)
-					}
-					fmt.Fprint(env.Stderr, "Allow? [y/N]: ")
-					line, _ := stdinReader.ReadString('\n')
-					ans := strings.ToLower(strings.TrimSpace(line))
-					allow = ans == "y" || ans == "yes"
 				}
 				if _, cErr := wb.Bot.BotConfirm(ctx, appport.BotConfirmRequest{
 					ConfirmID: ev.Detail,
@@ -217,46 +300,80 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 					fmt.Fprintf(env.Stderr, "[bot] confirmation error: %v\n", cErr)
 				}
 			case "bot.done":
+				if !matchesTurn(ev.Detail) {
+					continue
+				}
+				completed = true
 				ended = true
 			case "bot.error":
-				turnErr = strings.TrimSpace(ev.Text)
-				if turnErr == "" {
-					turnErr = strings.TrimSpace(ev.Detail)
+				if !matchesTurn(ev.Detail) {
+					continue
 				}
+				turnErr = strings.TrimSpace(ev.Text)
 				if turnErr == "" {
 					turnErr = "bot turn failed"
 				}
+				completed = true
 				ended = true
 			}
 		}
 	}
 
-	if g.JSON {
-		snap, _ := wb.Bot.BotSnapshot(context.Background())
+	return finishBotCLI(g.JSON, env.Stdout, wb, turnID, turnErr, streamed.String(), wroteStdout, 1)
+}
+
+func readBotConfirmLineCtx(ctx context.Context, r *bufio.Reader) (string, error) {
+	type res struct {
+		line string
+		err  error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		line, err := r.ReadString('\n')
+		ch <- res{line: line, err: err}
+	}()
+	select {
+	case out := <-ch:
+		return out.line, out.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func finishBotCLI(asJSON bool, stdout io.Writer, wb appport.WorkbenchClient, turnID, turnErr, streamed string, wroteStdout bool, errCode int) (int, error) {
+	if asJSON {
+		snapCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		snap, _ := wb.Bot.BotSnapshot(snapCtx)
+		cancel()
 		var lastMsg *appport.BotMessage
 		if len(snap.Messages) > 0 {
-			m := snap.Messages[len(snap.Messages)-1]
-			lastMsg = &m
+			for i := len(snap.Messages) - 1; i >= 0; i-- {
+				if turnID == "" || snap.Messages[i].ID == turnID {
+					m := snap.Messages[i]
+					lastMsg = &m
+					break
+				}
+			}
 		}
 		out := map[string]any{
 			"ok":          turnErr == "",
 			"error":       turnErr,
-			"reply":       streamed.String(),
+			"reply":       streamed,
 			"lastMessage": lastMsg,
 			"snapshot":    snap,
 		}
-		_ = writeJSON(env.Stdout, out)
+		_ = writeJSON(stdout, out)
 		if turnErr != "" {
-			return 1, nil
+			return errCode, nil
 		}
 		return 0, nil
 	}
 
-	if wroteStdout && !strings.HasSuffix(streamed.String(), "\n") {
-		fmt.Fprintln(env.Stdout)
+	if wroteStdout && !strings.HasSuffix(streamed, "\n") {
+		fmt.Fprintln(stdout)
 	}
 	if turnErr != "" {
-		return 1, errors.New(turnErr)
+		return errCode, errors.New(turnErr)
 	}
 	return 0, nil
 }

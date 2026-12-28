@@ -260,18 +260,27 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 		},
 		{
 			Name:        "dodo_send_keys",
-			Description: "Send text, bracketed paste, or key tokens (e.g. Enter, C-c, Esc) to a terminal pane or external CLI agent pane.",
+			Description: "Send text, bracketed paste, or key tokens (e.g. Enter, C-c, Esc) to a terminal pane or external CLI agent pane (requires confirmation).",
 			Schema: json.RawMessage(`{
 				"type":"object",
 				"required":["target","text"],
 				"properties":{
 					"target":{"type":"string","description":"Target terminal pane ref or UID"},
-					"text":{"type":"string","description":"Text or key sequence to send"},
+					"text":{"type":"string","description":"Text or key token (e.g. Enter, C-c, Esc when literal is false)"},
 					"paste":{"type":"boolean","description":"Send as bracketed paste (recommended for multi-line prompts to external CLIs)"},
-					"literal":{"type":"boolean","description":"Send text literally without interpreting key names"},
+					"literal":{"type":"boolean","description":"Send text literally without interpreting key token names (default false)"},
 					"enter":{"type":"boolean","description":"Press Enter after sending text"}
 				}
 			}`),
+			Destructive: func(raw json.RawMessage) (bool, string, string) {
+				var in struct {
+					Target string `json:"target"`
+					Text   string `json:"text"`
+					Enter  bool   `json:"enter"`
+				}
+				_ = json.Unmarshal(raw, &in)
+				return true, fmt.Sprintf("Send input to pane %q", in.Target), fmt.Sprintf("target=%q enter=%v text=%q", in.Target, in.Enter, truncateText(in.Text, 120))
+			},
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
 				var in struct {
 					Target  string `json:"target"`
@@ -290,7 +299,7 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 					Target:  in.Target,
 					Args:    []string{in.Text},
 					Paste:   in.Paste,
-					Literal: in.Literal || !in.Paste,
+					Literal: in.Literal,
 					Enter:   in.Enter,
 				}
 				if err := ops.SendKeys(ctx, req); err != nil {
@@ -393,19 +402,36 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 				}
 			}`),
 			Destructive: func(raw json.RawMessage) (bool, string, string) {
-				var in appport.RunScriptRequest
+				var in struct {
+					Workspace string `json:"workspace"`
+					Name      string `json:"name"`
+					Restart   bool   `json:"restart"`
+				}
 				_ = json.Unmarshal(raw, &in)
 				return true, fmt.Sprintf("Run project script %q", in.Name), fmt.Sprintf("workspace=%q name=%q restart=%v", in.Workspace, in.Name, in.Restart)
 			},
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in appport.RunScriptRequest
+				var in struct {
+					Workspace string `json:"workspace"`
+					Name      string `json:"name"`
+					Restart   bool   `json:"restart"`
+					Popup     bool   `json:"popup"`
+					Wait      bool   `json:"wait"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
 				if strings.TrimSpace(in.Name) == "" {
 					return nil, fmt.Errorf("script name is required")
 				}
-				return ops.RunScript(ctx, in)
+				return ops.RunScript(ctx, appport.RunScriptRequest{
+					Workspace:         in.Workspace,
+					Name:              in.Name,
+					Restart:           in.Restart,
+					Popup:             in.Popup,
+					Wait:              in.Wait,
+					AllowUntrustedRun: false,
+				})
 			},
 		},
 	}

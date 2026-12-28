@@ -202,7 +202,7 @@ Session & Inspection:
   shell-init <shell>  Print OSC 133 + OSC 7 shell integration script (zsh|bash|fish)
 
 Screen Perception, Streaming & Automation:
-  capture (cap)       Capture terminal VT screen (or structured agent transcript / diff / file)
+  capture (cap)       Capture terminal VT screen (or structured diff / file view)
                         -t <target>  -S <scrollback>  -n <last-lines>  -e/--ansi
                         -J/--join-wrapped  --last-cmd  --full  --raw
                         --since-hash <hash>  --since-seq <n>  --json

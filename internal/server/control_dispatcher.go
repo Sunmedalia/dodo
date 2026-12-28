@@ -109,6 +109,16 @@ func (d *ControlDispatcher) SetBotService(svc *BotService) {
 	d.bot = svc
 }
 
+// Close releases background services owned by the dispatcher (such as active Dodo Bot turns).
+func (d *ControlDispatcher) Close() {
+	if d == nil {
+		return
+	}
+	if d.bot != nil {
+		d.bot.Close()
+	}
+}
+
 func (d *ControlDispatcher) requireReady() error {
 	if d == nil || d.m == nil || d.k == nil {
 		return appport.NewError(appport.CodeUnavailable, "workspace manager unavailable")

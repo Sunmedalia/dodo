@@ -105,6 +105,7 @@ type ProviderConfig struct {
 	PromptCacheKey    *bool             `json:"promptCacheKey,omitempty"`
 	UseSSHNetwork     bool              `json:"useSSHNetwork,omitempty"`
 	Models            []ModelConfig     `json:"models,omitempty"`
+	ExpandedSecrets   []string          `json:"-"`
 }
 
 // EffectiveTimeoutSec returns the clamped per-request HTTP timeout in seconds.

@@ -162,7 +162,7 @@ Commands:
   delete <group>             Delete a group (--yes)
   topic <group> "<topic>"    Update a group's topic
   policy <group>             Update routing & Loop Guard (--max-hops, --agent-mentions, --require-mention, --mode, --timeout)
-  candidates [--group <g>]   Discover running agent panes, built-in dodo, and installed CLIs
+  candidates [--group <g>]   Discover running agent panes and installed external CLIs
   add <group>                Add member (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role] [--admin] [--history on|off] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]
   edit <group> <alias>       Edit member config ([--as <new>] [--role <text>] [--admin on|off] [--history on|off] [--model <id|default>] [--effort <level|default>] [--privilege-mode <mode>] [--worktree shared|worktree] [--restart])
   remove <group> <alias>     Remove member (--close-pane for spawned members)
@@ -189,8 +189,8 @@ Commands:
   export <group>             Export group conversation as Markdown (--out <file>)
   watch <group>              Stream live group.* events
 
-Spawned group agents (including built-in dodo) default to full (bypass where supported, for trusted projects only).
-Use --privilege-mode default to keep agent/CLI permissions. Codex also accepts workspace-write and read-only.
+Spawned external CLI group agents default to full (bypass where supported, for trusted projects only).
+Use --privilege-mode default to keep each CLI's own permissions. Codex also accepts workspace-write and read-only.
 
 Round policy flags for create and policy:
   --max-dispatches N         Total invocations per discussion (default 12)
@@ -204,7 +204,7 @@ Round policy flags for create and policy:
   --auto-round-summary on|off    Auto-generate L1 rolling summaries on round settlement (default off)
   --round-summary-keep-raw N     Recent rounds kept raw before injecting summaries, 1-20 (default 2)
   --auto-compact on|off          Auto-compact idle spawned members at round boundaries (default off)
-  --compact-threshold F          Native context watermark ratio for auto-compact, 0.30-0.95 (default 0.70)
+  --compact-threshold F          Context watermark ratio for auto-compact, 0.30-0.95 (default 0.70)
   --compact-every-rounds N       Settled rounds between auto-compacts, 2-100 (default 8)
 
 Global Flags:

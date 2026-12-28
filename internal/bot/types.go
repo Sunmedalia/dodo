@@ -3,8 +3,12 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"unicode/utf8"
 
 	"dodo/internal/appport"
+	"dodo/internal/config"
+	"dodo/internal/llm"
 )
 
 // WaitPaneRequest configures waiting on a pane's state or screen text.
@@ -81,7 +85,7 @@ type CollabOps interface {
 	AddGroupMember(ctx context.Context, req appport.GroupAddMemberRequest) (appport.GroupMemberSummary, error)
 	RemoveGroupMember(ctx context.Context, req appport.GroupRemoveMemberRequest) (appport.GroupMemberSummary, error)
 	PostGroupMessage(ctx context.Context, req appport.GroupPostRequest) (appport.GroupPostResult, error)
-	GroupCritique(ctx context.Context, groupRef, targetRef string, aliases []string, focus string) (appport.GroupPostResult, error)
+	GroupCritique(ctx context.Context, groupRef, targetRef string, aliases []string) (appport.GroupPostResult, error)
 	GroupCouncil(ctx context.Context, groupRef, topic string, reviewers []string, summarizer string) (appport.GroupPostResult, error)
 	GroupSummarize(ctx context.Context, groupRef, roundRef, alias string) (appport.GroupPostResult, error)
 	GroupDecision(ctx context.Context, groupRef, body, replyTo string) (appport.GroupPostResult, error)
@@ -113,6 +117,7 @@ type WorkbenchOps interface {
 // Event describes one real-time Bot lifecycle update emitted to subscribers.
 type Event struct {
 	Type    string                     `json:"type"` // "bot.delta" | "bot.tool" | "bot.confirm" | "bot.done" | "bot.error" | "bot.updated"
+	TurnID  string                     `json:"turnId,omitempty"`
 	Detail  string                     `json:"detail,omitempty"`
 	Text    string                     `json:"text,omitempty"`
 	Tool    *appport.BotToolCall       `json:"tool,omitempty"`
@@ -128,8 +133,46 @@ type botTool struct {
 	Execute     func(ctx context.Context, args json.RawMessage) (any, error)
 }
 
-func alwaysDestructive(summaryPrefix string) func(json.RawMessage) (bool, string, string) {
-	return func(args json.RawMessage) (bool, string, string) {
-		return true, summaryPrefix, string(args)
+func defaultProviderFactory(cfg config.BotConfig, apiKey string) (llm.Provider, error) {
+	headers, expandedSecrets := config.ExpandBotHeadersWithSecrets(cfg.Headers, apiKey)
+	pCfg := llm.ProviderConfig{
+		Kind:              cfg.EffectiveKind(),
+		BaseURL:           cfg.EffectiveBaseURL(),
+		Headers:           headers,
+		AllowInsecureHTTP: cfg.AllowInsecureHTTP,
+		TimeoutSec:        cfg.EffectiveTimeoutSec(),
+		DefaultModel:      cfg.Model,
+		ExpandedSecrets:   expandedSecrets,
 	}
+	return llm.NewProvider("dodo-bot", pCfg, apiKey, "")
+}
+
+func safeExecuteTool(ctx context.Context, tool botTool, args json.RawMessage) (val any, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("tool %q panicked: %v", tool.Name, r)
+		}
+	}()
+	return tool.Execute(ctx, args)
+}
+
+func unmarshalArgs(raw json.RawMessage, dst any) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	return nil
+}
+
+func truncateText(s string, maxBytes int) string {
+	if len(s) <= maxBytes || maxBytes <= 0 {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…(truncated)"
 }
