@@ -92,7 +92,7 @@ func (d *ControlDispatcher) SendToPaneDomain(ctx context.Context, req muxrpc.Sen
 					if strings.ContainsAny(act.Text, "\r\n") {
 						submits = true
 					}
-					_ = termSess.SendInput(act.Text, terminal.InputOptions{AllowUnbracketedMultiline: true})
+					_ = termSess.SendLiteral(act.Text)
 				}
 				sent++
 			}

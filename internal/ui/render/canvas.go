@@ -3,7 +3,6 @@ package render
 import (
 	"dodo/internal/core/layout"
 	"github.com/gdamore/tcell/v3"
-	"github.com/rivo/uniseg"
 )
 
 type imeState struct {
@@ -296,10 +295,10 @@ func (c *Canvas) DrawText(x, y, maxW int, text string, st tcell.Style) int {
 	}
 
 	col := 0
-	g := uniseg.NewGraphemes(text)
-	for g.Next() {
-		str := g.Str()
-		gw := g.Width()
+	for rest := text; len(rest) > 0; {
+		var str string
+		var gw int
+		str, rest, gw = NextGrapheme(rest)
 
 		// Sanitize control characters into spaces so terminal output cannot be corrupted.
 		sanitized := false

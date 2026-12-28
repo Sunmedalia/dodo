@@ -4,9 +4,9 @@ import (
 	"slices"
 
 	"dodo/internal/appport"
+	"dodo/internal/ui/render"
 	"dodo/internal/ui/theme"
 	"github.com/gdamore/tcell/v3"
-	"github.com/rivo/uniseg"
 )
 
 // termCell is one expanded display cell in the local styled row buffer.
@@ -158,9 +158,11 @@ func expandRuns(runs []appport.TerminalRun, width int, th theme.Theme) []termCel
 			continue
 		}
 
-		g := uniseg.NewGraphemes(run.Text)
-		for g.Next() && col < width {
-			str, gw := sanitizeRunGrapheme(g.Str(), g.Width())
+		for rest := run.Text; len(rest) > 0 && col < width; {
+			var str string
+			var gw int
+			str, rest, gw = render.NextGrapheme(rest)
+			str, gw = sanitizeRunGrapheme(str, gw)
 			if gw == 0 {
 				continue
 			}
@@ -254,7 +256,13 @@ func inferRowWidth(runs []appport.TerminalRun) int {
 			w += len(run.Text)
 			continue
 		}
-		w += uniseg.StringWidth(run.Text)
+		for rest := run.Text; len(rest) > 0; {
+			var str string
+			var gw int
+			str, rest, gw = render.NextGrapheme(rest)
+			_, gw = sanitizeRunGrapheme(str, gw)
+			w += gw
+		}
 	}
 	return w
 }

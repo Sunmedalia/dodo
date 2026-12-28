@@ -124,10 +124,11 @@ type Model struct {
 	pendingCols    int
 	pendingRows    int
 
-	// Focus tracking for DEC ?1004 focus events.
+	// Focus tracking for DEC ?1004 focus events and FIFO terminal input queue.
 	windowFocused  bool
 	focusSentValid bool
 	lastSentFocus  bool
+	input          termInputQueue
 
 	// Scrollback & local mouse selection state.
 	scrollOffset        int
@@ -511,6 +512,9 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			addCmd(m.listTabsCmd())
 		}
 
+	case termInputDoneMsg:
+		addCmd(m.handleInputDone(ev, ctx))
+
 	case termIOErrMsg:
 		if ev.err != nil && ctx.Notify != nil {
 			ctx.Notify("error", ev.err.Error())
@@ -537,6 +541,7 @@ func (m *Model) handleTerminalFrame(msg store.TerminalFrameMsg, ctx pane.Context
 	}
 
 	frame := msg.Frame
+	var resyncCmds []runtime.Cmd
 	if frame.ResyncRequired {
 		// Preserve current terminal modes, cursor, and live rows; mark scrollback
 		// stale, allow a previously failed resize to retry, and request a fresh sync.
@@ -544,14 +549,15 @@ func (m *Model) handleTerminalFrame(msg store.TerminalFrameMsg, ctx pane.Context
 		m.forwardedMouseHeld = false
 		m.lastFailedCols = 0
 		m.lastFailedRows = 0
-		var resyncCmds []runtime.Cmd
 		if m.scrollOffset > 0 || m.mode == modeCopy || m.mode == modeSearch {
 			resyncCmds = append(resyncCmds, m.maybeFetchScrollbackCmd())
 		}
 		if m.stream != nil {
 			resyncCmds = append(resyncCmds, m.listTabsCmd())
 		}
-		return runtime.Batch(resyncCmds...)
+		if !frame.Full {
+			return runtime.Batch(resyncCmds...)
+		}
 	}
 
 	// Suppress stale in-flight frames from the previous sub-tab while switching.
@@ -581,6 +587,9 @@ func (m *Model) handleTerminalFrame(msg store.TerminalFrameMsg, ctx pane.Context
 	m.cursorY = frame.CursorY
 	m.modes = frame.Modes
 	m.exited = frame.Exited
+	if frame.Exited {
+		m.input.clearPending()
+	}
 	m.exitCode = frame.ExitCode
 	m.exitErr = extractFrameErrorNotice(frame)
 	if !frame.Exited {
@@ -630,7 +639,7 @@ func (m *Model) handleTerminalFrame(msg store.TerminalFrameMsg, ctx pane.Context
 		}
 	}
 
-	var cmds []runtime.Cmd
+	cmds := resyncCmds
 	if frame.TabID != 0 && frame.TabID != m.activeTabID {
 		m.activeTabID = frame.TabID
 		for i := range m.tabs {

@@ -60,7 +60,10 @@ func SendStartupInput(s *terminal.Session, key terminal.Key, paste string) {
 }
 
 // DrainSessionOutputLocked consumes up to maxBytes of buffered PTY output from
-// sess and feeds it into sess.VT. The caller MUST hold the owning tab's VTMu.
+// sess and feeds it into sess.VT. When DEC ?2026 synchronized output is active
+// and additional chunks are already buffered, it drains up to 8 bounded chunks
+// so large atomic TUI redraws finish their ?2026l end marker in one pass.
+// The caller MUST hold the owning tab's VTMu.
 func DrainSessionOutputLocked(sess *terminal.Session, maxBytes int) (drained int, more bool) {
 	if sess == nil {
 		return 0, false
@@ -68,10 +71,20 @@ func DrainSessionOutputLocked(sess *terminal.Session, maxBytes int) (drained int
 	if maxBytes <= 0 {
 		maxBytes = DrainBudgetBytes
 	}
-	chunk, more := sess.DrainOutput(maxBytes)
-	if len(chunk) > 0 {
-		sess.Feed(chunk)
-		drained = len(chunk)
+	const maxSyncDrainChunks = 8
+	for i := 0; i < maxSyncDrainChunks; i++ {
+		chunk, hasMore := sess.DrainOutput(maxBytes)
+		more = hasMore
+		if len(chunk) > 0 {
+			sess.Feed(chunk)
+			drained += len(chunk)
+		}
+		if !more || len(chunk) == 0 {
+			break
+		}
+		if syncActive, _ := sess.SyncOutputState(); !syncActive {
+			break
+		}
 	}
 	return drained, more
 }

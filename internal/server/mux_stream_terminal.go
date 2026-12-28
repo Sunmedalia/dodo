@@ -15,6 +15,7 @@ const (
 	defaultTerminalStreamFPS = 60
 	maxTerminalStreamFPS     = 120
 	terminalStreamHeartbeat  = 100 * time.Millisecond
+	maxSyncOutputHold        = 100 * time.Millisecond
 )
 
 // SubscribeTerminalStream implements muxrpc.TerminalStreamBackend, delivering
@@ -86,6 +87,38 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 	lastNotifySeq := initSnap.NotifySeq
 	lastEmit := time.Now()
 
+	coalesceTimer := time.NewTimer(time.Hour)
+	if !coalesceTimer.Stop() {
+		select {
+		case <-coalesceTimer.C:
+		default:
+		}
+	}
+	defer coalesceTimer.Stop()
+	timerArmed := false
+	syncHolding := false
+
+	stopTimer := func() {
+		if !timerArmed {
+			return
+		}
+		if !coalesceTimer.Stop() {
+			select {
+			case <-coalesceTimer.C:
+			default:
+			}
+		}
+		timerArmed = false
+	}
+	resetTimer := func(d time.Duration) {
+		stopTimer()
+		if d < 0 {
+			d = 0
+		}
+		coalesceTimer.Reset(d)
+		timerArmed = true
+	}
+
 	flush := func() (done bool, err error) {
 		curSnap, capErr := d.k.SnapshotTerminalFrameWithSideband(targetSpec, 0, 0)
 		if capErr != nil {
@@ -94,6 +127,26 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 			}
 			return true, capErr
 		}
+
+		// DEC Mode 2026 (Synchronized Output): defer emitting mid-frame snapshots
+		// until ?2026l closes the update, bounded by maxSyncOutputHold so a
+		// misbehaving child process can never freeze screen updates.
+		if curSnap.SyncOutput && !curSnap.Frame.Exited {
+			var heldFor time.Duration
+			if !curSnap.SyncOutputSince.IsZero() {
+				heldFor = time.Since(curSnap.SyncOutputSince)
+			}
+			if heldFor < maxSyncOutputHold {
+				wait := maxSyncOutputHold - heldFor
+				if wait < 5*time.Millisecond {
+					wait = 5 * time.Millisecond
+				}
+				syncHolding = true
+				resetTimer(wait)
+				return false, nil
+			}
+		}
+		syncHolding = false
 
 		frame := curSnap.Frame
 		hasSideband := false
@@ -164,36 +217,19 @@ func (d *ControlDispatcher) SubscribeTerminalStream(
 		return false, nil
 	}
 
-	coalesceTimer := time.NewTimer(time.Hour)
-	if !coalesceTimer.Stop() {
-		select {
-		case <-coalesceTimer.C:
-		default:
-		}
-	}
-	defer coalesceTimer.Stop()
-	timerArmed := false
-
 	heartbeat := time.NewTicker(terminalStreamHeartbeat)
 	defer heartbeat.Stop()
 
 	scheduleFlush := func() (done bool, err error) {
 		elapsed := time.Since(lastEmit)
 		if elapsed >= minInterval {
-			if timerArmed {
-				if !coalesceTimer.Stop() {
-					select {
-					case <-coalesceTimer.C:
-					default:
-					}
-				}
-				timerArmed = false
-			}
+			stopTimer()
+			syncHolding = false
 			return flush()
 		}
-		if !timerArmed {
-			coalesceTimer.Reset(minInterval - elapsed)
-			timerArmed = true
+		if !timerArmed || syncHolding {
+			syncHolding = false
+			resetTimer(minInterval - elapsed)
 		}
 		return false, nil
 	}

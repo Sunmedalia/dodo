@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"dodo/internal/core/layout"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -382,5 +383,34 @@ func TestScreenSurfaceRepairsOverwrittenWideGlyph(t *testing.T) {
 	}
 	if got := scr.cells[[2]int{3, 0}]; got != '│' {
 		t.Fatalf("expected overlay cell '│' at (3,0), got %q", got)
+	}
+}
+
+func TestWidthEngineMatchesCharmANSIForDivergentGlyphs(t *testing.T) {
+	samples := []string{
+		"☰",       // U+2630 trigram (uniseg=1 vs displaywidth=2)
+		"✨\uFE0E", // text-presentation variation selector
+		"✨\uFE0F", // emoji-presentation variation selector
+		"你好世界",    // CJK wide
+		"👨‍👩‍👧‍👦", // ZWJ family emoji
+		"e\u0301", // combining acute accent
+		"A☰B✨\uFE0EC",
+	}
+	for _, s := range samples {
+		want := 0
+		for rest := s; len(rest) > 0; {
+			cl, w := ansi.FirstGraphemeCluster(rest, ansi.GraphemeWidth)
+			want += w
+			rest = rest[len(cl):]
+		}
+		if got := MeasureWidth(s); got != want {
+			t.Fatalf("MeasureWidth(%q) = %d, want %d (matching charmbracelet/x/ansi)", s, got, want)
+		}
+		buf := NewBufferSurface(20, 1)
+		c := NewCanvas(buf)
+		drawn := c.DrawText(0, 0, 20, s, tcell.StyleDefault)
+		if drawn != want {
+			t.Fatalf("DrawText(%q) consumed %d cols, want %d", s, drawn, want)
+		}
 	}
 }

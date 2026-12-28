@@ -472,8 +472,7 @@ func (s *Session) Feed(p []byte) {
 	if s.vtClosed || s.VT == nil {
 		return
 	}
-	s.vtParserState.advance(p)
-	_, _ = s.VT.Write(p)
+	s.feedVTWithWideWrapGuardLocked(p)
 	nowNS := time.Now().UnixNano()
 	s.lastOutputUnixNano.Store(nowNS)
 	s.recordAutonomousOutputLocked(p, nowNS)

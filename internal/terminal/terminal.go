@@ -189,6 +189,13 @@ type Session struct {
 	AppCursorKeys                bool
 	FocusReporting               bool
 	ColorSchemeReporting         bool
+	autoWrap                     bool
+	SyncOutput                   bool
+	syncOutputSince              time.Time
+	widePendingWrap              bool
+	wideWrapX                    int
+	wideWrapY                    int
+	wideUTF8Carry                []byte
 	cursorHidden                 bool
 	cursorStyleSet               bool
 	cursorStyle                  vt.CursorStyle
@@ -269,6 +276,7 @@ func NewPipeSession(w io.Writer, width, height int, onClipboard func(string)) *S
 		Height:         height,
 		scrollbackSize: defaultScrollbackSize,
 		AltScroll:      true,
+		autoWrap:       true,
 		mouseModes:     map[ansi.Mode]bool{},
 		onClipboard:    onClipboard,
 	}
@@ -413,6 +421,7 @@ func startSession(rw io.ReadWriter, f *os.File, cmd *exec.Cmd, local *localPTY, 
 		Height:            h,
 		scrollbackSize:    scrollback,
 		AltScroll:         true,
+		autoWrap:          true,
 		CWD:               opts.Dir,
 		targetOS:          targetOS,
 		targetHost:        opts.TargetHost,
@@ -509,6 +518,8 @@ func (s *Session) Resize(w, h int) error {
 	s.NoteInteraction()
 	s.vtLifeMu.Lock()
 	if !s.vtClosed && s.VT != nil {
+		s.widePendingWrap = false
+		s.wideUTF8Carry = s.wideUTF8Carry[:0]
 		oldW, oldH := s.VT.Width(), s.VT.Height()
 		if oldW > 0 && oldH > 0 && oldW != w && !s.AltScreenActive() {
 			s.reflowPrimaryScreen(oldW, oldH, w, h)
