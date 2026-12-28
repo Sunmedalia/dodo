@@ -385,31 +385,32 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 				}
 			case "bot.confirm":
 				if turnID != "" {
-					var (
-						snap appport.BotSnapshot
-						sErr error
-					)
-					for attempt := 0; attempt < 2; attempt++ {
+					// Confirm IDs produced by bot.Session are scoped as "<turnID>:cf_<n>".
+					// Reject any confirmation scoped to another turn without extra RPCs.
+					if prefix, _, hasScope := strings.Cut(ev.Detail, ":cf_"); hasScope {
+						if prefix != turnID {
+							continue
+						}
+					} else {
 						snapCtx, sCancel := context.WithTimeout(ctx, 3*time.Second)
-						snap, sErr = wb.Bot.BotSnapshot(snapCtx)
+						snap, sErr := wb.Bot.BotSnapshot(snapCtx)
 						sCancel()
-						if sErr == nil || ctx.Err() != nil {
+						if ctx.Err() != nil {
+							cancelActiveTurn()
+							if errors.Is(ctx.Err(), context.DeadlineExceeded) && sigCtx.Err() == nil {
+								return finishBotCLI(g.JSON, env.Stdout, wb, turnID, "dodo bot timed out", streamed.String(), wroteStdout, muxExitTimeout)
+							}
+							return finishBotCLI(g.JSON, env.Stdout, wb, turnID, "dodo bot cancelled", streamed.String(), wroteStdout, 130)
+						}
+						if sErr != nil {
+							turnErr = fmt.Sprintf("failed to verify confirmation ownership: %v", sErr)
+							ended = true
 							break
 						}
-						select {
-						case <-time.After(200 * time.Millisecond):
-						case <-ctx.Done():
-							sErr = ctx.Err()
+						last, hasTurn := findTurnAssist(snap)
+						if !hasTurn || last.Finished || snap.PendingConfirm == nil || (ev.Detail != "" && snap.PendingConfirm.ID != ev.Detail) {
+							continue
 						}
-					}
-					if sErr != nil {
-						turnErr = fmt.Sprintf("failed to verify confirmation ownership: %v", sErr)
-						ended = true
-						break
-					}
-					last, hasTurn := findTurnAssist(snap)
-					if !hasTurn || last.Finished || snap.PendingConfirm == nil || (ev.Detail != "" && snap.PendingConfirm.ID != ev.Detail) {
-						continue
 					}
 				}
 				if inter, code, hErr := handleConfirm(ev.Detail, ev.Text, ""); inter {

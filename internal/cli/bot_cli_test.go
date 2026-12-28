@@ -435,4 +435,34 @@ func TestBotCLIRecoversPartialReplyAndBufferOverflowResync(t *testing.T) {
 	if code == 0 || err == nil {
 		t.Fatalf("expected reconciliation error when completed message missing after resync, got code=%d err=%v", code, err)
 	}
+
+	// 7. Scoped confirmation IDs (<turnID>:cf_<n>) ignore confirmations for other turns cleanly.
+	fbScoped := &fakeBotWorkbench{
+		sendSnap: &appport.BotSnapshot{
+			Busy:     true,
+			Messages: []appport.BotMessage{{ID: "bm_mine", Role: "assistant", Finished: false}},
+		},
+		sendHook: func(ch chan appport.EventEnvelope) {
+			// Unrelated turn's confirm must be ignored.
+			ch <- appport.EventEnvelope{Type: "bot.confirm", Detail: "bm_other:cf_1", Text: "Kill w9"}
+			ch <- appport.EventEnvelope{Type: "bot.delta", Detail: "bm_mine", Text: "safe reply"}
+			ch <- appport.EventEnvelope{Type: "bot.done", Detail: "bm_mine"}
+		},
+	}
+	out.Reset()
+	errBuf.Reset()
+	appScoped := New(Options{
+		Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+		AppClientFactory: func(string) appport.WorkbenchClient {
+			return appport.WorkbenchClient{Bot: fbScoped, Events: fbScoped}
+		},
+		Env: MuxCLIEnv{Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+	})
+	code, err = appScoped.Run([]string{"bot", "--yes", "scoped confirm"})
+	if code != 0 || err != nil || strings.TrimSpace(out.String()) != "safe reply" {
+		t.Fatalf("scoped confirm flow failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+	if len(fbScoped.confirmed) != 0 {
+		t.Fatalf("must ignore confirmation scoped to another turn: %+v", fbScoped.confirmed)
+	}
 }

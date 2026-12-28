@@ -611,8 +611,12 @@ func (s *Session) executeToolCall(
 
 func (s *Session) awaitConfirmation(ctx context.Context, assistID string, rec appport.BotToolCall, toolName, summary, detail string) (bool, error) {
 	ch := make(chan bool, 1)
+	confirmID := s.nextID("cf")
+	if assistID != "" {
+		confirmID = assistID + ":" + confirmID
+	}
 	pc := appport.BotPendingConfirm{
-		ID:        s.nextID("cf"),
+		ID:        confirmID,
 		ToolName:  toolName,
 		Summary:   summary,
 		Detail:    truncateText(detail, 512),
