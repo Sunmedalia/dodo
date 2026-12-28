@@ -149,6 +149,12 @@ type termInputItem struct {
 	tab   runtime.Cmd
 }
 
+type termActionDoneMsg struct {
+	action      string
+	refreshTabs bool
+	err         error
+}
+
 type termInputDoneMsg struct {
 	action string
 	err    error
@@ -275,6 +281,27 @@ func (m *Model) dispatchInputItemCmd(item termInputItem) runtime.Cmd {
 		m.input.inFlight = false
 		return nil
 	}
+}
+
+func (m *Model) handleTabDone(ev termActionDoneMsg, ctx pane.Context) runtime.Cmd {
+	if ev.action == "switch_term_tab" || ev.err != nil {
+		m.switchingToTabID = 0
+	}
+	if ev.err != nil {
+		// Never send queued keystrokes to the previous tab after a failed switch.
+		m.input.clearPending()
+		if ev.action == "restart_term_tab" {
+			m.exited = true
+		}
+		if ctx.Notify != nil {
+			ctx.Notify("error", ev.err.Error())
+		}
+	}
+	next := m.advanceInputQueue()
+	if ev.err != nil || ev.refreshTabs {
+		return runtime.Batch(m.listTabsCmd(), next)
+	}
+	return next
 }
 
 func (m *Model) handleInputDone(ev termInputDoneMsg, ctx pane.Context) runtime.Cmd {

@@ -56,12 +56,6 @@ type termTabsLoadedMsg struct {
 	err  error
 }
 
-type termActionDoneMsg struct {
-	action      string
-	refreshTabs bool
-	err         error
-}
-
 type termFocusDoneMsg struct {
 	focused bool
 	err     error
@@ -498,25 +492,7 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		}
 
 	case termActionDoneMsg:
-		if ev.action == "switch_term_tab" {
-			m.switchingToTabID = 0
-		}
-		if ev.err != nil {
-			// Never send queued keystrokes to the previous tab after a failed switch.
-			m.input.clearPending()
-			m.switchingToTabID = 0
-			addCmd(m.listTabsCmd())
-			if ev.action == "restart_term_tab" {
-				m.exited = true
-			}
-			if ctx.Notify != nil {
-				ctx.Notify("error", ev.err.Error())
-			}
-		} else if ev.refreshTabs {
-			addCmd(m.listTabsCmd())
-		}
-
-		addCmd(m.advanceInputQueue())
+		addCmd(m.handleTabDone(ev, ctx))
 
 	case termInputDoneMsg:
 		addCmd(m.handleInputDone(ev, ctx))
