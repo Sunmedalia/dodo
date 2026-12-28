@@ -244,7 +244,11 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 				fmt.Fprintln(env.Stderr, "[bot] destructive confirmation denied automatically in --json mode (pass --yes to auto-approve)")
 			} else {
 				if summary == "" || detail == "" {
-					if snap, sErr := wb.Bot.BotSnapshot(ctx); sErr == nil && snap.PendingConfirm != nil {
+					if snap, sErr := wb.Bot.BotSnapshot(ctx); sErr == nil {
+						// Skip prompting if another client already resolved this confirmation.
+						if snap.PendingConfirm == nil || (confirmID != "" && snap.PendingConfirm.ID != confirmID) {
+							return false, 0, nil
+						}
 						if snap.PendingConfirm.Summary != "" {
 							summary = snap.PendingConfirm.Summary
 						}
@@ -392,9 +396,23 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 							continue
 						}
 					} else {
-						snapCtx, sCancel := context.WithTimeout(ctx, 3*time.Second)
-						snap, sErr := wb.Bot.BotSnapshot(snapCtx)
-						sCancel()
+						var (
+							snap appport.BotSnapshot
+							sErr error
+						)
+						for attempt := 0; attempt < 2; attempt++ {
+							snapCtx, sCancel := context.WithTimeout(ctx, 3*time.Second)
+							snap, sErr = wb.Bot.BotSnapshot(snapCtx)
+							sCancel()
+							if sErr == nil || ctx.Err() != nil {
+								break
+							}
+							select {
+							case <-time.After(200 * time.Millisecond):
+							case <-ctx.Done():
+								sErr = ctx.Err()
+							}
+						}
 						if ctx.Err() != nil {
 							cancelActiveTurn()
 							if errors.Is(ctx.Err(), context.DeadlineExceeded) && sigCtx.Err() == nil {

@@ -465,4 +465,34 @@ func TestBotCLIRecoversPartialReplyAndBufferOverflowResync(t *testing.T) {
 	if len(fbScoped.confirmed) != 0 {
 		t.Fatalf("must ignore confirmation scoped to another turn: %+v", fbScoped.confirmed)
 	}
+
+	// 8. Interactive confirm skips prompting when snapshot shows confirmation was already resolved.
+	fbStaleConfirm := &fakeBotWorkbench{
+		sendSnap: &appport.BotSnapshot{
+			Busy:     true,
+			Messages: []appport.BotMessage{{ID: "bm_stale", Role: "assistant", Finished: false}},
+		},
+		pending: nil, // already resolved by another client
+		sendHook: func(ch chan appport.EventEnvelope) {
+			ch <- appport.EventEnvelope{Type: "bot.confirm", Detail: "bm_stale:cf_1", Text: "Old action"}
+			ch <- appport.EventEnvelope{Type: "bot.delta", Detail: "bm_stale", Text: "already handled"}
+			ch <- appport.EventEnvelope{Type: "bot.done", Detail: "bm_stale"}
+		},
+	}
+	out.Reset()
+	errBuf.Reset()
+	appStale := New(Options{
+		Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+		AppClientFactory: func(string) appport.WorkbenchClient {
+			return appport.WorkbenchClient{Bot: fbStaleConfirm, Events: fbStaleConfirm}
+		},
+		Env: MuxCLIEnv{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+	})
+	code, err = appStale.Run([]string{"bot", "stale confirm"})
+	if code != 0 || err != nil || strings.TrimSpace(out.String()) != "already handled" {
+		t.Fatalf("stale confirm should skip prompting and finish cleanly: code=%d err=%v out=%q", code, err, out.String())
+	}
+	if strings.Contains(errBuf.String(), "Allow? [y/N]") || len(fbStaleConfirm.confirmed) != 0 {
+		t.Fatalf("expected no prompt or confirm call for already-resolved confirm, stderr=%q confirmed=%+v", errBuf.String(), fbStaleConfirm.confirmed)
+	}
 }
