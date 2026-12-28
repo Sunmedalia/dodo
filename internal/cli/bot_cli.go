@@ -385,11 +385,27 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 				}
 			case "bot.confirm":
 				if turnID != "" {
-					snapCtx, sCancel := context.WithTimeout(context.Background(), 3*time.Second)
-					snap, sErr := wb.Bot.BotSnapshot(snapCtx)
-					sCancel()
+					var (
+						snap appport.BotSnapshot
+						sErr error
+					)
+					for attempt := 0; attempt < 2; attempt++ {
+						snapCtx, sCancel := context.WithTimeout(ctx, 3*time.Second)
+						snap, sErr = wb.Bot.BotSnapshot(snapCtx)
+						sCancel()
+						if sErr == nil || ctx.Err() != nil {
+							break
+						}
+						select {
+						case <-time.After(200 * time.Millisecond):
+						case <-ctx.Done():
+							sErr = ctx.Err()
+						}
+					}
 					if sErr != nil {
-						continue
+						turnErr = fmt.Sprintf("failed to verify confirmation ownership: %v", sErr)
+						ended = true
+						break
 					}
 					last, hasTurn := findTurnAssist(snap)
 					if !hasTurn || last.Finished || snap.PendingConfirm == nil || (ev.Detail != "" && snap.PendingConfirm.ID != ev.Detail) {

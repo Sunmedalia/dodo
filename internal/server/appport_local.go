@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"sync"
 
 	"dodo/internal/appport"
 	"dodo/internal/core"
@@ -147,48 +148,77 @@ func (c *localAppClient) subscribeStream(ctx context.Context, subReq muxrpc.Subs
 	}
 	subCtx, cancel := context.WithCancel(ctx)
 	const evBufCap = 128
-	ch := make(chan appport.EventEnvelope, evBufCap)
+	ch := make(chan appport.EventEnvelope)
 	ready := make(chan error, 1)
 	readySent := false
-	pushEv := func(env appport.EventEnvelope) error {
+
+	var (
+		qMu     sync.Mutex
+		q       []appport.EventEnvelope
+		qClosed bool
+		qWake   = make(chan struct{}, 1)
+	)
+	wakeDelivery := func() {
 		select {
-		case ch <- env:
-			return nil
-		case <-subCtx.Done():
-			return subCtx.Err()
+		case qWake <- struct{}{}:
 		default:
-			drained := make([]appport.EventEnvelope, 0, evBufCap)
-		drainLoop:
-			for len(drained) < evBufCap {
-				select {
-				case prev := <-ch:
-					drained = append(drained, prev)
-				default:
-					break drainLoop
-				}
-			}
-			var requeue []appport.EventEnvelope
-			if len(drained) >= evBufCap {
-				requeue = append(drained[1:], env)
-				requeue[0].ResyncRequired = true
-				if requeue[0].ResyncReason == "" {
-					requeue[0].ResyncReason = appport.ResyncReasonBufferOverflow
-				}
-			} else {
-				requeue = append(drained, env)
-			}
-			for _, item := range requeue {
-				select {
-				case ch <- item:
-				case <-subCtx.Done():
-					return subCtx.Err()
-				}
-			}
-			return nil
 		}
+	}
+	pushEv := func(env appport.EventEnvelope) error {
+		if err := subCtx.Err(); err != nil {
+			return err
+		}
+		qMu.Lock()
+		if len(q) >= evBufCap {
+			copy(q, q[1:])
+			q[len(q)-1] = env
+			q[0].ResyncRequired = true
+			if q[0].ResyncReason == "" {
+				q[0].ResyncReason = appport.ResyncReasonBufferOverflow
+			}
+		} else {
+			q = append(q, env)
+		}
+		qMu.Unlock()
+		wakeDelivery()
+		return nil
 	}
 	go func() {
 		defer close(ch)
+		for {
+			qMu.Lock()
+			if len(q) == 0 {
+				done := qClosed
+				qMu.Unlock()
+				if done {
+					return
+				}
+				select {
+				case <-qWake:
+				case <-subCtx.Done():
+					return
+				}
+				continue
+			}
+			ev := q[0]
+			copy(q, q[1:])
+			q[len(q)-1] = appport.EventEnvelope{}
+			q = q[:len(q)-1]
+			qMu.Unlock()
+			select {
+			case ch <- ev:
+			case <-subCtx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		defer func() {
+			qMu.Lock()
+			qClosed = true
+			qMu.Unlock()
+			wakeDelivery()
+		}()
 		err := c.disp.SubscribeStream(subCtx, 0, subReq, func() error {
 			if !readySent {
 				readySent = true

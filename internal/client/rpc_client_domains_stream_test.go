@@ -397,24 +397,24 @@ func TestRPCClientSubscribeEventsAndFollowPaneLifecycle(t *testing.T) {
 		}
 
 		sawOverflow := false
-		sawFirst := false
-		firstHadOverflow := false
 		var lastSeq uint64
 		for ev := range ch {
-			if !sawFirst {
-				sawFirst = true
-				firstHadOverflow = ev.ResyncRequired && ev.ResyncReason == appport.ResyncReasonBufferOverflow
+			if ev.Seq <= lastSeq {
+				t.Fatalf("non-monotonic Seq after overflow: %d <= %d", ev.Seq, lastSeq)
+			}
+			if lastSeq > 0 && ev.Seq > lastSeq+1 {
+				// Any sequence gap MUST be flagged on the very first surviving event after the gap.
+				if !ev.ResyncRequired || ev.ResyncReason != appport.ResyncReasonBufferOverflow {
+					t.Fatalf("gap %d->%d missing ResyncRequired on first surviving event: %+v", lastSeq, ev.Seq, ev)
+				}
 			}
 			if ev.ResyncRequired && ev.ResyncReason == appport.ResyncReasonBufferOverflow {
 				sawOverflow = true
 			}
-			if ev.Seq <= lastSeq {
-				t.Fatalf("non-monotonic Seq after overflow: %d <= %d", ev.Seq, lastSeq)
-			}
 			lastSeq = ev.Seq
 		}
-		if !sawOverflow || !firstHadOverflow || lastSeq != 140 {
-			t.Fatalf("expected client_buffer_overflow on first surviving event and tail Seq=140, sawOverflow=%v firstHadOverflow=%v lastSeq=%d", sawOverflow, firstHadOverflow, lastSeq)
+		if !sawOverflow || lastSeq != 140 {
+			t.Fatalf("expected client_buffer_overflow on first post-gap event and tail Seq=140, sawOverflow=%v lastSeq=%d", sawOverflow, lastSeq)
 		}
 	})
 
