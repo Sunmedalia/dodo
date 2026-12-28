@@ -25,6 +25,7 @@ type ResolvedTarget struct {
 	PaneID            int
 	PaneRef           string
 	PaneUID           string
+	OwnerBotID        string
 	Instance          string
 	InboxFrom         string
 	Config            config.Config
@@ -94,6 +95,7 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 			WorkspaceID: wsID,
 			TabID:       tabID,
 			PaneID:      paneID,
+			BotID:       resolved.OwnerBotID,
 			Detail:      inboxFrom + ":" + req.Event,
 			Text:        strings.TrimSpace(req.Message),
 		})
@@ -105,6 +107,7 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 					WorkspaceID: wsID,
 					TabID:       tabID,
 					PaneID:      paneID,
+					BotID:       resolved.OwnerBotID,
 					Detail:      inboxFrom,
 				})
 			}
@@ -118,6 +121,7 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 				WorkspaceID: wsID,
 				TabID:       tabID,
 				PaneID:      paneID,
+				BotID:       resolved.OwnerBotID,
 				Detail:      detail,
 			})
 		case "completed":
@@ -126,6 +130,7 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 				WorkspaceID: wsID,
 				TabID:       tabID,
 				PaneID:      paneID,
+				BotID:       resolved.OwnerBotID,
 				Detail:      inboxFrom,
 			})
 		case "idle":
@@ -134,6 +139,7 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 				WorkspaceID: wsID,
 				TabID:       tabID,
 				PaneID:      paneID,
+				BotID:       resolved.OwnerBotID,
 				Detail:      inboxFrom,
 			})
 		case "clear":
@@ -142,6 +148,7 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 				WorkspaceID: wsID,
 				TabID:       tabID,
 				PaneID:      paneID,
+				BotID:       resolved.OwnerBotID,
 				Detail:      inboxFrom,
 			})
 		case "error":
@@ -150,6 +157,7 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 				WorkspaceID: wsID,
 				TabID:       tabID,
 				PaneID:      paneID,
+				BotID:       resolved.OwnerBotID,
 				Detail:      strings.TrimSpace(req.Message),
 			})
 		}
@@ -176,6 +184,9 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 	if updatePaneTelemetry && cls.IsToolFailure && toolFailureStreak >= repeatedToolFailureThreshold && toolFailureStreak%repeatedToolFailureThreshold == 0 {
 		deliverInbox = true
 		aggregatedToolFailure = true
+	}
+	if resolved.OwnerBotID != "" && req.DeliverInbox == nil {
+		deliverInbox = false
 	}
 	if req.DeliverInbox != nil {
 		deliverInbox = *req.DeliverInbox

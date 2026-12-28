@@ -62,6 +62,8 @@ func paneInfoToAppPort(ws muxrpc.WorkspaceInfo, p muxrpc.PaneInfo) appport.PaneI
 		Kind:               p.Kind,
 		GroupID:            p.GroupID,
 		OwnerGroupID:       p.OwnerGroupID,
+		BotID:              p.BotID,
+		OwnerBotID:         p.OwnerBotID,
 		Title:              p.Title,
 		Branch:             p.Branch,
 		CWD:                p.CWD,
@@ -198,6 +200,7 @@ func (c *localAppClient) NewTab(ctx context.Context, req appport.NewTabRequest) 
 		Kind:      req.Kind,
 		Title:     req.Title,
 		Agent:     req.Agent,
+		BotID:     req.BotID,
 		Focus:     req.Focus,
 	})
 	if err != nil {
@@ -268,6 +271,7 @@ func (c *localAppClient) SplitPane(ctx context.Context, req appport.SplitRequest
 		Axis:   axis,
 		Kind:   req.Kind,
 		Agent:  req.Agent,
+		BotID:  req.BotID,
 		Cmd:    req.Cmd,
 		Dir:    req.Dir,
 		Title:  req.Title,

@@ -21,10 +21,12 @@ type botKeyUpdatedMsg struct {
 func (m *Model) appendBotRows(rows []settingRow, srcBadge func(string) string) []settingRow {
 	b := m.snap.Bot
 	enabled := b.Enabled
+	permMode := appport.NormalizeBotPermissionMode(b.PermissionMode)
 	confirmDestructive := b.ConfirmDestructive
 	if !m.hasLoaded {
 		enabled = true
-		confirmDestructive = true
+		permMode = appport.BotPermBypass
+		confirmDestructive = false
 	}
 	keyVal := "(not set)"
 	if b.HasAPIKey {
@@ -110,14 +112,26 @@ func (m *Model) appendBotRows(rows []settingRow, srcBadge func(string) string) [
 			sourceTag:   srcBadge("bot.apiKeyEnv"),
 		},
 		settingRow{
+			id:          "bot:permissionMode",
+			section:     secBot,
+			label:       "Permission Mode",
+			description: "Tool & harness execution policy (bypass default | confirm | read-only)",
+			value:       permMode,
+			options:     []string{appport.BotPermBypass, appport.BotPermConfirm, appport.BotPermReadOnly},
+			kind:        rowEnum,
+			modified:    permMode != appport.BotPermBypass,
+			badge:       srcBadge("bot.permissionMode"),
+			sourceTag:   srcBadge("bot.permissionMode"),
+		},
+		settingRow{
 			id:          "bot:confirmDestructive",
 			section:     secBot,
 			label:       "Confirm Destructive Ops",
-			description: "Require explicit confirmation before send_keys, kill_workspace, force kill_pane, scripts, integrate, or gate_resolve",
+			description: "Legacy boolean mirror of Permission Mode = confirm",
 			value:       boolLabel(confirmDestructive),
 			boolVal:     confirmDestructive,
 			kind:        rowBool,
-			modified:    !confirmDestructive,
+			modified:    confirmDestructive,
 			badge:       srcBadge("bot.confirmDestructive"),
 			sourceTag:   srcBadge("bot.confirmDestructive"),
 		},
@@ -211,6 +225,16 @@ func (m *Model) activateBotRow(row settingRow, _ pane.Context) (runtime.Cmd, boo
 	case "bot:confirmDestructive":
 		v := !row.boolVal
 		return m.updateBotConfigCmd(appport.BotConfigUpdateRequest{ConfirmDestructive: &v, Persist: true}), true
+	case "bot:permissionMode":
+		curIdx := 0
+		for i, opt := range row.options {
+			if strings.EqualFold(opt, row.value) {
+				curIdx = i
+				break
+			}
+		}
+		nextVal := row.options[(curIdx+1)%len(row.options)]
+		return m.updateBotConfigCmd(appport.BotConfigUpdateRequest{PermissionMode: &nextVal, Persist: true}), true
 	case "bot:allowInsecureHttp":
 		v := !row.boolVal
 		return m.updateBotConfigCmd(appport.BotConfigUpdateRequest{AllowInsecureHTTP: &v, Persist: true}), true

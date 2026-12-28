@@ -176,6 +176,8 @@ func (k *Kernel) CapturePane(req KernelCaptureRequest) (KernelPaneCapture, error
 	case PaneGroup:
 		out.CaptureGroup = true
 		out.CaptureGroupID = p.GroupID
+	case PaneBot:
+		out.Text = "Dodo Bot"
 	}
 	m.mu.RUnlock()
 	return out, nil
@@ -239,7 +241,7 @@ func (k *Kernel) SnapshotWorkspacePS(wsFilter string) (KernelPSSnapshot, error) 
 				if p == nil {
 					continue
 				}
-				if p.Kind == PaneTerminal {
+				if p.Kind == PaneTerminal && p.OwnerBotID == "" {
 					if ext := p.ExternalAgentStatus(); ext != nil {
 						item.ActiveAgents++
 						if ms := ext.UpdatedAt.UnixMilli(); ms > item.LastActivityMs {
@@ -274,10 +276,12 @@ func (k *Kernel) SnapshotWorkspacePS(wsFilter string) (KernelPSSnapshot, error) 
 						}
 					}
 				}
-				if blocked, src, _, summary, _, _ := paneBlockStatus(p); blocked && item.BlockedPaneRef == "" {
-					item.BlockedPaneRef = p.ScopeRef(ws.ID)
-					item.BlockSource = src
-					item.BlockSummary = summary
+				if p.OwnerBotID == "" {
+					if blocked, src, _, summary, _, _ := paneBlockStatus(p); blocked && item.BlockedPaneRef == "" {
+						item.BlockedPaneRef = p.ScopeRef(ws.ID)
+						item.BlockSource = src
+						item.BlockSummary = summary
+					}
 				}
 			}
 		}

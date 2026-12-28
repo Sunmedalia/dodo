@@ -46,6 +46,9 @@ func (h *managerGroupPaneHost) ListCandidatePanes() []grouporch.CandidatePaneInf
 				}
 				switch p.Kind {
 				case PaneTerminal:
+					if p.OwnerBotID != "" {
+						continue
+					}
 					t := p.ActiveTerminal()
 					if t == nil || t.IsExited() {
 						continue

@@ -371,7 +371,7 @@ func (m *WorkbenchModel) focusedPaneClaimsCtrlP() bool {
 		return pm.AcceptsRawKeys()
 	case "terminal":
 		return strings.Contains(strings.ToUpper(pm.Badge()), "SEARCH")
-	case "agent", "group":
+	case "agent", "group", "bot":
 		for _, h := range pm.FooterHints() {
 			if h.Label == "Navigate" || h.Label == "Close Search" {
 				return true

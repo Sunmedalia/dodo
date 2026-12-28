@@ -457,6 +457,35 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 			info.ExternalAgentState = "idle"
 			cap.Info = info
 		}
+		if !matched && len(wantExtStates) > 0 && info.Kind == PaneTerminal && !info.Exited &&
+			(info.ExternalAgent == "" || extStale) && cap.DetectedAgent != nil && cap.DetectedAgent.ID != "" {
+			detState := "idle"
+			if info.Blocked || info.PendingPermissions > 0 {
+				detState = "permission"
+			} else if cap.DetectedAgent.Running {
+				detState = "running"
+			}
+			quietGrace := externalReadyDetectedQuietGrace
+			if req.AfterSend && detState == "idle" && !sawDetectedRunning && !sawExternalRunning && !sawExternalTurnEnd {
+				quietGrace = detectedAgentQuietGrace
+			}
+			quietOK := detState == "running" || detState == "permission" || time.Since(lastFeedAt) >= quietGrace
+			matchDet := wantExtStates[detState] || (detState == "idle" && wantExtStates["completed"])
+			if req.AfterSend && detState == "idle" && !sawDetectedRunning && !sawExternalRunning && !sawExternalTurnEnd && !sawNewOutput {
+				matchDet = false
+			}
+			if matchDet && quietOK {
+				matched = true
+				reason = "external_state_detected"
+				state = detState
+				if detState == "permission" {
+					state = "blocked"
+				}
+				info.ExternalAgent = cap.DetectedAgent.ID
+				info.ExternalAgentState = detState
+				cap.Info = info
+			}
+		}
 		hookedExternalIdle := info.Kind == PaneTerminal && info.ExternalAgent != "" && !extStale &&
 			(info.ExternalAgentState == "completed" || info.ExternalAgentState == "idle") &&
 			!info.Blocked && info.PendingPermissions == 0

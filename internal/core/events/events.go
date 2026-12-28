@@ -25,6 +25,7 @@ type Event struct {
 	InboxID        string
 	GroupID        string
 	GroupAlias     string
+	BotID          string
 	Seq            uint64
 	Type           string
 	TimestampMs    int64

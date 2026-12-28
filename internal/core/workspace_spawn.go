@@ -169,11 +169,13 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		uid = NewEntityUID(UIDPrefixPane)
 	}
 	p := &Pane{
-		ID:        id,
-		UID:       uid,
-		Kind:      kind,
-		tab:       tab,
-		NextTabID: 1,
+		ID:         id,
+		UID:        uid,
+		Kind:       kind,
+		BotID:      strings.TrimSpace(termOpts.BotID),
+		OwnerBotID: strings.TrimSpace(termOpts.OwnerBotID),
+		tab:        tab,
+		NextTabID:  1,
 	}
 	switch kind {
 	case PaneTerminal:
@@ -408,6 +410,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				m.FlushTerminalTab(tab)
 				tab.SetExited(info.Code, info.Err)
 				m.mu.Lock()
+				ownerBotID := p.OwnerBotID
 				p.SetExternalAgent(nil)
 				p.SetDetectedAgent(nil)
 				if !m.closed.Load() && m.workspaceIndexLocked(ws) >= 0 {
@@ -430,6 +433,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 					WorkspaceID: wsID,
 					TabID:       wsTabID,
 					PaneID:      paneID,
+					BotID:       ownerBotID,
 					ExitCode:    &ec,
 				})
 				m.emitChange()

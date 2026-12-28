@@ -10,13 +10,14 @@
   "hooks": [],
   "bot": {
     "enabled": true,
+    "driver": "llm",
+    "permissionMode": "bypass",
     "kind": "openai-chat",
     "baseUrl": "https://api.openai.com/v1",
     "apiKeyEnv": "OPENAI_API_KEY",
     "model": "gpt-4o-mini",
     "maxSteps": 12,
-    "timeoutSec": 90,
-    "confirmDestructive": true
+    "timeoutSec": 90
   },
   "worktree": {
     "copyFiles": [

@@ -200,6 +200,7 @@ func (m *WorkbenchModel) rebuildNewTabPickerItems() {
 		{ID: "diff", Title: "Diff & Git Review Tab", Category: "DIFF", CategoryTone: kit.ToneWarning, Detail: "Pending reviews, Git changes & history", Keywords: "review git", Data: newTabChoice{Kind: "diff"}},
 		{ID: "inbox", Title: "Inbox Tab", Category: "INBOX", CategoryTone: kit.ToneInfo, Detail: "Shared multi-agent inbox & notifications", Keywords: "messages handoff", Data: newTabChoice{Kind: "inbox"}},
 		{ID: "group", Title: "Group Chat Tab", Category: "GROUP", CategoryTone: kit.ToneAccent, Detail: "Multi-agent @mention group room", Keywords: "room discuss", Data: newTabChoice{Kind: "group"}},
+		{ID: "bot", Title: "Dodo Bot Tab", Category: "BOT", CategoryTone: kit.ToneAccent, Detail: "Markdown Bot operator chat", Keywords: "bot assistant operator", Data: newTabChoice{Kind: "bot"}},
 		{ID: "config", Title: "Settings Tab", Category: "CFG", CategoryTone: kit.ToneNeutral, Detail: "Workbench settings & configuration", Keywords: "config preferences theme hooks keybindings", Data: newTabChoice{Kind: "config"}},
 	}
 	for _, tool := range m.hookedLaunchTools() {
@@ -318,7 +319,12 @@ func (m *WorkbenchModel) handlePaneHostAction(act pane.HostAction) runtime.Cmd {
 	case "open_settings":
 		return m.openSettingsSection(act.Target)
 	case "open_bot":
-		return m.openBotModal()
+		return m.openOrFocusBotPane(strings.TrimSpace(act.Target))
+	case "toggle_bot_terminal":
+		return m.toggleBotBackingTerminal(strings.TrimSpace(act.Target))
+	case "open_bot_editor":
+		m.openBotProfileForm(nil)
+		return nil
 	case "open_group":
 		return m.openGroupPaneWithID(strings.TrimSpace(act.Target))
 	case "hide_pane":

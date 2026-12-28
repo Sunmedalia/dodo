@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"dodo/internal/appport"
+	"dodo/internal/bot"
 	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/llm"
+	"dodo/internal/server/muxrpc"
 )
 
 type scriptedBotProvider struct {
@@ -129,7 +131,7 @@ func TestBotServiceEndToEndRPCAndEvents(t *testing.T) {
 	if _, err := disp.HandleControlRPC(ctx, daemon.ActionMuxBotClear, nil); err != nil {
 		t.Fatalf("ActionMuxBotClear: %v", err)
 	}
-	snapAfter, err := local.BotSnapshot(ctx)
+	snapAfter, err := local.BotSnapshot(ctx, "")
 	if err != nil || len(snapAfter.Messages) != 0 {
 		t.Fatalf("expected cleared bot messages, got %+v err=%v", snapAfter.Messages, err)
 	}
@@ -191,5 +193,108 @@ func TestBotConfigUpdateRespectsPersistFalseAndGlobalIsolation(t *testing.T) {
 	}
 	if reloadedGlobal.Bot.Model != "global-model" || reloadedGlobal.Bot.MaxSteps != 35 {
 		t.Fatalf("global config leaked project override or missed patch: %+v", reloadedGlobal.Bot)
+	}
+}
+
+func TestBotServiceWaitTimeoutPreservesTailAndProfileCRUD(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	globalPath := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(globalPath, []byte(`{"bot":{"model":"default-model"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.FilePath = globalPath
+	cfg.Bot.Model = "default-model"
+
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:        tmp,
+		Config:      cfg,
+		DaemonID:    "d-bot-crud",
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+	disp := NewControlDispatcher(mgr)
+	defer disp.Close()
+	local := &localAppClient{m: mgr, disp: disp}
+
+	// 1. WaitPane timeout via bot adapter returns err == nil + TimedOut == true + preserved State/PaneRef.
+	adapter := &botWorkbenchAdapter{disp: disp, local: local}
+	wres, err := adapter.WaitPane(ctx, bot.WaitPaneRequest{
+		Match:     "definitely-never-matches-anything",
+		TimeoutMs: 120,
+		LastLines: 20,
+	})
+	if err != nil {
+		t.Fatalf("adapter.WaitPane should return TimedOut instead of discarding TailText, got err=%v", err)
+	}
+	if !wres.TimedOut || wres.Reason != "timeout" || wres.PaneRef == "" {
+		t.Fatalf("unexpected timeout wait result: %+v", wres)
+	}
+
+	// 2. BotList starts with default Bot in bypass mode.
+	list, err := local.BotList(ctx)
+	if err != nil || len(list.Bots) != 1 || list.Bots[0].PermissionMode != appport.BotPermBypass {
+		t.Fatalf("unexpected initial BotList: %+v err=%v", list, err)
+	}
+
+	// 3. Upsert custom harness Bot + custom LLM Bot with secret key.
+	list, err = local.BotUpsertProfile(ctx, appport.BotProfileUpsertRequest{
+		ID:             "codex-ops",
+		Name:           "Codex Ops",
+		Driver:         "harness",
+		Harness:        "codex",
+		PermissionMode: "bypass",
+	})
+	if err != nil || len(list.Bots) != 2 {
+		t.Fatalf("BotUpsertProfile harness failed: %+v err=%v", list, err)
+	}
+
+	// 4. Persist permission mode switch on custom bot.
+	res, err := local.BotSetMode(ctx, appport.BotSetModeRequest{
+		BotID:          "codex-ops",
+		PermissionMode: "confirm",
+		Persist:        true,
+	})
+	if err != nil || res.Snapshot == nil || res.Snapshot.PermissionMode != "confirm" {
+		t.Fatalf("BotSetMode failed: %+v err=%v", res, err)
+	}
+
+	// 5. Verify hidden OwnerBotID backing pane isolation from agents, PS, group candidates & untargeted inbox hooks.
+	botPty, err := disp.k.SplitPane(core.KernelSplitOptions{
+		Target: "w1:t1:p1",
+		Kind:   core.PaneTerminal,
+		TermOpts: core.KernelTerminalSpawnOpts{
+			OwnerBotID:    "codex-ops",
+			ManagedHidden: true,
+			Title:         "Bot: Codex Ops",
+		},
+	})
+	if err != nil {
+		t.Fatalf("SplitPane ManagedHidden OwnerBotID: %v", err)
+	}
+	// Fire targeted hook telemetry at the Bot PTY: should tag BotID on event and NOT spam human inbox.
+	hookRes, err := disp.ProcessExternalHook(ctx, muxrpc.HookRequest{
+		Agent:   "codex",
+		Event:   "Stop",
+		Target:  botPty.UID,
+		Message: "finished",
+	})
+	if err != nil || hookRes.PaneID != botPty.PaneID || hookRes.InboxID != 0 {
+		t.Fatalf("unexpected bot PTY hook result (want no human inbox spam): %+v err=%v", hookRes, err)
+	}
+	wsList := disp.ListWorkspacesDomain(muxrpc.ListRequest{})
+	if wsList.TotalAgents != 0 {
+		t.Fatalf("OwnerBotID backing PTY leaked into TotalAgents=%d", wsList.TotalAgents)
+	}
+	psRes, err := local.WorkspacePS(ctx, false, false)
+	if err != nil || len(psRes.Workspaces) == 0 || psRes.Workspaces[0].ActiveAgents != 0 {
+		t.Fatalf("OwnerBotID backing PTY leaked into WorkspacePS: %+v err=%v", psRes, err)
+	}
+
+	// 6. Delete custom Bot profile removes it cleanly.
+	afterDel, err := local.BotDeleteProfile(ctx, "codex-ops")
+	if err != nil || len(afterDel.Bots) != 1 {
+		t.Fatalf("BotDeleteProfile failed: %+v err=%v", afterDel, err)
 	}
 }

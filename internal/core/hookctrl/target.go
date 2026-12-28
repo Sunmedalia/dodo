@@ -15,6 +15,7 @@ type PaneSnapshot struct {
 	IsTerminal            bool
 	IsActiveWS            bool
 	IsActivePane          bool
+	OwnerBotID            string
 	TermCWD               string
 	TermDir               string
 	Exited                bool
@@ -303,13 +304,21 @@ func ResolveTarget(
 			return explicit.WorkspaceID, explicit.PaneID, true
 		}
 
+		// Bot backing PTYs must never leak across to user panes or inherit wrong-agent hooks.
+		if explicit.OwnerBotID != "" {
+			if !envIncompatible && (!shared || CanBindSharedHook(*explicit)) {
+				return explicit.WorkspaceID, explicit.PaneID, true
+			}
+			return 0, 0, false
+		}
+
 		// 1. If SessionID is already owned by another live terminal pane in
 		// any workspace, route directly to that owner.
 		if sessID != "" {
 			var ownerWSID, ownerPaneID int
 			for _, candWS := range workspaces {
 				for _, candPane := range candWS.Panes {
-					if candPane.PaneID == explicit.PaneID || !candPane.IsTerminal {
+					if candPane.PaneID == explicit.PaneID || !candPane.IsTerminal || candPane.OwnerBotID != "" {
 						continue
 					}
 					if cls.State != "clear" && PaneIncompatibleWithAgent(candPane, agentName) {
@@ -370,7 +379,7 @@ func ResolveTarget(
 
 			if envWS != nil && (envHasConflict || envIsEmpty || envIsIdleForSettle || envIncompatible) {
 				for _, candPane := range envWS.Panes {
-					if candPane.PaneID == explicit.PaneID || !candPane.IsTerminal {
+					if candPane.PaneID == explicit.PaneID || !candPane.IsTerminal || candPane.OwnerBotID != "" {
 						continue
 					}
 					if PaneIncompatibleWithAgent(candPane, agentName) {
@@ -446,7 +455,7 @@ func ResolveTarget(
 				}
 			}
 			for _, p := range ws.Panes {
-				if !p.IsTerminal || PaneIncompatibleWithAgent(p, agentName) {
+				if !p.IsTerminal || p.OwnerBotID != "" || PaneIncompatibleWithAgent(p, agentName) {
 					continue
 				}
 				paneDir := wsRoot
@@ -510,15 +519,15 @@ func ResolveTarget(
 	if activeWS == nil {
 		return 0, 0, false
 	}
-	if activeWS.ActivePane != nil && activeWS.ActivePane.IsTerminal && !PaneIncompatibleWithAgent(*activeWS.ActivePane, agentName) {
+	if activeWS.ActivePane != nil && activeWS.ActivePane.IsTerminal && activeWS.ActivePane.OwnerBotID == "" && !PaneIncompatibleWithAgent(*activeWS.ActivePane, agentName) {
 		return activeWS.ID, activeWS.ActivePane.PaneID, true
 	}
 	for _, p := range activeWS.Panes {
-		if p.IsTerminal && !PaneIncompatibleWithAgent(p, agentName) {
+		if p.IsTerminal && p.OwnerBotID == "" && !PaneIncompatibleWithAgent(p, agentName) {
 			return activeWS.ID, p.PaneID, true
 		}
 	}
-	if activeWS.ActivePane != nil {
+	if activeWS.ActivePane != nil && activeWS.ActivePane.OwnerBotID == "" {
 		return activeWS.ID, activeWS.ActivePane.PaneID, true
 	}
 	return 0, 0, false

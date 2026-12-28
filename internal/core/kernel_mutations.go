@@ -13,24 +13,30 @@ import (
 
 // KernelTerminalSpawnOpts specifies terminal creation parameters for Kernel mutations.
 type KernelTerminalSpawnOpts struct {
-	Program     string
-	ProgramArgs []string
-	Dir         string
-	Title       string
-	Cmd         string
-	DirectCmd   bool
-	ExtraEnv    []string
+	Program       string
+	ProgramArgs   []string
+	Dir           string
+	Title         string
+	Cmd           string
+	DirectCmd     bool
+	ExtraEnv      []string
+	BotID         string
+	OwnerBotID    string
+	ManagedHidden bool
 }
 
 func (o KernelTerminalSpawnOpts) toInternal() terminalSpawnOpts {
 	return terminalSpawnOpts{
-		program:     o.Program,
-		programArgs: append([]string(nil), o.ProgramArgs...),
-		Dir:         o.Dir,
-		Title:       o.Title,
-		Cmd:         o.Cmd,
-		DirectCmd:   o.DirectCmd,
-		ExtraEnv:    append([]string(nil), o.ExtraEnv...),
+		program:       o.Program,
+		programArgs:   append([]string(nil), o.ProgramArgs...),
+		Dir:           o.Dir,
+		Title:         o.Title,
+		Cmd:           o.Cmd,
+		DirectCmd:     o.DirectCmd,
+		ExtraEnv:      append([]string(nil), o.ExtraEnv...),
+		BotID:         strings.TrimSpace(o.BotID),
+		OwnerBotID:    strings.TrimSpace(o.OwnerBotID),
+		ManagedHidden: o.ManagedHidden,
 	}
 }
 
@@ -104,6 +110,21 @@ func (k *Kernel) SplitPane(opts KernelSplitOptions) (KernelPaneInfo, error) {
 		spawnOpts.Dir = spawnDir
 	}
 	tab := targetPane.tab
+	if opts.TermOpts.ManagedHidden {
+		p := m.newPaneWithOptsLocked(ws, tab, kind, spawnOpts)
+		tab.Hidden = append(tab.Hidden, &HiddenPane{
+			PaneID:       p.ID,
+			Kind:         p.Kind,
+			GroupManaged: true,
+			Siblings:     []int{targetPane.ID},
+			Axis:         axis,
+			Ratio:        ratio,
+		})
+		info := k.paneInfoRLocked(ws, p, true)
+		m.mu.Unlock()
+		m.emitChange()
+		return info, nil
+	}
 	prevActive := tab.ActivePaneID
 	p := m.splitPaneWithOptsLocked(ws, targetPane, axis, kind, ratio, opts.Before, spawnOpts)
 	if opts.Focus != nil && !*opts.Focus {
@@ -152,7 +173,30 @@ func (k *Kernel) EnsureTerminalPaneForExec(target string, create bool) (KernelEx
 			m.mu.Unlock()
 			return KernelExecPaneResult{}, appport.NewError(appport.CodeNotFound, "no active workspace")
 		}
-		p = ws.FindPaneByKindAny(PaneTerminal)
+		p = nil
+		if ws.WorkspaceTab != nil {
+			for _, cand := range ws.WorkspaceTab.allPaneIDs() {
+				cp := ws.Panes[cand]
+				if cp != nil && cp.Kind == PaneTerminal && cp.OwnerBotID == "" && cp.OwnerGroupID == "" {
+					p = cp
+					break
+				}
+			}
+		}
+		if p == nil {
+			for _, tab := range ws.tabs {
+				for _, cand := range tab.allPaneIDs() {
+					cp := ws.Panes[cand]
+					if cp != nil && cp.Kind == PaneTerminal && cp.OwnerBotID == "" && cp.OwnerGroupID == "" {
+						p = cp
+						break
+					}
+				}
+				if p != nil {
+					break
+				}
+			}
+		}
 		if p == nil && create {
 			p = m.splitPaneLocked(ws, ws.ActivePane(), SplitHorizontal, PaneTerminal, 0.50)
 			created = true

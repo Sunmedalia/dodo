@@ -80,6 +80,9 @@ func isExternalStateStale(p appport.PaneInfo) bool {
 }
 
 func isExternalAgentRunning(p appport.PaneInfo) bool {
+	if p.OwnerBotID != "" || canonicalKind(p.Kind) == "bot" {
+		return false
+	}
 	if isExternalStateStale(p) {
 		return false
 	}
@@ -88,7 +91,7 @@ func isExternalAgentRunning(p appport.PaneInfo) bool {
 }
 
 func isPaneWaitingApproval(p appport.PaneInfo) bool {
-	if p.Exited {
+	if p.Exited || p.OwnerBotID != "" || canonicalKind(p.Kind) == "bot" {
 		return false
 	}
 	if p.PendingPermissions > 0 || p.Blocked {
@@ -111,7 +114,7 @@ func paneApprovalCount(p appport.PaneInfo) int {
 }
 
 func isPaneTurnActive(p appport.PaneInfo) bool {
-	if p.Exited {
+	if p.Exited || p.OwnerBotID != "" || canonicalKind(p.Kind) == "bot" {
 		return false
 	}
 	return isExternalAgentRunning(p)
@@ -125,7 +128,7 @@ func isPaneRunning(p appport.PaneInfo) bool {
 }
 
 func isPaneError(p appport.PaneInfo) bool {
-	if p.Exited {
+	if p.Exited || p.OwnerBotID != "" || canonicalKind(p.Kind) == "bot" {
 		return false
 	}
 	if isExternalStateStale(p) {
@@ -164,7 +167,7 @@ func (m *WorkbenchModel) syncAttentionAndNotify() {
 	activeTab := m.store.ActiveTab()
 
 	for _, p := range m.store.Snapshot.Panes {
-		if p.UID == "" {
+		if p.UID == "" || p.OwnerBotID != "" || canonicalKind(p.Kind) == "bot" {
 			continue
 		}
 		alive[p.UID] = struct{}{}
@@ -276,6 +279,13 @@ func (m *WorkbenchModel) clearUnreadDone(uid string) {
 	if m != nil && uid != "" {
 		delete(m.unreadDone, uid)
 		delete(m.attention.doneMeta, uid)
+		if info := m.lookupPaneInfo(uid); info != nil && canonicalKind(info.Kind) == "bot" {
+			for k := range m.botUnread {
+				if m.paneMatchesBotID(*info, k) {
+					delete(m.botUnread, k)
+				}
+			}
+		}
 	}
 }
 
@@ -347,6 +357,9 @@ func (m *WorkbenchModel) globalLiveCounts() (perms, running, done, reviews int) 
 		reviews += ws.PendingReviews
 	}
 	for _, p := range m.store.Snapshot.Panes {
+		if p.OwnerBotID != "" || canonicalKind(p.Kind) == "bot" {
+			continue
+		}
 		perms += paneApprovalCount(p)
 		if isPaneRunning(p) {
 			running++
@@ -448,7 +461,7 @@ func (m *WorkbenchModel) handleExternalAgentEvent(ev appport.EventEnvelope) {
 	m.attention.lastExternalCompletedMs[ev.PaneUID] = ts
 
 	p := m.lookupPaneInfo(ev.PaneUID)
-	if p == nil || p.Exited {
+	if p == nil || p.Exited || p.OwnerBotID != "" || canonicalKind(p.Kind) == "bot" {
 		return
 	}
 	if m.unreadDone == nil {
@@ -504,5 +517,8 @@ func (m *WorkbenchModel) handleExternalAgentEvent(ev appport.EventEnvelope) {
 }
 
 func isAgentOrExternalAgentPane(p appport.PaneInfo) bool {
+	if p.OwnerBotID != "" || canonicalKind(p.Kind) == "bot" {
+		return false
+	}
 	return strings.TrimSpace(p.ExternalAgent) != ""
 }

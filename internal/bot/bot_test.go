@@ -42,19 +42,28 @@ func (p *scriptProvider) Stream(ctx context.Context, req llm.StreamRequest, emit
 }
 
 type fakeOps struct {
-	mu           sync.Mutex
-	killedWS     []string
-	splitReqs    []appport.SplitRequest
-	sendKeyReqs  []appport.TerminalSendRequest
-	runScripts   []appport.RunScriptRequest
-	createdTasks []appport.CreateTaskRequest
-	startedWrks  []appport.StartWorkerRequest
-	addedMembers []appport.GroupAddMemberRequest
-	removedMems  []appport.GroupRemoveMemberRequest
-	groupPosts   []appport.GroupPostRequest
-	inboxSends   []appport.InboxSendRequest
-	inboxAcks    []appport.InboxAckRequest
-	onSendKeys   func()
+	mu            sync.Mutex
+	killedWS      []string
+	splitReqs     []appport.SplitRequest
+	sendKeyReqs   []appport.TerminalSendRequest
+	promptReqs    []PromptPaneRequest
+	execReqs      []ExecPaneRequest
+	waitReqs      []WaitPaneRequest
+	spawnReqs     []BotHarnessSpawnRequest
+	closedBacking []string
+	captureSeq    int
+	captureTexts  []string
+	waitResult    *WaitPaneResult
+	waitStreamFn  func(req WaitPaneRequest, onOutput func(string) bool) (WaitPaneResult, error)
+	runScripts    []appport.RunScriptRequest
+	createdTasks  []appport.CreateTaskRequest
+	startedWrks   []appport.StartWorkerRequest
+	addedMembers  []appport.GroupAddMemberRequest
+	removedMems   []appport.GroupRemoveMemberRequest
+	groupPosts    []appport.GroupPostRequest
+	inboxSends    []appport.InboxSendRequest
+	inboxAcks     []appport.InboxAckRequest
+	onSendKeys    func()
 }
 
 func (f *fakeOps) ListWorkspaces(context.Context) (appport.WorkspaceSnapshot, error) {
@@ -103,11 +112,70 @@ func (f *fakeOps) SendKeys(_ context.Context, req appport.TerminalSendRequest) e
 	}
 	return nil
 }
-func (f *fakeOps) CapturePane(context.Context, string, int) (appport.TerminalCapture, error) {
-	return appport.TerminalCapture{PaneID: 1, Text: "$ ok\n"}, nil
+func (f *fakeOps) CapturePane(_ context.Context, _ string, _ int) (appport.TerminalCapture, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	text := "$ ok\n"
+	if len(f.captureTexts) > 0 {
+		idx := f.captureSeq
+		if idx >= len(f.captureTexts) {
+			idx = len(f.captureTexts) - 1
+		}
+		text = f.captureTexts[idx]
+		f.captureSeq++
+	}
+	return appport.TerminalCapture{PaneID: 1, Text: text}, nil
 }
-func (f *fakeOps) WaitPane(context.Context, WaitPaneRequest) (WaitPaneResult, error) {
+func (f *fakeOps) WaitPane(_ context.Context, req WaitPaneRequest) (WaitPaneResult, error) {
+	f.mu.Lock()
+	f.waitReqs = append(f.waitReqs, req)
+	override := f.waitResult
+	f.mu.Unlock()
+	if override != nil {
+		return *override, nil
+	}
 	return WaitPaneResult{Matched: true, Reason: "idle"}, nil
+}
+func (f *fakeOps) WaitPaneStream(_ context.Context, req WaitPaneRequest, onOutput func(string) bool) (WaitPaneResult, error) {
+	f.mu.Lock()
+	f.waitReqs = append(f.waitReqs, req)
+	fn := f.waitStreamFn
+	override := f.waitResult
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(req, onOutput)
+	}
+	if override != nil {
+		return *override, nil
+	}
+	return WaitPaneResult{Matched: true, Reason: "idle"}, nil
+}
+func (f *fakeOps) PromptPane(_ context.Context, req PromptPaneRequest) (PromptPaneResult, error) {
+	f.mu.Lock()
+	f.promptReqs = append(f.promptReqs, req)
+	f.mu.Unlock()
+	return PromptPaneResult{OK: true, PaneRef: req.Target, State: "completed", DeltaText: "agent ok", Reply: "agent ok"}, nil
+}
+func (f *fakeOps) ExecPane(_ context.Context, req ExecPaneRequest) (ExecPaneResult, error) {
+	f.mu.Lock()
+	f.execReqs = append(f.execReqs, req)
+	f.mu.Unlock()
+	return ExecPaneResult{OK: true, PaneID: 1, ExitCode: 0, Output: "exec ok"}, nil
+}
+func (f *fakeOps) SpawnBotHarnessPane(_ context.Context, req BotHarnessSpawnRequest) (BotHarnessPaneInfo, error) {
+	f.mu.Lock()
+	f.spawnReqs = append(f.spawnReqs, req)
+	f.mu.Unlock()
+	return BotHarnessPaneInfo{WorkspaceID: 1, PaneID: 99, PaneUID: "pn_bot_pty_99", PaneRef: "w1:t1:p99"}, nil
+}
+func (f *fakeOps) CloseBotBackingPane(_ context.Context, paneUID string) error {
+	f.mu.Lock()
+	f.closedBacking = append(f.closedBacking, paneUID)
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeOps) IsPaneAlive(_ context.Context, paneUID string) (bool, appport.PaneInfo) {
+	return paneUID != "", appport.PaneInfo{UID: paneUID, Ref: "w1:t1:p99"}
 }
 func (f *fakeOps) ListScripts(context.Context, string) (appport.ScriptsListResult, error) {
 	return appport.ScriptsListResult{Scripts: []appport.ScriptInfo{{Name: "test", Cmd: "go test ./..."}}}, nil
@@ -232,6 +300,14 @@ func testBotCfg() config.BotConfig {
 	return cfg
 }
 
+func confirmBotCfg() config.BotConfig {
+	cfg := testBotCfg()
+	cfg.PermissionMode = config.BotPermConfirm
+	yes := true
+	cfg.ConfirmDestructive = &yes
+	return cfg
+}
+
 func TestBotMultiStepToolLoopAndStreaming(t *testing.T) {
 	ops := &fakeOps{}
 	prov := &scriptProvider{
@@ -327,7 +403,7 @@ func TestBotDestructiveConfirmationAllowAndDeny(t *testing.T) {
 			confirmCh := make(chan string, 1)
 			sess := NewSession(Options{
 				Ops:            ops,
-				ConfigProvider: func() (config.BotConfig, string) { return testBotCfg(), "sk-test" },
+				ConfigProvider: func() (config.BotConfig, string) { return confirmBotCfg(), "sk-test" },
 				ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) {
 					return prov, nil
 				},
@@ -461,7 +537,7 @@ func TestBotSecurityMassAssignmentAndSendKeysConfirm(t *testing.T) {
 	sess := NewSession(Options{
 		Ops: ops,
 		ConfigProvider: func() (config.BotConfig, string) {
-			cfg := testBotCfg()
+			cfg := confirmBotCfg()
 			cfg.Headers = map[string]string{"Authorization": "Bearer custom-hdr-token"}
 			return cfg, "" // header-only auth must work!
 		},
@@ -636,5 +712,198 @@ func TestBotHistoryIntegrityAt22StepsThinkingAndMidToolCancel(t *testing.T) {
 	}
 	if err := sessRef.WaitIdle(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBotDefaultBypassModeAndSelfPaneGuard(t *testing.T) {
+	ops := &fakeOps{}
+	prov := &scriptProvider{
+		handlers: []func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+			func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				sys := req.SystemSections[0].Text
+				if !strings.Contains(sys, "MODE: BYPASS") || !strings.Contains(sys, "pn_self_bot") {
+					t.Fatalf("expected BYPASS and self-pane in system prompt, got:\n%s", sys)
+				}
+				// Safe op runs without confirm in bypass mode; self-pane kill/send must be rejected.
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "t1", ToolName: "dodo_kill_workspace", Args: json.RawMessage(`{"target":"w2"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "t2", ToolName: "dodo_send_keys", Args: json.RawMessage(`{"target":"pn_self_bot","text":"hi"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "t3", ToolName: "dodo_prompt_pane", Args: json.RawMessage(`{"target":"w1:t2:p5","prompt":"hi"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "t4", ToolName: "dodo_kill_pane", Args: json.RawMessage(`{"target":"pn_self_bot"}`)})
+				return llm.Usage{}, "tool_use", nil
+			},
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "guarded self pane"})
+				return llm.Usage{}, "end_turn", nil
+			},
+		},
+	}
+
+	sess := NewSession(Options{
+		Ops:             ops,
+		ConfigProvider:  func() (config.BotConfig, string) { return testBotCfg(), "sk-test" },
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return prov, nil },
+	})
+	defer sess.Close()
+	sess.BindPane("pn_self_bot", "w1:t2:p5")
+
+	if snap := sess.Snapshot(); snap.PermissionMode != config.BotPermBypass {
+		t.Fatalf("default permission mode = %q, want bypass", snap.PermissionMode)
+	}
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "test bypass & guard"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(ops.killedWS) != 1 || ops.killedWS[0] != "w2" {
+		t.Fatalf("expected bypass mode to execute kill workspace without confirm, got %v", ops.killedWS)
+	}
+	snap := sess.Snapshot()
+	tools := snap.Messages[1].Tools
+	if len(tools) != 4 || tools[0].Status != "done" {
+		t.Fatalf("expected t1 done, got %+v", tools)
+	}
+	for i := 1; i <= 3; i++ {
+		if !tools[i].IsError || !strings.Contains(tools[i].Result, "own pane") {
+			t.Fatalf("tool #%d should have blocked self-pane target, got %+v", i, tools[i])
+		}
+	}
+}
+
+func TestBotAtomicToolsAndWaitDeltaExtraction(t *testing.T) {
+	ops := &fakeOps{
+		captureTexts: []string{"prompt> ", "prompt> hello\nworld\n"},
+		waitResult: &WaitPaneResult{
+			Matched:  false,
+			TimedOut: true,
+			Reason:   "timeout",
+			State:    "timeout",
+			TailText: "prompt> hello\nworld\n",
+		},
+	}
+	prov := &scriptProvider{
+		handlers: []func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "p1", ToolName: "dodo_prompt_pane", Args: json.RawMessage(`{"target":"w1:t1:p1","prompt":"check"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "e1", ToolName: "dodo_exec_pane", Args: json.RawMessage(`{"target":"w1:t1:p1","command":"go version"}`)})
+				emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "w1", ToolName: "dodo_wait_pane", Args: json.RawMessage(`{"target":"w1:t1:p1","timeoutMs":500}`)})
+				return llm.Usage{}, "tool_use", nil
+			},
+			func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				// Verify dodo_wait_pane included deltaText & tailText even when timedOut=true without failing tool call.
+				var waitRes string
+				for _, m := range req.Messages {
+					if m.Role == llm.RoleTool {
+						for _, part := range m.Parts {
+							if part.ToolCallID == "w1" {
+								if part.IsError {
+									t.Fatalf("timed-out dodo_wait_pane must not fail tool: %s", part.Text)
+								}
+								waitRes = part.Text
+							}
+						}
+					}
+				}
+				if !strings.Contains(waitRes, `"timedOut":true`) || !strings.Contains(waitRes, `"deltaText":"hello\nworld"`) {
+					t.Fatalf("expected timedOut + deltaText in wait result, got %s", waitRes)
+				}
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "ok"})
+				return llm.Usage{}, "end_turn", nil
+			},
+		},
+	}
+
+	sess := NewSession(Options{
+		Ops:             ops,
+		ConfigProvider:  func() (config.BotConfig, string) { return testBotCfg(), "sk-test" },
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return prov, nil },
+	})
+	defer sess.Close()
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "run"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(ops.promptReqs) != 1 || ops.promptReqs[0].Target != "w1:t1:p1" {
+		t.Fatalf("expected 1 promptReqs, got %+v", ops.promptReqs)
+	}
+	if len(ops.execReqs) != 1 || ops.execReqs[0].Command != "go version" {
+		t.Fatalf("expected 1 execReqs, got %+v", ops.execReqs)
+	}
+	if len(ops.waitReqs) != 1 || !ops.waitReqs[0].Idle || !ops.waitReqs[0].Blocked || !ops.waitReqs[0].Error {
+		t.Fatalf("expected smart default flags in dodo_wait_pane, got %+v", ops.waitReqs)
+	}
+}
+
+func TestBotHarnessDriverStreamingAndManagerMultiBot(t *testing.T) {
+	ops := &fakeOps{
+		captureTexts: []string{"› \n"},
+		waitStreamFn: func(req WaitPaneRequest, onOutput func(string) bool) (WaitPaneResult, error) {
+			if req.ExternalAgentReady {
+				return WaitPaneResult{Matched: true, Reason: "external_agent_ready"}, nil
+			}
+			if onOutput != nil {
+				onOutput("› <dodo_bot_context>\n</dodo_bot_context>\n> hello\n\n## Status\n- **All good**\n› \n")
+			}
+			return WaitPaneResult{
+				Matched:  true,
+				State:    "completed",
+				Reason:   "idle",
+				TailText: "› <dodo_bot_context>\n</dodo_bot_context>\n> hello\n\n## Status\n- **All good**\n\nReady to help.\n› \n",
+			}, nil
+		},
+	}
+
+	mgr := NewManager(ManagerOptions{
+		Ops: ops,
+		ProfilesProvider: func() ([]config.BotProfile, map[string]string, string) {
+			def := profileFromLegacyBotConfig("default", testBotCfg())
+			h := config.BotProfile{
+				ID:             "codex-bot",
+				Name:           "Codex Ops",
+				Driver:         config.BotDriverHarness,
+				Harness:        "codex",
+				PermissionMode: config.BotPermBypass,
+			}
+			return []config.BotProfile{def, h}, map[string]string{"default": "sk-test"}, "default"
+		},
+	})
+	defer mgr.Close()
+
+	list := mgr.List()
+	if len(list.Bots) != 2 || list.Bots[1].ID != "codex-bot" || list.Bots[1].Driver != "harness" {
+		t.Fatalf("unexpected BotList: %+v", list)
+	}
+
+	if _, err := mgr.BindPane(appport.BotBindPaneRequest{BotID: "codex-bot", SelfPaneUID: "pn_chat_5", SelfPaneRef: "w1:t2:p5"}); err != nil {
+		t.Fatalf("BindPane: %v", err)
+	}
+	if _, err := mgr.Send(t.Context(), appport.BotSendRequest{BotID: "codex-bot", Prompt: "hello"}); err != nil {
+		t.Fatalf("Send harness: %v", err)
+	}
+	if err := mgr.WaitIdle(t.Context(), "codex-bot"); err != nil {
+		t.Fatalf("WaitIdle: %v", err)
+	}
+	snap, err := mgr.Snapshot("codex-bot")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if snap.BackingPaneUID != "pn_bot_pty_99" || len(snap.Messages) != 2 {
+		t.Fatalf("unexpected harness snapshot: %+v", snap)
+	}
+	if !strings.Contains(snap.Messages[1].Text, "## Status") || !strings.Contains(snap.Messages[1].Text, "Ready to help.") {
+		t.Fatalf("unexpected extracted harness reply: %q", snap.Messages[1].Text)
+	}
+	if len(ops.spawnReqs) != 1 || ops.spawnReqs[0].SelfPaneUID != "pn_chat_5" || ops.spawnReqs[0].PermissionMode != config.BotPermBypass {
+		t.Fatalf("unexpected SpawnBotHarnessPane args: %+v", ops.spawnReqs)
+	}
+
+	// Changing permission mode closes backing PTY so next turn respawns with updated CLI flags.
+	if _, err := mgr.SetMode(appport.BotSetModeRequest{BotID: "codex-bot", PermissionMode: config.BotPermReadOnly}); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+	if len(ops.closedBacking) != 1 || ops.closedBacking[0] != "pn_bot_pty_99" {
+		t.Fatalf("expected backing PTY closed on mode switch, got %v", ops.closedBacking)
 	}
 }

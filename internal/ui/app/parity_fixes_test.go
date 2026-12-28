@@ -463,12 +463,13 @@ func TestCrossDomainFixesAgentConfigThemeDedupInboxGroupFormAndTerminalNotify(t 
 		t.Fatalf("expected Config pane to receive section:hooks, got %+v", cfgRec)
 	}
 
-	// 2. HostAction open_bot opens the Dodo Bot modal overlay.
-	m.handlePaneHostAction(pane.HostAction{Kind: "open_bot"})
-	if m.ActiveOverlay() != "bot" {
-		t.Fatalf("expected open_bot HostAction to open bot overlay, got %q", m.ActiveOverlay())
+	// 2. HostAction open_bot launches or focuses a Bot pane tab rather than opening a modal overlay.
+	if cmd := m.handlePaneHostAction(pane.HostAction{Kind: "open_bot"}); cmd == nil {
+		t.Fatal("expected open_bot HostAction to return a pane-open command")
 	}
-	m.closeOverlay()
+	if m.ActiveOverlay() != "" {
+		t.Fatalf("expected open_bot HostAction not to open a modal overlay, got %q", m.ActiveOverlay())
+	}
 
 	// 3. ctx.ApplyTheme from Config pane is the single themeName persistence path.
 	var themeCmds []runtime.Cmd

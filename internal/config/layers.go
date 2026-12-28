@@ -88,11 +88,12 @@ func LoadWithOptions(opts LoadOptions) (Config, error) {
 
 	// Load optional 0600 Bot API key sidecar.
 	if c.FilePath != "" {
-		botKey, berr := LoadBotAPIKey(c.FilePath)
+		botKeys, berr := LoadBotAPIKeys(c.FilePath)
 		if berr != nil {
 			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring %s: %v", filepath.Base(BotSecretPath(c.FilePath)), berr))
 		} else {
-			c.BotAPIKey = botKey
+			c.BotAPIKeys = botKeys
+			c.BotAPIKey = botKeys[DefaultBotID]
 		}
 	}
 
@@ -237,7 +238,7 @@ var (
 		"$schema", "userName", "activityIcons", "mouseCapture", "sidebarShowPanes", "sidebarLayout", "desktopNotifications", "trustedFolders",
 		"shell", "shellArgs", "shellIntegration", "terminalScrollback", "terminalNotificationsInbox",
 		"sessionRestore", "windowSizePolicy", "multiClientMode", "clientMode", "extraPaths", "tools", "theme",
-		"keybindings", "worktree", "scripts", "agents", "hooks", "groupPresets", "agentReview", "bot",
+		"keybindings", "worktree", "scripts", "agents", "hooks", "groupPresets", "agentReview", "bot", "bots",
 	}
 	untrustedTopAllowlist = []string{
 		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "sidebarLayout", "desktopNotifications", "terminalScrollback",
@@ -255,8 +256,10 @@ var (
 		"autoSaveOnReject", "autoAttachContext", "defaultViewMode",
 	}
 	botCanonicalKeys = []string{
-		"enabled", "kind", "baseURL", "apiKeyEnv", "model", "headers",
+		"id", "name", "enabled", "driver", "permissionMode", "systemPrompt",
+		"kind", "baseURL", "apiKeyEnv", "model", "headers",
 		"allowInsecureHTTP", "maxSteps", "timeoutSec", "confirmDestructive",
+		"harness", "reasoningEffort", "extraArgs", "workspace",
 	}
 	acpAgentCanonicalKeys = []string{
 		"name", "command", "args", "env", "initTimeoutSec", "permissionTimeoutSec",

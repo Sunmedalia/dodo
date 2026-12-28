@@ -29,6 +29,8 @@ type Pane struct {
 	Kind         PaneKind
 	GroupID      string // optional active group ID for PaneGroup
 	OwnerGroupID string // group ID that spawned this member pane (used for persistent Hide button)
+	BotID        string // bound Bot profile ID for PaneBot
+	OwnerBotID   string // Bot ID that owns this managed backing PTY when Kind == PaneTerminal
 	CustomTitle  string // optional user-assigned pane title (empty = auto)
 	Files        *FilesController
 	tab          *WorkspaceTab

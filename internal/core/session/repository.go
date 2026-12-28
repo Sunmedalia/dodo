@@ -80,8 +80,10 @@ type RawReader interface {
 func normalizeLegacyPaneKind(raw string) (string, bool) {
 	k := strings.ToLower(strings.TrimSpace(raw))
 	switch k {
-	case "", "agent", "terminal", "files", "diff", "config", "inbox", "group":
+	case "", "agent", "terminal", "files", "diff", "config", "inbox", "group", "bot":
 		return k, true
+	case "bots":
+		return "bot", true
 	case "shell", "term":
 		return "terminal", true
 	case "chat", "ai":

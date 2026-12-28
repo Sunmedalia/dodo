@@ -60,6 +60,8 @@ type KernelPaneInfo struct {
 	BlockSummary           string
 	GroupID                string
 	OwnerGroupID           string
+	BotID                  string
+	OwnerBotID             string
 	State                  string
 	ShellIdle              bool
 	ActiveTermTab          int
@@ -478,6 +480,8 @@ func (k *Kernel) paneInfoRLocked(ws *Workspace, p *Pane, withMetaSnap bool) Kern
 		Kind:           p.Kind,
 		GroupID:        p.GroupID,
 		OwnerGroupID:   p.OwnerGroupID,
+		BotID:          p.BotID,
+		OwnerBotID:     p.OwnerBotID,
 		HasCustomTitle: strings.TrimSpace(p.CustomTitle) != "",
 		Focused:        ws.ID == k.m.activeWSID && ws.WorkspaceTab == p.tab && ws.ActivePaneID == p.ID,
 		Zoomed:         p.tab != nil && p.tab.ZoomedPaneID == p.ID,
@@ -605,6 +609,9 @@ func (k *Kernel) paneInfoRLocked(ws *Workspace, p *Pane, withMetaSnap bool) Kern
 	case PaneGroup:
 		info.Title = "Group"
 		info.GroupID = p.GroupID
+	case PaneBot:
+		info.Title = "Bot"
+		info.BotID = p.BotID
 	}
 	if ct := strings.TrimSpace(p.CustomTitle); ct != "" {
 		info.Title = ct

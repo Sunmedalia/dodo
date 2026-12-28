@@ -26,16 +26,19 @@ type ProviderFactory func(cfg config.BotConfig, apiKey string) (llm.Provider, er
 
 // Options configures a Dodo Bot Session.
 type Options struct {
+	BotID           string
 	Ops             WorkbenchOps
-	ConfigProvider  func() (config.BotConfig, string) // returns (BotConfig, storedSecretKey)
-	ProviderFactory ProviderFactory                   // optional override for tests
-	OnEvent         func(Event)                       // optional event callback
+	ProfileProvider func() (config.BotProfile, string) // optional: returns active BotProfile + stored key
+	ConfigProvider  func() (config.BotConfig, string)  // legacy fallback when ProfileProvider is nil
+	ProviderFactory ProviderFactory                    // optional override for tests
+	OnEvent         func(Event)                        // optional event callback
 }
 
-// Session manages a single persistent Dodo Operator Bot conversation.
+// Session manages a single persistent Dodo Operator Bot conversation (LLM or Harness).
 type Session struct {
+	botID           string
 	ops             WorkbenchOps
-	cfgProvider     func() (config.BotConfig, string)
+	profProvider    func() (config.BotProfile, string)
 	providerFactory ProviderFactory
 	onEvent         func(Event)
 
@@ -44,39 +47,57 @@ type Session struct {
 
 	idSeq atomic.Uint64
 
-	mu             sync.Mutex
-	messages       []appport.BotMessage
-	llmHistory     []llm.Message
-	busy           bool
-	lastError      string
-	revision       uint64
-	cancelTurn     context.CancelFunc
-	turnDone       chan struct{}
-	pendingConfirm *appport.BotPendingConfirm
-	confirmCh      chan bool
-	closed         bool
+	mu              sync.Mutex
+	messages        []appport.BotMessage
+	llmHistory      []llm.Message
+	busy            bool
+	lastError       string
+	revision        uint64
+	permissionMode  string // "" means inherit from profile.EffectivePermissionMode() (default bypass)
+	selfPaneUID     string
+	selfPaneRef     string
+	backingPaneUID  string
+	backingPaneRef  string
+	backingPrompted bool
+	cancelTurn      context.CancelFunc
+	turnDone        chan struct{}
+	pendingConfirm  *appport.BotPendingConfirm
+	confirmCh       chan bool
+	closed          bool
 }
 
 // NewSession creates a lightweight Dodo Operator Bot session backed by ops.
 func NewSession(opts Options) *Session {
+	profProvider := opts.ProfileProvider
+	if profProvider == nil {
+		if opts.ConfigProvider != nil {
+			profProvider = func() (config.BotProfile, string) {
+				cfg, key := opts.ConfigProvider()
+				return profileFromLegacyBotConfig(opts.BotID, cfg), key
+			}
+		} else {
+			profProvider = func() (config.BotProfile, string) {
+				return profileFromLegacyBotConfig(opts.BotID, config.DefaultBotConfig()), ""
+			}
+		}
+	}
 	s := &Session{
+		botID:           strings.TrimSpace(opts.BotID),
 		ops:             opts.Ops,
-		cfgProvider:     opts.ConfigProvider,
+		profProvider:    profProvider,
 		providerFactory: opts.ProviderFactory,
 		onEvent:         opts.OnEvent,
 		toolsByName:     make(map[string]botTool),
 	}
-	if s.cfgProvider == nil {
-		s.cfgProvider = func() (config.BotConfig, string) {
-			return config.DefaultBotConfig(), ""
-		}
+	if s.botID == "" {
+		s.botID = config.DefaultBotID
 	}
 	if s.providerFactory == nil {
 		s.providerFactory = defaultProviderFactory
 	}
 	if opts.Ops != nil {
-		all := make([]botTool, 0, 48)
-		all = append(all, registerMuxTools(opts.Ops)...)
+		all := make([]botTool, 0, 52)
+		all = append(all, registerMuxTools(opts.Ops, s.selfPane)...)
 		all = append(all, registerOrchTools(opts.Ops)...)
 		all = append(all, registerCollabTools(opts.Ops)...)
 		all = append(all, registerObserveTools(opts.Ops)...)
@@ -88,32 +109,124 @@ func NewSession(opts Options) *Session {
 	return s
 }
 
+func profileFromLegacyBotConfig(botID string, cfg config.BotConfig) config.BotProfile {
+	id := strings.TrimSpace(botID)
+	if id == "" {
+		id = config.DefaultBotID
+	}
+	return config.BotProfile{
+		ID:                 id,
+		Name:               "Dodo Bot",
+		Driver:             config.BotDriverLLM,
+		Enabled:            cfg.Enabled,
+		Kind:               cfg.Kind,
+		BaseURL:            cfg.BaseURL,
+		APIKeyEnv:          cfg.APIKeyEnv,
+		Model:              cfg.Model,
+		Headers:            cfg.Headers,
+		AllowInsecureHTTP:  cfg.AllowInsecureHTTP,
+		MaxSteps:           cfg.MaxSteps,
+		TimeoutSec:         cfg.TimeoutSec,
+		PermissionMode:     cfg.EffectivePermissionMode(),
+		ConfirmDestructive: cfg.ConfirmDestructive,
+	}
+}
+
+func (s *Session) selfPane() (string, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.selfPaneUID, s.selfPaneRef
+}
+
 func (s *Session) nextID(prefix string) string {
 	return fmt.Sprintf("%s_%d", prefix, s.idSeq.Add(1))
 }
 
 func (s *Session) emit(ev Event) {
-	if s != nil && s.onEvent != nil {
-		s.onEvent(ev)
+	if s == nil || s.onEvent == nil {
+		return
 	}
+	if ev.BotID == "" {
+		ev.BotID = s.botID
+	}
+	s.onEvent(ev)
 }
 
-func (s *Session) currentConfig() (config.BotConfig, string, string, bool) {
-	cfg, storedKey := s.cfgProvider()
+func (s *Session) currentProfile() (config.BotProfile, config.BotConfig, string, string, bool) {
+	prof, storedKey := s.profProvider()
+	if prof.ID == "" {
+		prof.ID = s.botID
+	}
+	if prof.Name == "" {
+		prof.Name = "Dodo Bot"
+	}
+	cfg := prof.ToBotConfig()
+	if prof.EffectiveDriver() == config.BotDriverHarness {
+		configured := prof.IsEnabled() && prof.EffectiveHarness() != ""
+		return prof, cfg, "", "harness", configured
+	}
 	key, keySrc := config.ResolveBotAPIKey(cfg, storedKey)
 	configured := cfg.IsEnabled() && strings.TrimSpace(cfg.Model) != "" && (key != "" || keySrc == "local" || keySrc == "headers")
-	return cfg, key, keySrc, configured
+	return prof, cfg, key, keySrc, configured
+}
+
+func (s *Session) effectivePermissionModeLocked(prof config.BotProfile) string {
+	if s.permissionMode != "" {
+		return config.NormalizeBotPermissionMode(s.permissionMode)
+	}
+	return prof.EffectivePermissionMode()
+}
+
+func resolveTurnPermissionMode(req appport.BotSendRequest, sessionMode string, prof config.BotProfile) string {
+	if raw := strings.TrimSpace(req.PermissionMode); raw != "" {
+		return config.NormalizeBotPermissionMode(raw)
+	}
+	if req.ReadOnly {
+		return config.BotPermReadOnly
+	}
+	if req.AutoApprove {
+		return config.BotPermBypass
+	}
+	if sessionMode != "" {
+		return config.NormalizeBotPermissionMode(sessionMode)
+	}
+	return prof.EffectivePermissionMode()
+}
+
+// Summary builds a lightweight sidebar/list summary without cloning all messages.
+func (s *Session) Summary(isDefault bool) appport.BotSummary {
+	prof, cfg, _, _, configured := s.currentProfile()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return appport.BotSummary{
+		ID:             prof.ID,
+		Name:           prof.Name,
+		Driver:         prof.EffectiveDriver(),
+		Harness:        prof.EffectiveHarness(),
+		Kind:           cfg.EffectiveKind(),
+		Model:          strings.TrimSpace(cfg.Model),
+		PermissionMode: s.effectivePermissionModeLocked(prof),
+		Enabled:        prof.IsEnabled(),
+		Configured:     configured,
+		Default:        isDefault,
+		Busy:           s.busy,
+		BackingPaneUID: s.backingPaneUID,
+		BackingPaneRef: s.backingPaneRef,
+		SelfPaneUID:    s.selfPaneUID,
+		SelfPaneRef:    s.selfPaneRef,
+		LastError:      s.lastError,
+	}
 }
 
 // Snapshot returns an immutable copy of the current Bot conversation state.
 func (s *Session) Snapshot() appport.BotSnapshot {
-	cfg, _, _, configured := s.currentConfig()
+	prof, cfg, _, _, configured := s.currentProfile()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.snapshotLocked(cfg, configured)
+	return s.snapshotLocked(prof, cfg, configured)
 }
 
-func (s *Session) snapshotLocked(cfg config.BotConfig, configured bool) appport.BotSnapshot {
+func (s *Session) snapshotLocked(prof config.BotProfile, cfg config.BotConfig, configured bool) appport.BotSnapshot {
 	msgs := make([]appport.BotMessage, len(s.messages))
 	for i, m := range s.messages {
 		cp := m
@@ -128,16 +241,73 @@ func (s *Session) snapshotLocked(cfg config.BotConfig, configured bool) appport.
 		pc = &cp
 	}
 	return appport.BotSnapshot{
+		BotID:          prof.ID,
+		Name:           prof.Name,
+		Driver:         prof.EffectiveDriver(),
+		Harness:        prof.EffectiveHarness(),
 		Configured:     configured,
-		Enabled:        cfg.IsEnabled(),
+		Enabled:        prof.IsEnabled(),
 		Kind:           cfg.EffectiveKind(),
 		Model:          strings.TrimSpace(cfg.Model),
+		PermissionMode: s.effectivePermissionModeLocked(prof),
 		Busy:           s.busy,
 		LastError:      s.lastError,
 		Revision:       s.revision,
+		SelfPaneUID:    s.selfPaneUID,
+		SelfPaneRef:    s.selfPaneRef,
+		BackingPaneUID: s.backingPaneUID,
+		BackingPaneRef: s.backingPaneRef,
 		Messages:       msgs,
 		PendingConfirm: pc,
 	}
+}
+
+// BindPane records the PaneBot UI pane coordinates presenting this session.
+func (s *Session) BindPane(uid, ref string) appport.BotActionResult {
+	s.mu.Lock()
+	changed := false
+	if uid = strings.TrimSpace(uid); uid != "" && uid != s.selfPaneUID {
+		s.selfPaneUID = uid
+		changed = true
+	}
+	if ref = strings.TrimSpace(ref); ref != "" && ref != s.selfPaneRef {
+		s.selfPaneRef = ref
+		changed = true
+	}
+	if changed {
+		s.revision++
+	}
+	s.mu.Unlock()
+	if changed {
+		s.emit(Event{Type: "bot.updated", Detail: "bind_pane"})
+	}
+	snap := s.Snapshot()
+	return appport.BotActionResult{OK: true, Busy: snap.Busy, Message: "bound", Snapshot: &snap}
+}
+
+// SetPermissionMode updates the session's active permission mode (bypass/confirm/read-only).
+func (s *Session) SetPermissionMode(mode string) appport.BotActionResult {
+	norm := config.NormalizeBotPermissionMode(mode)
+	var closeUID string
+	s.mu.Lock()
+	prev := s.permissionMode
+	s.permissionMode = norm
+	if prev != norm {
+		s.revision++
+		if !s.busy && s.backingPaneUID != "" {
+			closeUID = s.backingPaneUID
+			s.backingPaneUID = ""
+			s.backingPaneRef = ""
+			s.backingPrompted = false
+		}
+	}
+	s.mu.Unlock()
+	if closeUID != "" && s.ops != nil {
+		_ = s.ops.CloseBotBackingPane(context.Background(), closeUID)
+	}
+	s.emit(Event{Type: "bot.updated", Detail: "mode:" + norm})
+	snap := s.Snapshot()
+	return appport.BotActionResult{OK: true, Busy: snap.Busy, Message: norm, Snapshot: &snap}
 }
 
 // Send starts a Bot operator turn asynchronously and returns the updated snapshot.
@@ -149,23 +319,33 @@ func (s *Session) Send(ctx context.Context, req appport.BotSendRequest) (appport
 	if s.ops == nil {
 		return appport.BotActionResult{}, appport.NewError(appport.CodeUnavailable, "workbench operations unavailable")
 	}
-	cfg, apiKey, keySrc, configured := s.currentConfig()
-	if !cfg.IsEnabled() {
-		return appport.BotActionResult{}, appport.NewError(appport.CodeUnavailable, "Dodo Bot is disabled in settings")
+	prof, cfg, apiKey, keySrc, configured := s.currentProfile()
+	if !prof.IsEnabled() {
+		return appport.BotActionResult{}, appport.NewError(appport.CodeUnavailable, fmt.Sprintf("Bot %q is disabled in settings", prof.Name))
 	}
-	if strings.TrimSpace(cfg.Model) == "" {
-		return appport.BotActionResult{}, appport.NewError(appport.CodeUnavailable, "Dodo Bot model is not configured (open Settings -> Bot or set bot.model in config.json)")
-	}
-	if apiKey == "" && keySrc != "local" && keySrc != "headers" {
-		envName := cfg.APIKeyEnv
-		if envName == "" {
-			envName = config.DefaultBotAPIKeyEnv(cfg.EffectiveKind())
+
+	driver := prof.EffectiveDriver()
+	var provider llm.Provider
+	if driver == config.BotDriverHarness {
+		if prof.EffectiveHarness() == "" {
+			return appport.BotActionResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("Bot %q has driver=harness but no harness selected", prof.Name))
 		}
-		return appport.BotActionResult{}, appport.NewError(appport.CodeUnavailable, fmt.Sprintf("Dodo Bot API key missing (run 'dodo config bot-key set' or set %s)", envName))
-	}
-	provider, err := s.providerFactory(cfg, apiKey)
-	if err != nil {
-		return appport.BotActionResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("init bot provider: %v", err))
+	} else {
+		if strings.TrimSpace(cfg.Model) == "" {
+			return appport.BotActionResult{}, appport.NewError(appport.CodeUnavailable, "Dodo Bot model is not configured (open Settings -> Bot or set bot.model in config.json)")
+		}
+		if apiKey == "" && keySrc != "local" && keySrc != "headers" {
+			envName := cfg.APIKeyEnv
+			if envName == "" {
+				envName = config.DefaultBotAPIKeyEnv(cfg.EffectiveKind())
+			}
+			return appport.BotActionResult{}, appport.NewError(appport.CodeUnavailable, fmt.Sprintf("Dodo Bot API key missing (run 'dodo config bot-key set' or set %s)", envName))
+		}
+		var err error
+		provider, err = s.providerFactory(cfg, apiKey)
+		if err != nil {
+			return appport.BotActionResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("init bot provider: %v", err))
+		}
 	}
 
 	s.mu.Lock()
@@ -177,9 +357,14 @@ func (s *Session) Send(ctx context.Context, req appport.BotSendRequest) (appport
 		s.mu.Unlock()
 		return appport.BotActionResult{}, appport.NewError(appport.CodeBusy, "Dodo Bot is already running a turn; cancel or wait first")
 	}
+	if uid := strings.TrimSpace(req.SelfPaneUID); uid != "" {
+		s.selfPaneUID = uid
+	}
+	if ref := strings.TrimSpace(req.SelfPaneRef); ref != "" {
+		s.selfPaneRef = ref
+	}
+	turnMode := resolveTurnPermissionMode(req, s.permissionMode, prof)
 	turnCtx, cancel := context.WithCancel(context.Background())
-	// Honor caller context cancellation ONLY if caller cancels before launch completes?
-	// No: BotSend returns immediately (async turn), so turnCtx must outlive the RPC request.
 	_ = ctx
 	done := make(chan struct{})
 	s.busy = true
@@ -205,19 +390,25 @@ func (s *Session) Send(ctx context.Context, req appport.BotSendRequest) (appport
 	}
 	s.messages = append(s.messages, userMsg, assistMsg)
 	s.trimMessagesLocked()
-	s.llmHistory = append(s.llmHistory, llm.Message{
-		Role:  llm.RoleUser,
-		Parts: []llm.ContentPart{{Type: "text", Text: prompt}},
-	})
-	s.trimHistoryLocked()
+	if driver == config.BotDriverLLM {
+		s.llmHistory = append(s.llmHistory, llm.Message{
+			Role:  llm.RoleUser,
+			Parts: []llm.ContentPart{{Type: "text", Text: prompt}},
+		})
+		s.trimHistoryLocked()
+	}
 	s.revision++
-	snap := s.snapshotLocked(cfg, configured)
+	snap := s.snapshotLocked(prof, cfg, configured)
 	assistID := assistMsg.ID
 	s.mu.Unlock()
 
 	s.emit(Event{Type: "bot.updated", TurnID: assistID, Detail: "started"})
 
-	go s.runTurn(turnCtx, done, provider, cfg, req, assistID)
+	if driver == config.BotDriverHarness {
+		go s.runHarnessTurn(turnCtx, done, prof, req, turnMode, assistID)
+	} else {
+		go s.runTurn(turnCtx, done, provider, prof, cfg, req, turnMode, assistID)
+	}
 
 	return appport.BotActionResult{
 		OK:       true,
@@ -271,19 +462,47 @@ func (s *Session) Cancel() appport.BotActionResult {
 	return appport.BotActionResult{OK: true, Busy: snap.Busy, Message: "cancelled", Snapshot: &snap}
 }
 
-// Clear resets the Bot conversation history (cancelling any active turn first).
+// Clear resets the Bot conversation history (cancelling any active turn first
+// and tearing down any backing harness PTY so context starts fresh).
 func (s *Session) Clear(ctx context.Context) (appport.BotActionResult, error) {
+	if err := s.stopAndReset(ctx, true); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	s.emit(Event{Type: "bot.updated", Detail: "cleared"})
+	snap := s.Snapshot()
+	return appport.BotActionResult{OK: true, Message: "cleared", Snapshot: &snap}, nil
+}
+
+// Restart cancels any active turn, closes any backing harness PTY, and leaves
+// the Bot ready to launch a clean session on the next message.
+func (s *Session) Restart(ctx context.Context) (appport.BotActionResult, error) {
+	if err := s.stopAndReset(ctx, false); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	s.emit(Event{Type: "bot.updated", Detail: "restarted"})
+	snap := s.Snapshot()
+	return appport.BotActionResult{OK: true, Message: "restarted", Snapshot: &snap}, nil
+}
+
+func (s *Session) stopAndReset(ctx context.Context, clearHistory bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var closeUID string
 	for {
 		s.mu.Lock()
 		if !s.busy {
-			s.messages = nil
+			if clearHistory {
+				s.messages = nil
+			}
 			s.llmHistory = nil
 			s.lastError = ""
 			s.pendingConfirm = nil
 			s.confirmCh = nil
+			closeUID = s.backingPaneUID
+			s.backingPaneUID = ""
+			s.backingPaneRef = ""
+			s.backingPrompted = false
 			s.revision++
 			s.mu.Unlock()
 			break
@@ -308,14 +527,14 @@ func (s *Session) Clear(ctx context.Context) (appport.BotActionResult, error) {
 			select {
 			case <-done:
 			case <-ctx.Done():
-				return appport.BotActionResult{}, ctx.Err()
+				return ctx.Err()
 			}
 		}
 	}
-
-	s.emit(Event{Type: "bot.updated", Detail: "cleared"})
-	snap := s.Snapshot()
-	return appport.BotActionResult{OK: true, Message: "cleared", Snapshot: &snap}, nil
+	if closeUID != "" && s.ops != nil {
+		_ = s.ops.CloseBotBackingPane(ctx, closeUID)
+	}
+	return nil
 }
 
 // Confirm approves or denies the pending destructive tool call matching req.ConfirmID.
@@ -349,7 +568,7 @@ func (s *Session) Confirm(req appport.BotConfirmRequest) (appport.BotActionResul
 	return appport.BotActionResult{OK: true, Busy: snap.Busy, Message: detail, Snapshot: &snap}, nil
 }
 
-// Close cancels any running turn and prevents future turns from starting.
+// Close cancels any running turn, closes any backing PTY, and prevents future turns.
 func (s *Session) Close() {
 	s.mu.Lock()
 	s.closed = true
@@ -357,6 +576,10 @@ func (s *Session) Close() {
 	ch := s.confirmCh
 	s.confirmCh = nil
 	s.pendingConfirm = nil
+	closeUID := s.backingPaneUID
+	s.backingPaneUID = ""
+	s.backingPaneRef = ""
+	s.backingPrompted = false
 	s.mu.Unlock()
 	if ch != nil {
 		select {
@@ -367,45 +590,62 @@ func (s *Session) Close() {
 	if cancel != nil {
 		cancel()
 	}
+	if closeUID != "" && s.ops != nil {
+		_ = s.ops.CloseBotBackingPane(context.Background(), closeUID)
+	}
 }
 
-func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.Provider, cfg config.BotConfig, req appport.BotSendRequest, assistID string) {
+func (s *Session) finishTurn(assistID string, finalErr error) {
+	s.mu.Lock()
+	if idx := s.findMessageIndexLocked(assistID); idx >= 0 {
+		s.messages[idx].Finished = true
+		if finalErr != nil && s.messages[idx].Text == "" && !errors.Is(finalErr, context.Canceled) {
+			s.messages[idx].Text = "Error: " + finalErr.Error()
+		}
+	}
+	if finalErr != nil && !errors.Is(finalErr, context.Canceled) {
+		s.lastError = finalErr.Error()
+	}
+	s.busy = false
+	s.cancelTurn = nil
+	s.pendingConfirm = nil
+	s.confirmCh = nil
+	s.revision++
+	s.mu.Unlock()
+
+	if finalErr != nil {
+		s.emit(Event{Type: "bot.error", TurnID: assistID, Detail: finalErr.Error(), Text: finalErr.Error()})
+	} else {
+		s.emit(Event{Type: "bot.done", TurnID: assistID, Detail: "completed"})
+	}
+}
+
+func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.Provider, prof config.BotProfile, cfg config.BotConfig, req appport.BotSendRequest, turnMode string, assistID string) {
 	defer close(done)
 	var finalErr error
 	defer func() {
 		if r := recover(); r != nil {
 			finalErr = fmt.Errorf("bot panic: %v", r)
 		}
-		s.mu.Lock()
-		if idx := s.findMessageIndexLocked(assistID); idx >= 0 {
-			s.messages[idx].Finished = true
-			if finalErr != nil && s.messages[idx].Text == "" && !errors.Is(finalErr, context.Canceled) {
-				s.messages[idx].Text = "Error: " + finalErr.Error()
-			}
-		}
-		if finalErr != nil && !errors.Is(finalErr, context.Canceled) {
-			s.lastError = finalErr.Error()
-		}
-		s.busy = false
-		s.cancelTurn = nil
-		s.pendingConfirm = nil
-		s.confirmCh = nil
-		s.revision++
-		s.mu.Unlock()
-
-		if finalErr != nil {
-			s.emit(Event{Type: "bot.error", TurnID: assistID, Detail: finalErr.Error(), Text: finalErr.Error()})
-		} else {
-			s.emit(Event{Type: "bot.done", TurnID: assistID, Detail: "completed"})
-		}
+		s.finishTurn(assistID, finalErr)
 	}()
 
 	var wsSnap *appport.WorkspaceSnapshot
 	if snap, err := s.ops.ListWorkspaces(ctx); err == nil {
 		wsSnap = &snap
 	}
-	sysPrompt := buildSystemPrompt(req.ReadOnly, req.Workspace, wsSnap)
-	toolSpecs := s.toolSpecs(req.ReadOnly)
+	selfUID, selfRef := s.selfPane()
+	readOnly := turnMode == config.BotPermReadOnly
+	sysPrompt := buildSystemPrompt(promptContext{
+		BotID:           prof.ID,
+		BotName:         prof.Name,
+		PermissionMode:  turnMode,
+		SelfPaneUID:     selfUID,
+		SelfPaneRef:     selfRef,
+		ActiveWorkspace: req.Workspace,
+		Snapshot:        wsSnap,
+	})
+	toolSpecs := s.toolSpecs(readOnly)
 	maxSteps := cfg.EffectiveMaxSteps()
 
 	for step := 0; step < maxSteps; step++ {
@@ -515,7 +755,7 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 				})
 				continue
 			}
-			outText, isErr := s.executeToolCall(ctx, cfg, req, assistID, c.id, c.name, c.args, c.invalid, c.errMsg)
+			outText, isErr := s.executeToolCall(ctx, turnMode, assistID, c.id, c.name, c.args, c.invalid, c.errMsg)
 			resultParts = append(resultParts, llm.ContentPart{
 				Type:       "tool_result",
 				ToolCallID: c.id,
@@ -549,8 +789,7 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 
 func (s *Session) executeToolCall(
 	ctx context.Context,
-	cfg config.BotConfig,
-	req appport.BotSendRequest,
+	turnMode string,
 	assistID, callID, name string,
 	args json.RawMessage,
 	invalid bool,
@@ -575,11 +814,11 @@ func (s *Session) executeToolCall(
 	if !ok {
 		return s.finishToolCall(assistID, rec, time.Now(), fmt.Sprintf("unknown tool %q (Dodo Bot only operates the Dodo workbench)", name), true, "error")
 	}
-	if req.ReadOnly && !tool.ReadOnly {
+	if turnMode == config.BotPermReadOnly && !tool.ReadOnly {
 		return s.finishToolCall(assistID, rec, time.Now(), fmt.Sprintf("tool %q is disabled in read-only mode", name), true, "denied")
 	}
 
-	if cfg.EffectiveConfirmDestructive() && !req.AutoApprove && tool.Destructive != nil {
+	if turnMode == config.BotPermConfirm && tool.Destructive != nil {
 		if needs, summary, detail := tool.Destructive(args); needs {
 			allowed, err := s.awaitConfirmation(ctx, assistID, rec, name, summary, detail)
 			if err != nil {

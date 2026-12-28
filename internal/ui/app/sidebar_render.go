@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"dodo/internal/appport"
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/render"
@@ -61,6 +62,21 @@ func (m *WorkbenchModel) renderSidebarSectionHeader(c *render.Canvas, hm *render
 	case sidebarModeSpaces:
 		title = "Spaces"
 		if collapsed && itemCount > 0 {
+			badge = fmt.Sprintf("%d", itemCount)
+		}
+	case sidebarModeBots:
+		title = "Bots"
+		busy, unread, errs := m.sidebarBotsLiveCounts()
+		if errs > 0 {
+			badge = fmt.Sprintf("%s%d", m.asciiGlyph("✗", "x"), errs)
+			badgeTone = kit.ToneError
+		} else if busy > 0 {
+			badge = fmt.Sprintf("%s%d", m.asciiGlyph("●", "*"), busy)
+			badgeTone = kit.ToneInfo
+		} else if unread > 0 {
+			badge = fmt.Sprintf("%s%d", m.asciiGlyph("✓", "+"), unread)
+			badgeTone = kit.ToneSuccess
+		} else if collapsed && itemCount > 0 {
 			badge = fmt.Sprintf("%d", itemCount)
 		}
 	case sidebarModeAgents:
@@ -128,10 +144,11 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 
 	// Right-aligned "+" button: use symmetric 3-cell " + " whenever tabs fit (or when
 	// tabs collapse into the mode dropdown), falling back to compact 2-cell only at the
-	// exact 1-column boundary where all 3 inline tabs with badges barely fit at 28 cols.
+	// exact 1-column boundary where inline tabs with badges barely fit at 28 cols.
+	botsLabel := m.sidebarBotsTabLabel()
 	agLabel := m.sidebarAgentsTabLabel()
 	grpLabel := m.sidebarGroupsTabLabel()
-	totalTabsW := kit.MeasureButton("Spaces") + kit.MeasureButton(agLabel) + kit.MeasureButton(grpLabel)
+	totalTabsW := kit.MeasureButton("Spaces") + kit.MeasureButton(botsLabel) + kit.MeasureButton(agLabel) + kit.MeasureButton(grpLabel)
 	plusW := paneIconButtonWidth("+")
 	compactW := compactIconWidth("+")
 	switch {
@@ -143,6 +160,10 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 		px := endX - compactW
 		m.drawCompactIconButton(c, hm, px, rect.Y, "sidebar:new_ws_top", "+", kit.ToneNeutral, false, 6)
 		endX = px
+	case rect.W >= 23 && endX-compactW > x+8:
+		px := endX - compactW
+		m.drawCompactIconButton(c, hm, px, rect.Y, "sidebar:new_ws_top", "+", kit.ToneNeutral, false, 6)
+		endX = px
 	case endX-plusW > x+8:
 		px := endX - plusW
 		m.drawPaneIconButton(c, hm, px, rect.Y, "sidebar:new_ws_top", "+", kit.ToneNeutral, false, 6)
@@ -150,6 +171,9 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 	}
 
 	if endX-x < totalTabsW {
+		if rect.W >= 23 && m.renderCompactSidebarModeTabs(c, hm, x, rect.Y, endX-x, botsLabel, agLabel, grpLabel) {
+			return
+		}
 		lbl := m.sidebarModeDropdownLabel(agLabel)
 		kit.DrawButton(c, hm, x, rect.Y, max(1, endX-x), kit.ButtonSpec{
 			ID:      "sidebar:mode:dropdown",
@@ -172,6 +196,16 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 	}, th)
 	if x < endX {
 		x += kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
+			ID:      "sidebar:mode:bots",
+			Label:   botsLabel,
+			Tone:    kit.ToneNeutral,
+			Hovered: m.hoverHitID == "sidebar:mode:bots",
+			Active:  m.sidebarMode == sidebarModeBots,
+			ZIndex:  6,
+		}, th)
+	}
+	if x < endX {
+		x += kit.DrawButton(c, hm, x, rect.Y, endX-x, kit.ButtonSpec{
 			ID:      "sidebar:mode:agents",
 			Label:   agLabel,
 			Tone:    kit.ToneNeutral,
@@ -190,6 +224,83 @@ func (m *WorkbenchModel) renderSidebarHeader(c *render.Canvas, hm *render.HitMap
 			ZIndex:  6,
 		}, th)
 	}
+}
+
+func compactSidebarTabLabel(full, short string) string {
+	if _, suf, ok := strings.Cut(full, "·"); ok {
+		return short + "·" + suf
+	}
+	return short
+}
+
+func (m *WorkbenchModel) renderCompactSidebarModeTabs(c *render.Canvas, hm *render.HitMap, x, y, availW int, botsLabel, agLabel, grpLabel string) bool {
+	type tabSpec struct {
+		id     string
+		label  string
+		active bool
+	}
+	tiers := [][]tabSpec{
+		{
+			{id: "sidebar:mode:spaces", label: "Spaces", active: m.sidebarMode == sidebarModeSpaces},
+			{id: "sidebar:mode:bots", label: botsLabel, active: m.sidebarMode == sidebarModeBots},
+			{id: "sidebar:mode:agents", label: agLabel, active: m.sidebarMode == sidebarModeAgents},
+			{id: "sidebar:mode:groups", label: grpLabel, active: m.sidebarMode == sidebarModeGroups},
+		},
+		{
+			{id: "sidebar:mode:spaces", label: "Spaces", active: m.sidebarMode == sidebarModeSpaces},
+			{id: "sidebar:mode:bots", label: compactSidebarTabLabel(botsLabel, "Bot"), active: m.sidebarMode == sidebarModeBots},
+			{id: "sidebar:mode:agents", label: compactSidebarTabLabel(agLabel, "Agt"), active: m.sidebarMode == sidebarModeAgents},
+			{id: "sidebar:mode:groups", label: compactSidebarTabLabel(grpLabel, "Grp"), active: m.sidebarMode == sidebarModeGroups},
+		},
+		{
+			{id: "sidebar:mode:spaces", label: "Spc", active: m.sidebarMode == sidebarModeSpaces},
+			{id: "sidebar:mode:bots", label: compactSidebarTabLabel(botsLabel, "Bot"), active: m.sidebarMode == sidebarModeBots},
+			{id: "sidebar:mode:agents", label: compactSidebarTabLabel(agLabel, "Agt"), active: m.sidebarMode == sidebarModeAgents},
+			{id: "sidebar:mode:groups", label: compactSidebarTabLabel(grpLabel, "Grp"), active: m.sidebarMode == sidebarModeGroups},
+		},
+	}
+
+	var chosen []tabSpec
+	for _, tier := range tiers {
+		need := len(tier) - 1 // 1-col separator between tabs
+		for _, t := range tier {
+			need += render.MeasureWidth(t.label)
+		}
+		if need <= availW {
+			chosen = tier
+			break
+		}
+	}
+	if chosen == nil {
+		return false
+	}
+
+	th := m.theme
+	curX := x
+	for i, tab := range chosen {
+		if i > 0 {
+			curX++
+		}
+		w := render.MeasureWidth(tab.label)
+		st := th.BaseStyle().Foreground(th.TextSecondary)
+		switch {
+		case tab.active:
+			st = tcell.StyleDefault.Foreground(th.Surface0).Background(th.Accent).Bold(true)
+		case m.hoverHitID == tab.id:
+			st = tcell.StyleDefault.Foreground(th.TextPrimary).Background(th.Surface2).Bold(true)
+		}
+		c.DrawText(curX, y, w, tab.label, st)
+		if hm != nil {
+			hm.Add(render.HitTarget{
+				Rect:   layout.Rect{X: curX, Y: y, W: w, H: 1},
+				Kind:   render.HitButton,
+				ID:     tab.id,
+				ZIndex: 6,
+			})
+		}
+		curX += w
+	}
+	return true
 }
 
 func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, rect layout.Rect, row sidebarRow, idx int, kbdSelected, hovered bool) {
@@ -416,6 +527,42 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 				lblSt = tcell.StyleDefault.Foreground(th.TextMuted).Background(bg)
 			}
 			lw := c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, lblSt)
+			x += lw
+			if row.Sublabel != "" && x+3 < rightX {
+				c.DrawTextEllipsis(x, rect.Y, rightX-x, " · "+row.Sublabel, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))
+			}
+		}
+
+	case sidebarRowBot:
+		if row.BotError {
+			drawRightChip(m.asciiGlyph("✗", "x"), kit.ToneError)
+		} else if row.BotBusy {
+			drawRightChip(m.asciiGlyph("●", "*"), kit.ToneInfo)
+		} else if row.UnreadDone > 0 {
+			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("✓", "+"), row.UnreadDone), kit.ToneSuccess)
+		}
+		switch row.BotPermMode {
+		case appport.BotPermConfirm:
+			drawRightChip("CFG", kit.ToneInfo)
+		case appport.BotPermReadOnly:
+			drawRightChip("RO", kit.ToneNeutral)
+		default:
+			drawRightChip("BYP", kit.ToneWarning)
+		}
+		if x < rightX {
+			x += 1
+		}
+		icon := m.paneGlyph("bot")
+		icFG := th.Accent
+		if row.BotError {
+			icFG = th.Error
+		}
+		if x+2 < rightX {
+			c.DrawText(x, rect.Y, 2, icon+" ", tcell.StyleDefault.Foreground(icFG).Background(bg))
+			x += 2
+		}
+		if x < rightX {
+			lw := c.DrawTextEllipsis(x, rect.Y, rightX-x, row.Label, rowSt)
 			x += lw
 			if row.Sublabel != "" && x+3 < rightX {
 				c.DrawTextEllipsis(x, rect.Y, rightX-x, " · "+row.Sublabel, tcell.StyleDefault.Foreground(th.TextMuted).Background(bg))

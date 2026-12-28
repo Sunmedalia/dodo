@@ -13,26 +13,111 @@ import (
 
 // WaitPaneRequest configures waiting on a pane's state or screen text.
 type WaitPaneRequest struct {
-	Target          string `json:"target,omitempty"`
-	Idle            bool   `json:"idle,omitempty"`
-	Match           string `json:"match,omitempty"`
-	Exit            bool   `json:"exit,omitempty"`
-	ExternalState   string `json:"externalState,omitempty"`
+	Target             string `json:"target,omitempty"`
+	Idle               bool   `json:"idle,omitempty"`
+	Blocked            bool   `json:"blocked,omitempty"`
+	Error              bool   `json:"error,omitempty"`
+	Match              string `json:"match,omitempty"`
+	Exit               bool   `json:"exit,omitempty"`
+	ExternalState      string `json:"externalState,omitempty"`
+	ExternalAgentReady bool   `json:"externalAgentReady,omitempty"`
+	StableMs           int    `json:"stableMs,omitempty"`
+	StallMs            int    `json:"stallMs,omitempty"`
+	AfterSend          bool   `json:"afterSend,omitempty"`
+	PreFeedSeq         uint64 `json:"preFeedSeq,omitempty"`
+	PreEventSeq        uint64 `json:"preEventSeq,omitempty"`
+	HasPreEventSeq     bool   `json:"hasPreEventSeq,omitempty"`
+	JoinWrapped        bool   `json:"joinWrapped,omitempty"`
+	TimeoutMs          int    `json:"timeoutMs,omitempty"`
+	LastLines          int    `json:"lastLines,omitempty"`
+	ScrollbackLines    int    `json:"scrollbackLines,omitempty"`
+}
+
+// WaitPaneResult reports the outcome of waiting on a pane.
+type WaitPaneResult struct {
+	Matched            bool   `json:"matched"`
+	TimedOut           bool   `json:"timedOut,omitempty"`
+	Reason             string `json:"reason,omitempty"`
+	PaneRef            string `json:"paneRef,omitempty"`
+	PaneUID            string `json:"paneUid,omitempty"`
+	State              string `json:"state,omitempty"`
+	ExitCode           *int   `json:"exitCode,omitempty"`
+	MatchedHit         string `json:"matchedHit,omitempty"`
+	ExternalAgent      string `json:"externalAgent,omitempty"`
+	ExternalAgentState string `json:"externalAgentState,omitempty"`
+	BlockSource        string `json:"blockSource,omitempty"`
+	BlockKind          string `json:"blockKind,omitempty"`
+	BlockSummary       string `json:"blockSummary,omitempty"`
+	ErrorMessage       string `json:"errorMessage,omitempty"`
+	DeltaText          string `json:"deltaText,omitempty"`
+	TailText           string `json:"tailText,omitempty"`
+}
+
+// PromptPaneRequest sends a prompt to an interactive agent pane and optionally waits for reply.
+type PromptPaneRequest struct {
+	Target          string `json:"target"`
+	Prompt          string `json:"prompt"`
+	Wait            *bool  `json:"wait,omitempty"`
 	TimeoutMs       int    `json:"timeoutMs,omitempty"`
 	LastLines       int    `json:"lastLines,omitempty"`
 	ScrollbackLines int    `json:"scrollbackLines,omitempty"`
 }
 
-// WaitPaneResult reports the outcome of waiting on a pane.
-type WaitPaneResult struct {
-	Matched    bool   `json:"matched"`
-	Reason     string `json:"reason,omitempty"`
-	PaneRef    string `json:"paneRef,omitempty"`
-	PaneUID    string `json:"paneUid,omitempty"`
-	State      string `json:"state,omitempty"`
-	ExitCode   *int   `json:"exitCode,omitempty"`
-	MatchedHit string `json:"matchedHit,omitempty"`
-	TailText   string `json:"tailText,omitempty"`
+// PromptPaneResult reports the outcome and extracted reply of prompting a pane.
+type PromptPaneResult struct {
+	OK           bool   `json:"ok"`
+	PaneRef      string `json:"paneRef,omitempty"`
+	PaneUID      string `json:"paneUid,omitempty"`
+	State        string `json:"state,omitempty"`
+	TimedOut     bool   `json:"timedOut,omitempty"`
+	ElapsedMs    int64  `json:"elapsedMs,omitempty"`
+	DeltaText    string `json:"deltaText,omitempty"`
+	Reply        string `json:"reply,omitempty"`
+	BlockSource  string `json:"blockSource,omitempty"`
+	BlockKind    string `json:"blockKind,omitempty"`
+	BlockSummary string `json:"blockSummary,omitempty"`
+	ErrorMessage string `json:"errorMessage,omitempty"`
+}
+
+// ExecPaneRequest executes a shell command inside a terminal pane and returns stdout + exit code.
+type ExecPaneRequest struct {
+	Target    string `json:"target,omitempty"`
+	Command   string `json:"command"`
+	Create    bool   `json:"create,omitempty"`
+	TimeoutMs int    `json:"timeoutMs,omitempty"`
+}
+
+// ExecPaneResult reports the output and exit status of an interactive pane command execution.
+type ExecPaneResult struct {
+	OK          bool   `json:"ok"`
+	WorkspaceID int    `json:"workspaceId,omitempty"`
+	PaneID      int    `json:"paneId,omitempty"`
+	ExitCode    int    `json:"exitCode"`
+	Output      string `json:"output,omitempty"`
+	ElapsedMs   int64  `json:"elapsedMs,omitempty"`
+}
+
+// BotHarnessSpawnRequest configures spawning a hidden managed PTY for a Harness Bot.
+type BotHarnessSpawnRequest struct {
+	BotID          string
+	BotName        string
+	Harness        string
+	Model          string
+	ReasoningLevel string
+	ExtraArgs      []string
+	PermissionMode string
+	Workspace      string
+	SelfPaneUID    string
+	SelfPaneRef    string
+}
+
+// BotHarnessPaneInfo identifies the newly spawned hidden backing PTY for a Harness Bot.
+type BotHarnessPaneInfo struct {
+	WorkspaceID int
+	PaneID      int
+	PaneUID     string
+	PaneRef     string
+	FeedSeq     uint64
 }
 
 // WorkflowSummary describes one declarative orchestration workflow available in Dodo.
@@ -57,6 +142,12 @@ type MuxOps interface {
 	SendKeys(ctx context.Context, req appport.TerminalSendRequest) error
 	CapturePane(ctx context.Context, target string, lines int) (appport.TerminalCapture, error)
 	WaitPane(ctx context.Context, req WaitPaneRequest) (WaitPaneResult, error)
+	WaitPaneStream(ctx context.Context, req WaitPaneRequest, onOutput func(string) bool) (WaitPaneResult, error)
+	PromptPane(ctx context.Context, req PromptPaneRequest) (PromptPaneResult, error)
+	ExecPane(ctx context.Context, req ExecPaneRequest) (ExecPaneResult, error)
+	SpawnBotHarnessPane(ctx context.Context, req BotHarnessSpawnRequest) (BotHarnessPaneInfo, error)
+	CloseBotBackingPane(ctx context.Context, paneUID string) error
+	IsPaneAlive(ctx context.Context, paneUID string) (bool, appport.PaneInfo)
 	ListScripts(ctx context.Context, workspace string) (appport.ScriptsListResult, error)
 	RunScript(ctx context.Context, req appport.RunScriptRequest) (appport.RunScriptResult, error)
 }
@@ -117,6 +208,7 @@ type WorkbenchOps interface {
 // Event describes one real-time Bot lifecycle update emitted to subscribers.
 type Event struct {
 	Type    string                     `json:"type"` // "bot.delta" | "bot.tool" | "bot.confirm" | "bot.done" | "bot.error" | "bot.updated"
+	BotID   string                     `json:"botId,omitempty"`
 	TurnID  string                     `json:"turnId,omitempty"`
 	Detail  string                     `json:"detail,omitempty"`
 	Text    string                     `json:"text,omitempty"`

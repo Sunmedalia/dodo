@@ -41,6 +41,7 @@ type NewWorkspaceRequest struct {
 // NewTabRequest describes creating a new tab inside a workspace.
 type NewTabRequest struct {
 	Agent     string
+	BotID     string
 	Workspace string
 	Kind      string
 	Title     string
@@ -181,6 +182,7 @@ func (h *WorkspaceHandler) NewTab(req daemon.MuxNewTabRequest) (daemon.MuxNewTab
 	}
 	res, err := h.backend.NewTabDomain(NewTabRequest{
 		Agent:     req.Agent,
+		BotID:     req.BotID,
 		Workspace: req.Workspace,
 		Kind:      req.Kind,
 		Title:     req.Title,

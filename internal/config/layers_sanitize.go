@@ -144,5 +144,24 @@ func canonicalizeTrustedProjectLayer(rawMap map[string]json.RawMessage) (map[str
 			}
 		}
 	}
+	if raw, ok := canonTop["bots"]; ok {
+		var arr []map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &arr); err != nil {
+			return nil, fmt.Errorf("bots: %w", err)
+		}
+		for i, obj := range arr {
+			if obj == nil {
+				continue
+			}
+			cObj, bCols := canonicalizeKnownKeys(obj, botCanonicalKeys)
+			if len(bCols) > 0 {
+				return nil, fmt.Errorf("bots[%d]: duplicate case-colliding key(s): %s", i, strings.Join(bCols, ", "))
+			}
+			arr[i] = cObj
+		}
+		if enc, err := json.Marshal(arr); err == nil {
+			canonTop["bots"] = enc
+		}
+	}
 	return canonTop, nil
 }

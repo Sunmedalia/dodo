@@ -134,7 +134,7 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 	}
 	switch id {
 	case "open_bot":
-		return m.openBotModal()
+		return m.openOrFocusBotPane("")
 	case "open_bot_settings":
 		return m.openSettingsSection("bot")
 	case "split_right_terminal":
@@ -427,7 +427,7 @@ func (m *WorkbenchModel) toggleSidebarLayoutSetting() runtime.Cmd {
 	m.sidebarLayout = next
 	m.sidebarIdx = 0
 	m.sidebarScroll = 0
-	m.sidebarSectionScroll = [3]int{}
+	m.sidebarSectionScroll = [4]int{}
 	var cmds []runtime.Cmd
 	if port := m.opts.Client.Config; port != nil {
 		v := next.String()

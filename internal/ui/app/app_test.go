@@ -54,6 +54,7 @@ type fakeBackend struct {
 	eventCh         chan appport.EventEnvelope
 	termFrameCh     chan appport.TerminalFrame
 	streamStartedCh chan string
+	bot             appport.BotPort
 }
 
 func newFakeBackend() *fakeBackend {
@@ -150,22 +151,27 @@ func sampleWorkspaceSnapshot() appport.WorkspaceSnapshot {
 
 func (f *fakeBackend) client() appport.WorkbenchClient {
 	return appport.WorkbenchClient{
-		Queries:        f,
-		Layout:         f,
-		Review:         fakeReviewPort{},
-		Tasks:          fakeTaskPort{},
-		Terminal:       fakeTerminalPort{},
-		Events:         f,
-		Diagnostics:    fakeDiagnosticsPort{},
-		Restore:        fakeRestorePort{},
-		Inbox:          fakeInboxPort{},
-		Groups:         fakeGroupPort{},
-		GroupMembers:   fakeGroupMemberPort{},
-		Scripts:        fakeScriptsPort{},
-		Files:          fakeFilesPort{},
-		Git:            fakeGitPort{},
-		Config:         &fakeConfigPort{},
-		Bot:            &fakeBotPort{},
+		Queries:      f,
+		Layout:       f,
+		Review:       fakeReviewPort{},
+		Tasks:        fakeTaskPort{},
+		Terminal:     fakeTerminalPort{},
+		Events:       f,
+		Diagnostics:  fakeDiagnosticsPort{},
+		Restore:      fakeRestorePort{},
+		Inbox:        fakeInboxPort{},
+		Groups:       fakeGroupPort{},
+		GroupMembers: fakeGroupMemberPort{},
+		Scripts:      fakeScriptsPort{},
+		Files:        fakeFilesPort{},
+		Git:          fakeGitPort{},
+		Config:       &fakeConfigPort{},
+		Bot: func() appport.BotPort {
+			if f.bot != nil {
+				return f.bot
+			}
+			return &fakeBotPort{}
+		}(),
 		TerminalStream: f,
 		Surface:        f,
 	}
@@ -414,7 +420,10 @@ type fakeBotPort struct {
 	clears   int
 }
 
-func (f *fakeBotPort) BotSnapshot(context.Context) (appport.BotSnapshot, error) {
+func (f *fakeBotPort) BotList(context.Context) (appport.BotListResult, error) {
+	return appport.BotListResult{DefaultBotID: "default"}, nil
+}
+func (f *fakeBotPort) BotSnapshot(context.Context, string) (appport.BotSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.snap, nil
@@ -426,7 +435,7 @@ func (f *fakeBotPort) BotSend(_ context.Context, req appport.BotSendRequest) (ap
 	cp := f.snap
 	return appport.BotActionResult{OK: true, Snapshot: &cp}, nil
 }
-func (f *fakeBotPort) BotCancel(context.Context) (appport.BotActionResult, error) {
+func (f *fakeBotPort) BotCancel(context.Context, string) (appport.BotActionResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cancels++
@@ -434,7 +443,7 @@ func (f *fakeBotPort) BotCancel(context.Context) (appport.BotActionResult, error
 	cp := f.snap
 	return appport.BotActionResult{OK: true, Snapshot: &cp}, nil
 }
-func (f *fakeBotPort) BotClear(context.Context) (appport.BotActionResult, error) {
+func (f *fakeBotPort) BotClear(context.Context, string) (appport.BotActionResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.clears++
@@ -443,6 +452,9 @@ func (f *fakeBotPort) BotClear(context.Context) (appport.BotActionResult, error)
 	cp := f.snap
 	return appport.BotActionResult{OK: true, Snapshot: &cp}, nil
 }
+func (f *fakeBotPort) BotRestart(context.Context, string) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true}, nil
+}
 func (f *fakeBotPort) BotConfirm(_ context.Context, req appport.BotConfirmRequest) (appport.BotActionResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -450,6 +462,18 @@ func (f *fakeBotPort) BotConfirm(_ context.Context, req appport.BotConfirmReques
 	f.snap.PendingConfirm = nil
 	cp := f.snap
 	return appport.BotActionResult{OK: true, Snapshot: &cp}, nil
+}
+func (f *fakeBotPort) BotSetMode(context.Context, appport.BotSetModeRequest) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true}, nil
+}
+func (f *fakeBotPort) BotBindPane(context.Context, appport.BotBindPaneRequest) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true}, nil
+}
+func (f *fakeBotPort) BotUpsertProfile(context.Context, appport.BotProfileUpsertRequest) (appport.BotListResult, error) {
+	return appport.BotListResult{}, nil
+}
+func (f *fakeBotPort) BotDeleteProfile(context.Context, string) (appport.BotListResult, error) {
+	return appport.BotListResult{}, nil
 }
 
 type fakeReviewPort struct{ appport.ReviewPort }

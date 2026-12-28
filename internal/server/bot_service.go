@@ -2,12 +2,17 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
+	"dodo/internal/agentbackend/external"
 	"dodo/internal/appport"
 	"dodo/internal/bot"
 	"dodo/internal/config"
@@ -15,6 +20,7 @@ import (
 	"dodo/internal/core/events"
 	"dodo/internal/orchestration"
 	"dodo/internal/server/muxrpc"
+	"dodo/internal/toolpath"
 )
 
 var (
@@ -22,62 +28,110 @@ var (
 	_ bot.WorkbenchOps  = (*botWorkbenchAdapter)(nil)
 )
 
-// BotService owns the Dodo Operator Bot session on the server/daemon and
-// exposes muxrpc.BotBackend + appport.BotPort backed exclusively by Dodo's
-// framework control services.
+// BotService owns the multi-bot Manager on the server/daemon and exposes
+// muxrpc.BotBackend + appport.BotPort backed exclusively by Dodo's framework
+// control services.
 type BotService struct {
-	disp    *ControlDispatcher
-	session *bot.Session
+	disp       *ControlDispatcher
+	mgr        *bot.Manager
+	mu         sync.RWMutex
+	memBotKeys map[string]string
+	stopCh     chan struct{}
+	stopOnce   sync.Once
 }
 
 // NewBotService creates a BotService attached to disp.
 func NewBotService(disp *ControlDispatcher) *BotService {
-	if disp == nil || disp.m == nil || disp.k == nil {
-		return &BotService{disp: disp}
-	}
-	svc := &BotService{disp: disp}
-	adapter := &botWorkbenchAdapter{
-		disp:  disp,
-		local: &localAppClient{m: disp.m, disp: disp},
-	}
-	svc.session = bot.NewSession(bot.Options{
-		Ops:            adapter,
-		ConfigProvider: svc.loadBotConfig,
-		OnEvent:        svc.publishEvent,
-	})
-	return svc
+	return newBotService(disp, nil)
 }
 
 // NewBotServiceWithProviderFactory creates a BotService using a custom LLM
 // provider factory (intended for deterministic server tests).
 func NewBotServiceWithProviderFactory(disp *ControlDispatcher, factory bot.ProviderFactory) *BotService {
+	return newBotService(disp, factory)
+}
+
+func newBotService(disp *ControlDispatcher, factory bot.ProviderFactory) *BotService {
 	if disp == nil || disp.m == nil || disp.k == nil {
 		return &BotService{disp: disp}
 	}
-	svc := &BotService{disp: disp}
+	svc := &BotService{
+		disp:       disp,
+		memBotKeys: make(map[string]string),
+		stopCh:     make(chan struct{}),
+	}
 	adapter := &botWorkbenchAdapter{
 		disp:  disp,
 		local: &localAppClient{m: disp.m, disp: disp},
 	}
-	svc.session = bot.NewSession(bot.Options{
-		Ops:             adapter,
-		ConfigProvider:  svc.loadBotConfig,
-		ProviderFactory: factory,
-		OnEvent:         svc.publishEvent,
+	svc.mgr = bot.NewManager(bot.ManagerOptions{
+		Ops:              adapter,
+		ProfilesProvider: svc.loadBotProfiles,
+		ProviderFactory:  factory,
+		OnEvent:          svc.publishEvent,
 	})
+	svc.watchEvents()
 	return svc
 }
 
-func (s *BotService) loadBotConfig() (config.BotConfig, string) {
+func (s *BotService) watchEvents() {
+	if s == nil || s.disp == nil || s.disp.k == nil || s.disp.k.Events() == nil {
+		return
+	}
+	_, evCh, unsub := s.disp.k.Events().SubscribeWithReplay(0, 32, 0, false, false)
+	go func() {
+		defer unsub()
+		for {
+			select {
+			case <-s.stopCh:
+				return
+			case ev, ok := <-evCh:
+				if !ok {
+					return
+				}
+				if ev.Type == "pane.exited" && ev.BotID != "" && s.mgr != nil {
+					code := 0
+					if ev.ExitCode != nil {
+						code = *ev.ExitCode
+					}
+					s.mgr.NotifyBackingPaneExited(ev.BotID, ev.PaneUID, code)
+				}
+			}
+		}
+	}()
+}
+
+func (s *BotService) loadBotProfiles() ([]config.BotProfile, map[string]string, string) {
 	if s == nil || s.disp == nil || s.disp.k == nil {
-		return config.DefaultBotConfig(), ""
+		def := config.DefaultBotConfig().ToProfile(config.DefaultBotID)
+		return []config.BotProfile{def}, nil, def.ID
 	}
 	cfg := s.disp.k.Config()
-	if s.disp.wb != nil {
-		return cfg.Bot, s.disp.wb.storedBotAPIKey(cfg.FilePath)
+	profs := cfg.EffectiveBots()
+	keys := make(map[string]string)
+	if len(cfg.BotAPIKeys) > 0 {
+		maps.Copy(keys, cfg.BotAPIKeys)
 	}
-	key, _ := config.LoadBotAPIKey(cfg.FilePath)
-	return cfg.Bot, key
+	if diskKeys, err := config.LoadBotAPIKeys(cfg.FilePath); err == nil {
+		for k, v := range diskKeys {
+			keys[k] = v
+		}
+	}
+	if s.disp.wb != nil {
+		if defKey := s.disp.wb.storedBotAPIKey(cfg.FilePath); defKey != "" {
+			keys[config.DefaultBotID] = defKey
+		}
+	}
+	s.mu.RLock()
+	for id, v := range s.memBotKeys {
+		if v == "" {
+			delete(keys, id)
+		} else {
+			keys[id] = v
+		}
+	}
+	s.mu.RUnlock()
+	return profs, keys, config.DefaultBotID
 }
 
 func (s *BotService) publishEvent(ev bot.Event) {
@@ -105,64 +159,88 @@ func (s *BotService) publishEvent(ev bot.Event) {
 	}
 	s.disp.k.PublishEvent(events.Event{
 		Type:   ev.Type,
+		BotID:  ev.BotID,
 		Detail: detail,
 		Text:   text,
 	})
 }
 
-func (s *BotService) requireSession() error {
-	if s == nil || s.session == nil {
+func (s *BotService) requireManager() error {
+	if s == nil || s.mgr == nil {
 		return appport.NewError(appport.CodeUnavailable, "Dodo Bot service unavailable")
 	}
 	return nil
 }
 
-// BotSnapshot returns the current Bot session snapshot.
-func (s *BotService) BotSnapshot(ctx context.Context) (appport.BotSnapshot, error) {
+// BotList returns summaries for all configured Bots.
+func (s *BotService) BotList(ctx context.Context) (appport.BotListResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotListResult{}, mapControlErr(ctx.Err())
+	}
+	if err := s.requireManager(); err != nil {
+		return appport.BotListResult{}, err
+	}
+	return s.mgr.List(), nil
+}
+
+// BotSnapshot returns the requested Bot session snapshot (default Bot when botID is empty).
+func (s *BotService) BotSnapshot(ctx context.Context, botID string) (appport.BotSnapshot, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.BotSnapshot{}, mapControlErr(ctx.Err())
 	}
-	if err := s.requireSession(); err != nil {
+	if err := s.requireManager(); err != nil {
 		return appport.BotSnapshot{}, err
 	}
-	return s.session.Snapshot(), nil
+	snap, err := s.mgr.Snapshot(botID)
+	return snap, mapControlErr(err)
 }
 
-// BotSend starts a new asynchronous Bot turn.
+// BotSend starts a new asynchronous turn on the selected Bot.
 func (s *BotService) BotSend(ctx context.Context, req appport.BotSendRequest) (appport.BotActionResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.BotActionResult{}, mapControlErr(ctx.Err())
 	}
-	if err := s.requireSession(); err != nil {
+	if err := s.requireManager(); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	return s.session.Send(ctx, req)
+	res, err := s.mgr.Send(ctx, req)
+	return res, mapControlErr(err)
 }
 
-// BotCancel aborts any active Bot turn.
-func (s *BotService) BotCancel(ctx context.Context) (appport.BotActionResult, error) {
+// BotCancel aborts any active turn on the selected Bot.
+func (s *BotService) BotCancel(ctx context.Context, botID string) (appport.BotActionResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.BotActionResult{}, mapControlErr(ctx.Err())
 	}
-	if err := s.requireSession(); err != nil {
+	if err := s.requireManager(); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	return s.session.Cancel(), nil
+	res, err := s.mgr.Cancel(botID)
+	return res, mapControlErr(err)
 }
 
-// BotClear resets the Bot conversation history.
-func (s *BotService) BotClear(ctx context.Context) (appport.BotActionResult, error) {
+// BotClear resets the selected Bot's conversation history and backing session.
+func (s *BotService) BotClear(ctx context.Context, botID string) (appport.BotActionResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.BotActionResult{}, mapControlErr(ctx.Err())
 	}
-	if err := s.requireSession(); err != nil {
+	if err := s.requireManager(); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	res, err := s.session.Clear(ctx)
-	if err != nil {
-		return appport.BotActionResult{}, mapControlErr(err)
+	res, err := s.mgr.Clear(ctx, botID)
+	return res, mapControlErr(err)
+}
+
+// BotRestart restarts the selected Bot's backing PTY/session while keeping transcript history.
+func (s *BotService) BotRestart(ctx context.Context, botID string) (appport.BotActionResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotActionResult{}, mapControlErr(ctx.Err())
 	}
-	return res, nil
+	if err := s.requireManager(); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	res, err := s.mgr.Restart(ctx, botID)
+	return res, mapControlErr(err)
 }
 
 // BotConfirm approves or denies a pending destructive Bot action.
@@ -170,24 +248,302 @@ func (s *BotService) BotConfirm(ctx context.Context, req appport.BotConfirmReque
 	if ctx != nil && ctx.Err() != nil {
 		return appport.BotActionResult{}, mapControlErr(ctx.Err())
 	}
-	if err := s.requireSession(); err != nil {
+	if err := s.requireManager(); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	return s.session.Confirm(req)
+	res, err := s.mgr.Confirm(req)
+	return res, mapControlErr(err)
+}
+
+// BotSetMode changes the Bot's permission mode and optionally persists it to config.
+func (s *BotService) BotSetMode(ctx context.Context, req appport.BotSetModeRequest) (appport.BotActionResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotActionResult{}, mapControlErr(ctx.Err())
+	}
+	if err := s.requireManager(); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	if !config.ValidBotPermissionMode(req.PermissionMode) {
+		return appport.BotActionResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("bot permissionMode must be bypass, confirm, or read-only (got %q)", req.PermissionMode))
+	}
+	norm := config.NormalizeBotPermissionMode(req.PermissionMode)
+	res, err := s.mgr.SetMode(appport.BotSetModeRequest{
+		BotID:          req.BotID,
+		PermissionMode: norm,
+		Persist:        req.Persist,
+	})
+	if err != nil {
+		return appport.BotActionResult{}, mapControlErr(err)
+	}
+	targetID := ""
+	if res.Snapshot != nil {
+		targetID = res.Snapshot.BotID
+	}
+	if req.Persist && s.disp != nil && s.disp.k != nil {
+		cfg := s.disp.k.Config()
+		next := cfg
+		confirmBool := norm == config.BotPermConfirm
+		if targetID == "" || targetID == config.DefaultBotID {
+			if s.disp.wb != nil {
+				_, _ = s.disp.wb.WorkbenchUpdateBotConfig(ctx, appport.BotConfigUpdateRequest{
+					PermissionMode: &norm,
+					Persist:        true,
+				})
+			} else {
+				next.Bot.PermissionMode = norm
+				next.Bot.ConfirmDestructive = &confirmBool
+				s.disp.k.UpdateConfig(next)
+			}
+		} else {
+			updated := false
+			next.Bots = append([]config.BotProfile(nil), cfg.Bots...)
+			for i := range next.Bots {
+				if strings.EqualFold(next.Bots[i].ID, targetID) {
+					next.Bots[i].PermissionMode = norm
+					next.Bots[i].ConfirmDestructive = &confirmBool
+					if strings.TrimSpace(cfg.FilePath) != "" {
+						_ = config.UpsertBotProfile(cfg.FilePath, next.Bots[i])
+					}
+					updated = true
+					break
+				}
+			}
+			if updated {
+				s.disp.k.UpdateConfig(next)
+				if strings.TrimSpace(cfg.FilePath) != "" {
+					notifySiblingDaemonsConfigChanged(cfg.FilePath, s.disp.k.DaemonID())
+				}
+			}
+		}
+	}
+	return res, nil
+}
+
+// BotBindPane binds a PaneBot UI pane UID/Ref to a Bot session for self-pane awareness.
+func (s *BotService) BotBindPane(ctx context.Context, req appport.BotBindPaneRequest) (appport.BotActionResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotActionResult{}, mapControlErr(ctx.Err())
+	}
+	if err := s.requireManager(); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	res, err := s.mgr.BindPane(req)
+	return res, mapControlErr(err)
+}
+
+// BotUpsertProfile creates or updates a named Bot profile (and optional sidecar secret).
+func (s *BotService) BotUpsertProfile(ctx context.Context, req appport.BotProfileUpsertRequest) (appport.BotListResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotListResult{}, mapControlErr(ctx.Err())
+	}
+	if err := s.requireManager(); err != nil {
+		return appport.BotListResult{}, err
+	}
+	name := strings.TrimSpace(req.Name)
+	id := config.NormalizeBotID(req.ID)
+	if id == "" {
+		id = config.NormalizeBotID(name)
+		if id == "" || id == config.DefaultBotID {
+			if strings.EqualFold(strings.TrimSpace(req.ID), config.DefaultBotID) {
+				id = config.DefaultBotID
+			} else if id == config.DefaultBotID {
+				id = "custom-bot"
+			} else {
+				id = "bot"
+			}
+		}
+	}
+	if !config.ValidBotID(id) {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid bot id %q", req.ID))
+	}
+	if !config.ValidBotDriver(req.Driver) {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("bot driver must be llm or harness (got %q)", req.Driver))
+	}
+	driver := config.NormalizeBotDriver(req.Driver)
+	harness := strings.ToLower(strings.TrimSpace(req.Harness))
+	if driver == config.BotDriverHarness {
+		if harness == "" {
+			return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, "harness id is required when driver is harness")
+		}
+		if norm, err := config.NormalizeHookAgentID(harness); err == nil {
+			harness = norm
+		}
+	}
+	if !config.ValidBotPermissionMode(req.PermissionMode) {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("bot permissionMode must be bypass, confirm, or read-only (got %q)", req.PermissionMode))
+	}
+	perm := config.NormalizeBotPermissionMode(req.PermissionMode)
+	confirmBool := perm == config.BotPermConfirm
+
+	if !config.ValidBotProviderKind(req.Kind) {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid LLM provider kind %q", req.Kind))
+	}
+
+	cfg := s.disp.k.Config()
+	existing := config.DefaultBotConfig().ToProfile(id)
+	for _, p := range cfg.EffectiveBots() {
+		if strings.EqualFold(p.ID, id) {
+			existing = p.Clone()
+			break
+		}
+	}
+	if name != "" {
+		existing.Name = name
+	} else if existing.Name == "" {
+		existing.Name = id
+	}
+	existing.ID = id
+	existing.Driver = driver
+	existing.Harness = harness
+	if driver == config.BotDriverLLM && req.Kind != "" {
+		existing.Kind = (config.BotConfig{Kind: req.Kind}).EffectiveKind()
+	}
+	if req.BaseURL != "" {
+		existing.BaseURL = strings.TrimSpace(req.BaseURL)
+	}
+	if req.APIKeyEnv != "" {
+		existing.APIKeyEnv = strings.TrimSpace(req.APIKeyEnv)
+	}
+	if req.Model != "" || driver == config.BotDriverHarness {
+		existing.Model = strings.TrimSpace(req.Model)
+	}
+	existing.ReasoningEffort = strings.TrimSpace(req.ReasoningLevel)
+	if len(req.ExtraArgs) > 0 {
+		existing.ExtraArgs = append([]string(nil), req.ExtraArgs...)
+	}
+	existing.PermissionMode = perm
+	existing.ConfirmDestructive = &confirmBool
+	if req.Enabled != nil {
+		v := *req.Enabled
+		existing.Enabled = &v
+	}
+	if req.MaxSteps > 0 {
+		existing.MaxSteps = req.MaxSteps
+	}
+	if req.TimeoutSec > 0 {
+		existing.TimeoutSec = req.TimeoutSec
+	}
+	if req.HeadersSet || req.Headers != nil {
+		existing.Headers = mergeRedactedMapUpdate(existing.Headers, req.Headers)
+	}
+
+	next := cfg
+	if strings.TrimSpace(cfg.FilePath) != "" {
+		if err := config.UpsertBotProfile(cfg.FilePath, existing); err != nil {
+			return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+		}
+		if req.ClearAPIKey {
+			_ = config.DeleteBotAPIKeyFor(cfg.FilePath, id)
+		} else if strings.TrimSpace(req.APIKey) != "" {
+			if err := config.SaveBotAPIKeyFor(cfg.FilePath, id, req.APIKey); err != nil {
+				return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+			}
+		}
+		notifySiblingDaemonsConfigChanged(cfg.FilePath, s.disp.k.DaemonID())
+	} else {
+		s.mu.Lock()
+		if req.ClearAPIKey {
+			s.memBotKeys[id] = ""
+		} else if strings.TrimSpace(req.APIKey) != "" {
+			s.memBotKeys[id] = strings.TrimSpace(req.APIKey)
+		}
+		s.mu.Unlock()
+	}
+
+	if id == config.DefaultBotID {
+		next.Bot = existing.ToBotConfig()
+	} else {
+		next.Bots = append([]config.BotProfile(nil), cfg.Bots...)
+		replaced := false
+		for i := range next.Bots {
+			if strings.EqualFold(next.Bots[i].ID, id) {
+				next.Bots[i] = existing
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			next.Bots = append(next.Bots, existing)
+		}
+	}
+	if next.BotAPIKeys == nil {
+		next.BotAPIKeys = make(map[string]string)
+	} else {
+		next.BotAPIKeys = maps.Clone(next.BotAPIKeys)
+	}
+	if req.ClearAPIKey {
+		delete(next.BotAPIKeys, id)
+	} else if strings.TrimSpace(req.APIKey) != "" {
+		next.BotAPIKeys[id] = strings.TrimSpace(req.APIKey)
+	}
+	s.disp.k.UpdateConfig(next)
+	s.mgr.SyncProfiles("profile_upsert:" + id)
+	return s.mgr.List(), nil
+}
+
+// BotDeleteProfile removes a non-default Bot profile and closes its live session.
+func (s *BotService) BotDeleteProfile(ctx context.Context, botID string) (appport.BotListResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotListResult{}, mapControlErr(ctx.Err())
+	}
+	if err := s.requireManager(); err != nil {
+		return appport.BotListResult{}, err
+	}
+	id := config.NormalizeBotID(botID)
+	if id == "" || id == config.DefaultBotID {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, "cannot delete default bot")
+	}
+	cfg := s.disp.k.Config()
+	if strings.TrimSpace(cfg.FilePath) != "" {
+		if err := config.DeleteBotProfile(cfg.FilePath, id); err != nil {
+			return appport.BotListResult{}, appport.NewError(appport.CodeNotFound, err.Error())
+		}
+		notifySiblingDaemonsConfigChanged(cfg.FilePath, s.disp.k.DaemonID())
+	}
+	next := cfg
+	filtered := make([]config.BotProfile, 0, len(cfg.Bots))
+	found := false
+	for _, b := range cfg.Bots {
+		if strings.EqualFold(config.NormalizeBotID(b.ID), id) {
+			found = true
+			continue
+		}
+		filtered = append(filtered, b)
+	}
+	if !found && strings.TrimSpace(cfg.FilePath) == "" {
+		return appport.BotListResult{}, appport.NewError(appport.CodeNotFound, fmt.Sprintf("bot %q not found", botID))
+	}
+	next.Bots = filtered
+	if next.BotAPIKeys != nil {
+		next.BotAPIKeys = maps.Clone(next.BotAPIKeys)
+		delete(next.BotAPIKeys, id)
+	}
+	s.mu.Lock()
+	delete(s.memBotKeys, id)
+	s.mu.Unlock()
+	s.disp.k.UpdateConfig(next)
+	s.mgr.SyncProfiles("profile_delete:" + id)
+	return s.mgr.List(), nil
 }
 
 // WaitIdle blocks until any in-flight Bot turn finishes.
 func (s *BotService) WaitIdle(ctx context.Context) error {
-	if s == nil || s.session == nil {
+	if s == nil || s.mgr == nil {
 		return nil
 	}
-	return s.session.WaitIdle(ctx)
+	return s.mgr.WaitIdle(ctx, "")
 }
 
-// Close cancels active work and closes the Bot session.
+// Close cancels active work, stops event watches, and closes all Bot sessions.
 func (s *BotService) Close() {
-	if s != nil && s.session != nil {
-		s.session.Close()
+	if s == nil {
+		return
+	}
+	if s.stopCh != nil {
+		s.stopOnce.Do(func() { close(s.stopCh) })
+	}
+	if s.mgr != nil {
+		s.mgr.Close()
 	}
 }
 
@@ -278,36 +634,317 @@ func (a *botWorkbenchAdapter) CapturePane(ctx context.Context, target string, li
 }
 
 func (a *botWorkbenchAdapter) WaitPane(ctx context.Context, req bot.WaitPaneRequest) (bot.WaitPaneResult, error) {
-	res, err := a.disp.WaitPaneDomain(ctx, muxrpc.WaitRequest{
-		Target:          req.Target,
-		Idle:            req.Idle,
-		Match:           req.Match,
-		Exit:            req.Exit,
-		ExternalState:   req.ExternalState,
-		TimeoutMs:       req.TimeoutMs,
-		LastLines:       req.LastLines,
-		ScrollbackLines: req.ScrollbackLines,
-		Capture:         true,
-	})
+	return a.waitPaneInternal(ctx, req, nil)
+}
+
+func (a *botWorkbenchAdapter) WaitPaneStream(ctx context.Context, req bot.WaitPaneRequest, onOutput func(string) bool) (bot.WaitPaneResult, error) {
+	return a.waitPaneInternal(ctx, req, onOutput)
+}
+
+func (a *botWorkbenchAdapter) waitPaneInternal(ctx context.Context, req bot.WaitPaneRequest, onOutput func(string) bool) (bot.WaitPaneResult, error) {
+	res, err := a.disp.k.WaitPane(ctx, core.KernelWaitRequest{
+		Target:             req.Target,
+		Idle:               req.Idle,
+		Blocked:            req.Blocked,
+		Error:              req.Error,
+		Match:              req.Match,
+		Exit:               req.Exit,
+		ExternalState:      req.ExternalState,
+		ExternalAgentReady: req.ExternalAgentReady,
+		StableMs:           req.StableMs,
+		StallMs:            req.StallMs,
+		AfterSend:          req.AfterSend,
+		PreFeedSeq:         req.PreFeedSeq,
+		PreEventSeq:        req.PreEventSeq,
+		HasPreEventSeq:     req.HasPreEventSeq,
+		JoinWrapped:        req.JoinWrapped,
+		TimeoutMs:          req.TimeoutMs,
+		LastLines:          req.LastLines,
+		ScrollbackLines:    req.ScrollbackLines,
+		Capture:            true,
+	}, onOutput)
+
+	timedOut := false
+	if err != nil {
+		var wte *core.KernelWaitTimeoutError
+		if errors.As(err, &wte) && wte != nil {
+			res = wte.Result
+			timedOut = true
+			err = nil
+		} else if appport.IsCode(err, appport.CodeTimeout) {
+			timedOut = true
+			err = nil
+		} else {
+			return bot.WaitPaneResult{}, mapControlErr(err)
+		}
+	}
+
 	out := bot.WaitPaneResult{
-		Matched:    res.Matched,
-		Reason:     res.Reason,
-		PaneRef:    res.PaneRef,
-		PaneUID:    res.PaneUID,
-		State:      res.State,
-		MatchedHit: res.MatchedLine,
+		Matched:            res.Matched && !timedOut,
+		TimedOut:           timedOut,
+		Reason:             res.Reason,
+		PaneRef:            res.PaneRef,
+		PaneUID:            res.PaneUID,
+		State:              res.State,
+		MatchedHit:         res.MatchedLine,
+		ExternalAgent:      res.ExternalAgent,
+		ExternalAgentState: res.ExternalAgentState,
+		ErrorMessage:       res.ErrorMessage,
+	}
+	if timedOut {
+		if out.Reason == "" {
+			out.Reason = "timeout"
+		}
+		if out.State == "" {
+			out.State = "timeout"
+		}
+	}
+	if res.BlockInfo != nil {
+		out.BlockSource = res.BlockInfo.Source
+		out.BlockKind = res.BlockInfo.Kind
+		out.BlockSummary = res.BlockInfo.Summary
 	}
 	if res.Capture != nil {
 		out.TailText = res.Capture.Text
-		if res.Capture.Exited {
-			ec := res.Capture.ExitCode
+		if out.TailText == "" && len(res.Capture.Lines) > 0 {
+			out.TailText = strings.Join(res.Capture.Lines, "\n")
+		}
+		if res.Capture.Info.Exited {
+			ec := res.Capture.Info.ExitCode
 			out.ExitCode = &ec
 		}
 	}
+	return out, nil
+}
+
+func (a *botWorkbenchAdapter) PromptPane(ctx context.Context, req bot.PromptPaneRequest) (bot.PromptPaneResult, error) {
+	wait := true
+	if req.Wait != nil {
+		wait = *req.Wait
+	}
+	lines := req.LastLines
+	if lines <= 0 {
+		lines = 120
+	}
+	var beforeCap appport.TerminalCapture
+	var haveBefore bool
+	if c, cerr := a.CapturePane(ctx, req.Target, max(lines, 200)); cerr == nil {
+		beforeCap = c
+		haveBefore = true
+	}
+
+	res, err := a.disp.PromptPaneDomain(ctx, muxrpc.PromptRequest{
+		Target:          req.Target,
+		Prompt:          req.Prompt,
+		Wait:            wait,
+		TimeoutMs:       req.TimeoutMs,
+		LastLines:       lines,
+		ScrollbackLines: max(req.ScrollbackLines, lines*2),
+		Capture:         true,
+		JoinWrapped:     true,
+	})
 	if err != nil {
-		return out, mapControlErr(err)
+		return bot.PromptPaneResult{}, mapControlErr(err)
+	}
+	out := bot.PromptPaneResult{
+		OK:           res.OK,
+		PaneRef:      res.PaneRef,
+		PaneUID:      res.PaneUID,
+		State:        res.State,
+		TimedOut:     res.State == "timeout",
+		ElapsedMs:    res.ElapsedMs,
+		Reply:        res.Reply,
+		ErrorMessage: res.ErrorMessage,
+	}
+	if res.BlockInfo != nil {
+		out.BlockSource = res.BlockInfo.Source
+		out.BlockKind = res.BlockInfo.Kind
+		out.BlockSummary = res.BlockInfo.Summary
+	}
+	if haveBefore && res.Capture != nil {
+		rawText := res.Capture.Text
+		if rawText == "" && len(res.Capture.Lines) > 0 {
+			rawText = strings.Join(res.Capture.Lines, "\n")
+		}
+		delta := bot.ExtractHarnessReply(beforeCap.Text, rawText, req.Prompt)
+		if delta == "" {
+			delta = bot.ComputeDeltaText(beforeCap.Text, rawText)
+		}
+		out.DeltaText = delta
+		if out.Reply == "" {
+			out.Reply = delta
+		}
 	}
 	return out, nil
+}
+
+func (a *botWorkbenchAdapter) ExecPane(ctx context.Context, req bot.ExecPaneRequest) (bot.ExecPaneResult, error) {
+	res, err := a.disp.ExecCommandDomain(ctx, muxrpc.ExecRequest{
+		Target:    req.Target,
+		Command:   req.Command,
+		Create:    req.Create,
+		InPane:    true,
+		TimeoutMs: req.TimeoutMs,
+	})
+	if err != nil {
+		return bot.ExecPaneResult{}, mapControlErr(err)
+	}
+	return bot.ExecPaneResult{
+		OK:          res.ExitCode == 0,
+		WorkspaceID: res.WorkspaceID,
+		PaneID:      res.PaneID,
+		ExitCode:    res.ExitCode,
+		Output:      res.Output,
+		ElapsedMs:   res.ElapsedMs,
+	}, nil
+}
+
+func (a *botWorkbenchAdapter) resolveHarnessBinary(ctx context.Context, harness, model, effort string) (string, []string, []string, error) {
+	id := strings.ToLower(strings.TrimSpace(harness))
+	if norm, err := config.NormalizeHookAgentID(id); err == nil {
+		id = norm
+	}
+	if ext := a.disp.m.ExternalAgentFor(id); ext != nil {
+		if resolver := a.disp.k.ToolResolver(); resolver != nil {
+			spec, err := ext.ResolveLaunch(ctx, botToolResolverAdapter{r: resolver}, "", model, effort, nil)
+			if err == nil && filepath.IsAbs(spec.Binary) {
+				return spec.Binary, append([]string(nil), spec.Args...), append([]string(nil), spec.Env...), nil
+			}
+		}
+	}
+	req := toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: id}, DisallowBatch: true}
+	if bins := config.HarnessBinaries(id); len(bins) > 0 {
+		req.Primary.Command = bins[0]
+		for _, alt := range bins[1:] {
+			req.Fallbacks = append(req.Fallbacks, toolpath.Candidate{Command: alt})
+		}
+	}
+	if resolver := a.disp.k.ToolResolver(); resolver != nil {
+		if res, err := resolver.Resolve(req); err == nil && filepath.IsAbs(res.Path) {
+			args, err := external.BuildInteractiveArgs(id, model, effort)
+			return res.Path, args, nil, err
+		}
+	}
+	for _, cand := range append([]string{req.Primary.Command}, func() []string {
+		var out []string
+		for _, f := range req.Fallbacks {
+			out = append(out, f.Command)
+		}
+		return out
+	}()...) {
+		if path, err := exec.LookPath(cand); err == nil && filepath.IsAbs(path) {
+			args, err := external.BuildInteractiveArgs(id, model, effort)
+			return path, args, nil, err
+		}
+	}
+	return "", nil, nil, appport.NewError(appport.CodeNotFound, fmt.Sprintf("harness executable for %q not found", id))
+}
+
+type botToolResolverAdapter struct {
+	r *toolpath.Resolver
+}
+
+func (a botToolResolverAdapter) ResolveCommand(command string) (string, error) {
+	res, err := a.r.Resolve(toolpath.ResolveRequest{
+		Primary:       toolpath.Candidate{Command: command},
+		DisallowBatch: true,
+	})
+	if err != nil {
+		return "", err
+	}
+	return res.Path, nil
+}
+
+func (a *botWorkbenchAdapter) SpawnBotHarnessPane(ctx context.Context, req bot.BotHarnessSpawnRequest) (bot.BotHarnessPaneInfo, error) {
+	wsSpec := strings.TrimSpace(req.Workspace)
+	ws, err := a.disp.k.ResolveWorkspaceTarget(wsSpec)
+	if err != nil {
+		return bot.BotHarnessPaneInfo{}, mapControlErr(err)
+	}
+	targetSpec := ws.Ref
+	binPath, args, env, err := a.resolveHarnessBinary(ctx, req.Harness, req.Model, req.ReasoningLevel)
+	if err != nil {
+		return bot.BotHarnessPaneInfo{}, err
+	}
+	launchOpts := external.InteractiveLaunchOpts{
+		Program:     binPath,
+		ProgramArgs: append(args, req.ExtraArgs...),
+		ExtraEnv:    env,
+	}
+	permMode := config.NormalizeBotPermissionMode(req.PermissionMode)
+	external.ConfigureInteractiveLaunch(ctx, &launchOpts, req.Harness, permMode, ws.Root, req.Model)
+
+	extraEnv := append([]string(nil), launchOpts.ExtraEnv...)
+	extraEnv = append(extraEnv,
+		"DODO_BOT_ID="+req.BotID,
+		"DODO_BOT_NAME="+req.BotName,
+		"DODO_PANE_ROLE=bot",
+		"DODO_BOT_PERMISSION_MODE="+permMode,
+	)
+	if req.SelfPaneUID != "" {
+		extraEnv = append(extraEnv, "DODO_BOT_CHAT_PANE_UID="+req.SelfPaneUID)
+	}
+	if req.SelfPaneRef != "" {
+		extraEnv = append(extraEnv, "DODO_BOT_CHAT_PANE_REF="+req.SelfPaneRef)
+	}
+
+	title := strings.TrimSpace(req.BotName)
+	if title == "" {
+		title = req.Harness
+	}
+	info, err := a.disp.k.SplitPane(core.KernelSplitOptions{
+		Target: targetSpec,
+		Kind:   core.PaneTerminal,
+		TermOpts: core.KernelTerminalSpawnOpts{
+			Program:       launchOpts.Program,
+			ProgramArgs:   launchOpts.ProgramArgs,
+			Dir:           ws.Root,
+			Title:         "Bot: " + title,
+			ExtraEnv:      extraEnv,
+			OwnerBotID:    req.BotID,
+			ManagedHidden: true,
+		},
+	})
+	if err != nil {
+		return bot.BotHarnessPaneInfo{}, mapControlErr(err)
+	}
+	return bot.BotHarnessPaneInfo{
+		WorkspaceID: info.WorkspaceID,
+		PaneID:      info.PaneID,
+		PaneUID:     info.UID,
+		PaneRef:     info.Ref,
+		FeedSeq:     info.FeedSeq,
+	}, nil
+}
+
+func (a *botWorkbenchAdapter) CloseBotBackingPane(ctx context.Context, paneUID string) error {
+	if strings.TrimSpace(paneUID) == "" {
+		return nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		ctx = context.Background()
+	}
+	_, err := a.disp.KillPaneDomain(muxrpc.TargetRequest{Target: paneUID, Force: true})
+	if err != nil && appport.IsCode(mapControlErr(err), appport.CodeNotFound) {
+		return nil
+	}
+	return mapControlErr(err)
+}
+
+func (a *botWorkbenchAdapter) IsPaneAlive(ctx context.Context, paneUID string) (bool, appport.PaneInfo) {
+	if strings.TrimSpace(paneUID) == "" {
+		return false, appport.PaneInfo{}
+	}
+	snap, err := a.local.ListWorkspaces(ctx)
+	if err != nil {
+		return false, appport.PaneInfo{}
+	}
+	for _, p := range snap.Panes {
+		if p.UID == paneUID {
+			return !p.Exited, p
+		}
+	}
+	return false, appport.PaneInfo{}
 }
 
 func (a *botWorkbenchAdapter) ListScripts(ctx context.Context, workspace string) (appport.ScriptsListResult, error) {

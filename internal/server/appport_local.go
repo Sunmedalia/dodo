@@ -83,11 +83,19 @@ func mapOrchLocalErr(err error) error {
 
 // --- BotPort ---
 
-func (c *localAppClient) BotSnapshot(ctx context.Context) (appport.BotSnapshot, error) {
+func (c *localAppClient) BotList(ctx context.Context) (appport.BotListResult, error) {
+	if err := c.requireReady(ctx); err != nil {
+		return appport.BotListResult{}, err
+	}
+	res, err := c.disp.bot.BotList(ctx)
+	return res, mapControlErr(err)
+}
+
+func (c *localAppClient) BotSnapshot(ctx context.Context, botID string) (appport.BotSnapshot, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.BotSnapshot{}, err
 	}
-	res, err := c.disp.bot.BotSnapshot(ctx)
+	res, err := c.disp.bot.BotSnapshot(ctx, botID)
 	return res, mapControlErr(err)
 }
 
@@ -99,19 +107,27 @@ func (c *localAppClient) BotSend(ctx context.Context, req appport.BotSendRequest
 	return res, mapControlErr(err)
 }
 
-func (c *localAppClient) BotCancel(ctx context.Context) (appport.BotActionResult, error) {
+func (c *localAppClient) BotCancel(ctx context.Context, botID string) (appport.BotActionResult, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	res, err := c.disp.bot.BotCancel(ctx)
+	res, err := c.disp.bot.BotCancel(ctx, botID)
 	return res, mapControlErr(err)
 }
 
-func (c *localAppClient) BotClear(ctx context.Context) (appport.BotActionResult, error) {
+func (c *localAppClient) BotClear(ctx context.Context, botID string) (appport.BotActionResult, error) {
 	if err := c.requireReady(ctx); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	res, err := c.disp.bot.BotClear(ctx)
+	res, err := c.disp.bot.BotClear(ctx, botID)
+	return res, mapControlErr(err)
+}
+
+func (c *localAppClient) BotRestart(ctx context.Context, botID string) (appport.BotActionResult, error) {
+	if err := c.requireReady(ctx); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	res, err := c.disp.bot.BotRestart(ctx, botID)
 	return res, mapControlErr(err)
 }
 
@@ -120,6 +136,38 @@ func (c *localAppClient) BotConfirm(ctx context.Context, req appport.BotConfirmR
 		return appport.BotActionResult{}, err
 	}
 	res, err := c.disp.bot.BotConfirm(ctx, req)
+	return res, mapControlErr(err)
+}
+
+func (c *localAppClient) BotSetMode(ctx context.Context, req appport.BotSetModeRequest) (appport.BotActionResult, error) {
+	if err := c.requireReady(ctx); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	res, err := c.disp.bot.BotSetMode(ctx, req)
+	return res, mapControlErr(err)
+}
+
+func (c *localAppClient) BotBindPane(ctx context.Context, req appport.BotBindPaneRequest) (appport.BotActionResult, error) {
+	if err := c.requireReady(ctx); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	res, err := c.disp.bot.BotBindPane(ctx, req)
+	return res, mapControlErr(err)
+}
+
+func (c *localAppClient) BotUpsertProfile(ctx context.Context, req appport.BotProfileUpsertRequest) (appport.BotListResult, error) {
+	if err := c.requireReady(ctx); err != nil {
+		return appport.BotListResult{}, err
+	}
+	res, err := c.disp.bot.BotUpsertProfile(ctx, req)
+	return res, mapControlErr(err)
+}
+
+func (c *localAppClient) BotDeleteProfile(ctx context.Context, botID string) (appport.BotListResult, error) {
+	if err := c.requireReady(ctx); err != nil {
+		return appport.BotListResult{}, err
+	}
+	res, err := c.disp.bot.BotDeleteProfile(ctx, botID)
 	return res, mapControlErr(err)
 }
 
@@ -279,6 +327,7 @@ func streamEventToAppPort(ev muxrpc.StreamEvent) appport.EventEnvelope {
 		InboxID:        ev.InboxID,
 		GroupID:        ev.GroupID,
 		GroupAlias:     ev.GroupAlias,
+		BotID:          ev.BotID,
 		ResyncRequired: ev.ResyncRequired,
 		ResyncReason:   ev.ResyncReason,
 	}

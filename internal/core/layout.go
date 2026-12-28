@@ -20,6 +20,7 @@ const (
 	PaneConfig   = layout.PaneConfig
 	PaneInbox    = layout.PaneInbox
 	PaneGroup    = layout.PaneGroup
+	PaneBot      = layout.PaneBot
 
 	SplitHorizontal = layout.SplitHorizontal
 	SplitVertical   = layout.SplitVertical

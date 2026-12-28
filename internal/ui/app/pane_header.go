@@ -66,7 +66,7 @@ func (m *WorkbenchModel) renderPaneHeaderBar(
 			zoomGlyph = m.asciiGlyph("❐", "R")
 		}
 		drawIcon("pane:close:"+info.UID, m.asciiGlyph("×", "x"), kit.ToneError, false)
-		if info.OwnerGroupID != "" {
+		if info.OwnerGroupID != "" || info.OwnerBotID != "" {
 			drawIcon("pane:hide:"+info.UID, m.asciiGlyph("◌", "h"), kit.ToneInfo, false)
 		}
 		drawIcon("pane:zoom:"+info.UID, zoomGlyph, kit.ToneWarning, zoomed)
@@ -262,6 +262,9 @@ func (m *WorkbenchModel) drawCompactIconButton(
 }
 
 func (m *WorkbenchModel) paneHeaderStatus(info appport.PaneInfo, pm pane.Model) (pane.StatusIndicator, bool) {
+	if info.OwnerBotID != "" {
+		return pane.StatusIndicator{Glyph: "◈", Label: "Bot PTY", Tone: "info"}, true
+	}
 	if sp, ok := pm.(pane.StatusIndicatorProvider); ok {
 		ind := sp.StatusIndicator()
 		if ind.Glyph != "" {

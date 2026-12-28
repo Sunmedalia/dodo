@@ -240,7 +240,7 @@ func TestRPCClientWorkbenchEmptySliceNormalization(t *testing.T) {
 	if cands, err := wb.GroupMembers.ListGroupCandidates(ctx, "grp_1"); err != nil || cands == nil {
 		t.Fatalf("ListGroupCandidates empty slice: %#v err=%v", cands, err)
 	}
-	if snap, err := wb.Bot.BotSnapshot(ctx); err != nil || snap.Messages == nil {
+	if snap, err := wb.Bot.BotSnapshot(ctx, ""); err != nil || snap.Messages == nil {
 		t.Fatalf("BotSnapshot empty slice: %#v err=%v", snap.Messages, err)
 	}
 	if res, err := wb.Inbox.PendingInboxRetries(ctx); err != nil || res.Deliveries == nil {
