@@ -372,6 +372,12 @@ func (m *Model) handleConfirmResult(res kit.ConfirmResult, ctx pane.Context) run
 	m.confirmReq = nil
 	m.confirmLabel = ""
 
+	if kind == "delete_bot_key" {
+		if res.OptionID == "confirm" {
+			return m.deleteBotAPIKeyCmd()
+		}
+		return nil
+	}
 	if kind == "repair_hook" && harness != nil {
 		switch res.OptionID {
 		case "repair":

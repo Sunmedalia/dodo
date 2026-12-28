@@ -13,13 +13,6 @@ import (
 	"dodo/internal/terminal"
 )
 
-// KernelAgentPane pairs a pane's workspace/pane identity with its thread-safe AgentController.
-type KernelAgentPane struct {
-	WorkspaceID int
-	PaneID      int
-	Agent       *AgentController
-}
-
 // --- Terminal Drain, Environment, Live Safe Handles ---
 
 // FlushAllTerminals synchronously drains pending PTY output for wsTarget (or all
@@ -60,9 +53,8 @@ func (k *Kernel) PaneMuxEnv(wsID, paneID int) []string {
 	return append([]string(nil), env...)
 }
 
-// PaneCurrentSeq returns the current feed sequence (for terminal panes,
-// flushing buffered PTY output outside WorkspaceManager.mu) or transcript
-// revision (for native agent panes).
+// PaneCurrentSeq returns the current feed sequence for terminal panes
+// (flushing buffered PTY output outside WorkspaceManager.mu).
 func (k *Kernel) PaneCurrentSeq(paneID int) uint64 {
 	if k == nil || k.m == nil || paneID <= 0 {
 		return 0
@@ -70,17 +62,11 @@ func (k *Kernel) PaneCurrentSeq(paneID int) uint64 {
 	m := k.m
 	m.mu.RLock()
 	var termTab *TerminalTab
-	var agentSeq uint64
 	for _, ws := range m.workspaces {
 		if p := ws.Panes[paneID]; p != nil {
-			switch p.Kind {
-			case PaneTerminal:
+			if p.Kind == PaneTerminal {
 				if t := p.ActiveTerminal(); t != nil && t.ActiveSession() != nil {
 					termTab = t
-				}
-			case PaneAgent:
-				if p.Agent != nil {
-					agentSeq = p.Agent.Revision()
 				}
 			}
 			break
@@ -97,7 +83,7 @@ func (k *Kernel) PaneCurrentSeq(paneID int) uint64 {
 			return sess.CurrentFeedSeq()
 		}
 	}
-	return agentSeq
+	return 0
 }
 
 // PaneExternalAgentStale reports whether a terminal pane's cached external
@@ -164,21 +150,6 @@ func kernelExternalAgentStaleFromInspection(extAgent string, insp terminal.Inspe
 	return false
 }
 
-// PaneAgent returns the thread-safe AgentController for paneID, if present.
-func (k *Kernel) PaneAgent(paneID int) (*AgentController, bool) {
-	if k == nil || k.m == nil || paneID <= 0 {
-		return nil, false
-	}
-	k.m.mu.RLock()
-	defer k.m.mu.RUnlock()
-	for _, ws := range k.m.workspaces {
-		if p := ws.Panes[paneID]; p != nil && p.Agent != nil {
-			return p.Agent, true
-		}
-	}
-	return nil, false
-}
-
 // PaneTerminalSession returns the active live terminal.Session for paneID, if any.
 func (k *Kernel) PaneTerminalSession(paneID int) (*terminal.Session, bool) {
 	if k == nil || k.m == nil || paneID <= 0 {
@@ -195,48 +166,6 @@ func (k *Kernel) PaneTerminalSession(paneID int) (*terminal.Session, bool) {
 		}
 	}
 	return nil, false
-}
-
-// WorkspacePrimaryAgent returns the primary AgentController for wsID, if any.
-func (k *Kernel) WorkspacePrimaryAgent(wsID int) (*AgentController, bool) {
-	if k == nil || k.m == nil || wsID <= 0 {
-		return nil, false
-	}
-	k.m.mu.RLock()
-	defer k.m.mu.RUnlock()
-	for _, ws := range k.m.workspaces {
-		if ws.ID == wsID {
-			if ag := ws.PrimaryAgent(); ag != nil {
-				return ag, true
-			}
-			return nil, false
-		}
-	}
-	return nil, false
-}
-
-// AgentPanes returns a lock-free snapshot of all live native AgentController panes.
-func (k *Kernel) AgentPanes() []KernelAgentPane {
-	if k == nil || k.m == nil {
-		return nil
-	}
-	k.m.mu.RLock()
-	defer k.m.mu.RUnlock()
-	var out []KernelAgentPane
-	for _, ws := range k.m.workspaces {
-		for _, tab := range ws.tabs {
-			for _, id := range tab.allPaneIDs() {
-				if p := ws.Panes[id]; p != nil && p.Agent != nil {
-					out = append(out, KernelAgentPane{
-						WorkspaceID: ws.ID,
-						PaneID:      p.ID,
-						Agent:       p.Agent,
-					})
-				}
-			}
-		}
-	}
-	return out
 }
 
 // WorkspaceReview resolves wsID (or the active workspace when wsID <= 0) and
@@ -693,13 +622,4 @@ func (k *Kernel) RestartTerminalTab(target string) error {
 	m.PublishPaneOutput(wsID, wsTabID, paneID)
 	m.emitChange()
 	return nil
-}
-
-// AgentRevision reports the current monotonic revision and liveness of agent paneID.
-func (k *Kernel) AgentRevision(paneID int) (uint64, bool) {
-	ag, ok := k.PaneAgent(paneID)
-	if !ok || ag == nil {
-		return 0, false
-	}
-	return ag.Revision(), true
 }

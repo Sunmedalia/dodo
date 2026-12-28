@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
 	"dodo/internal/daemon"
@@ -48,7 +47,7 @@ func TestInboxServiceParityWithWorkspaceManager(t *testing.T) {
 	resp, err := inbRPC.Inbox(context.Background(), daemon.MuxInboxRequest{
 		Action: "send",
 		From:   "human",
-		To:     "dodo",
+		To:     "codex",
 		Body:   "unified path check",
 	})
 	if err != nil || !resp.OK || resp.Message == nil {
@@ -70,17 +69,17 @@ func TestInboxServiceParityWithWorkspaceManager(t *testing.T) {
 		t.Fatalf("empty send err = %v, want CodeControlInvalid", err)
 	}
 
-	// Native tool ack through WorkspaceManager delegates to the exact same InboxService.
-	ws := mgr.ActiveWorkspace()
-	if _, err := mgr.Inbox().HandleAgentTool(context.Background(), ws.ID, ws.ActivePaneID, "dodo", tools.InboxRequest{
+	// RPC ack delegates through the exact same InboxService and emits inbox.acked.
+	if _, err := inbRPC.Inbox(context.Background(), daemon.MuxInboxRequest{
 		Action:    "ack",
+		Reader:    "codex",
 		MessageID: resp.Message.ID,
 	}); err != nil {
-		t.Fatalf("handleAgentInboxTool(ack): %v", err)
+		t.Fatalf("inbRPC ack: %v", err)
 	}
 	evs = drainBusEvents(ch)
 	if len(evs) != 1 || evs[0].Type != "inbox.acked" || evs[0].InboxID != resp.Message.DisplayID() {
-		t.Fatalf("expected 1 inbox.acked event from native tool, got %+v", evs)
+		t.Fatalf("expected 1 inbox.acked event from ack RPC, got %+v", evs)
 	}
 }
 

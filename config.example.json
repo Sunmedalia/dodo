@@ -7,6 +7,17 @@
   },
   "extraPaths": [],
   "tools": {},
+  "hooks": [],
+  "bot": {
+    "enabled": true,
+    "kind": "openai-chat",
+    "baseUrl": "https://api.openai.com/v1",
+    "apiKeyEnv": "OPENAI_API_KEY",
+    "model": "gpt-4o-mini",
+    "maxSteps": 12,
+    "timeoutSec": 90,
+    "confirmDestructive": true
+  },
   "worktree": {
     "copyFiles": [
       ".env",
@@ -45,50 +56,8 @@
       "members": [
         { "agent": "codex", "alias": "codex", "role": "Reviewer (regressions)", "hidden": true },
         { "agent": "claude", "alias": "claude", "role": "Reviewer (tests)", "hidden": true },
-        { "agent": "dodo", "alias": "dodo", "role": "Summarizer", "hidden": true }
+        { "agent": "gemini", "alias": "gemini", "role": "Summarizer", "hidden": true }
       ]
-    }
-  },
-  "nativeAgent": {
-    "defaultProvider": "my-api",
-    "defaultModel": "model-a",
-    "subagentProvider": "",
-    "subagentModel": "",
-    "defaultMode": "auto",
-    "reasoningEffort": "medium",
-    "maxStepsPerTurn": 0,
-    "maxCostUSDPerTurn": 0,
-    "autoCompact": true,
-    "compactionThreshold": 0.80,
-    "enableRepoMap": true,
-    "sandboxCommands": false,
-    "sensitiveFilePolicy": "confirm",
-    "requireCommandPermission": false,
-    "permissionTimeoutSec": 0,
-    "ui": {
-      "thinkingDisplay": "stream_collapse",
-      "showToolArgs": true,
-      "showTimestamps": true,
-      "showTokenSpeed": false
-    },
-    "skills": {
-      "disabled": []
-    },
-    "mcpServers": {},
-    "providers": {
-      "my-api": {
-        "kind": "openai-chat",
-        "baseURL": "https://example.com/v1",
-        "apiKeyEnv": "MY_API_KEY",
-        "models": [
-          {
-            "id": "model-a"
-          },
-          {
-            "id": "model-b"
-          }
-        ]
-      }
     }
   }
 }

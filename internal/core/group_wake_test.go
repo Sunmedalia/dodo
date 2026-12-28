@@ -3,6 +3,9 @@ package core
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -11,13 +14,25 @@ import (
 	"dodo/internal/group"
 )
 
+func setupFakeCodexInPATH(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake CLI")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nif [ \"$1\" = --help ]; then echo --config; exit; fi\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
+	setupFakeCodexInPATH(t)
 	cfg := config.Default()
 	cfg.UserName = `Alice "<Dev>"`
 	m := NewWorkspaceManager(ManagerOptions{
-		Root:        t.TempDir(),
-		Config:      cfg,
-		SkipTermPTY: true,
+		Root:   t.TempDir(),
+		Config: cfg,
 	})
 	defer m.Close()
 
@@ -34,22 +49,22 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Add 1 online native member, 2 offline native members, and 1 offline member with an unavailable agent.
+	// Add 1 online member, 2 offline members, 1 unavailable agent, and 1 reopening member.
 	hidden := true
 	online, err := m.AddGroupMember(context.Background(), group.AddMemberRequest{
-		Group: g.ID, AgentID: config.NativeAgentID, Alias: "online", Source: group.SourceSpawned, ManagedHidden: &hidden,
+		Group: g.ID, AgentID: "codex", Alias: "online", Source: group.SourceSpawned, ManagedHidden: &hidden,
 	})
 	if err != nil {
 		t.Fatalf("AddGroupMember online: %v", err)
 	}
 	off1, err := eng.Store().AddMember(group.Member{
-		GroupID: g.ID, Alias: "off1", AgentID: config.NativeAgentID, Source: group.SourceSpawned, ManagedHidden: true,
+		GroupID: g.ID, Alias: "off1", AgentID: "codex", Source: group.SourceSpawned, ManagedHidden: true,
 	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	off2, err := eng.Store().AddMember(group.Member{
-		GroupID: g.ID, Alias: "off2", AgentID: config.NativeAgentID, Source: group.SourceSpawned, ManagedHidden: true,
+		GroupID: g.ID, Alias: "off2", AgentID: "codex", Source: group.SourceSpawned, ManagedHidden: true,
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -60,11 +75,10 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := eng.Store().AddMember(group.Member{
-		GroupID: g.ID, Alias: "busy", AgentID: config.NativeAgentID, Source: group.SourceSpawned, ManagedHidden: true,
+		GroupID: g.ID, Alias: "busy", AgentID: "codex", Source: group.SourceSpawned, ManagedHidden: true,
 	}, false); err != nil {
 		t.Fatal(err)
 	}
-	// Mark "busy" as already reopening.
 	members, _ := eng.Store().ListMembers(g.ID)
 	var busyID string
 	for _, mem := range members {
@@ -136,11 +150,11 @@ func TestWakeGroupMembersAndUserNamePropagation(t *testing.T) {
 }
 
 func TestHideGroupSessions(t *testing.T) {
+	setupFakeCodexInPATH(t)
 	cfg := config.Default()
 	m := NewWorkspaceManager(ManagerOptions{
-		Root:        t.TempDir(),
-		Config:      cfg,
-		SkipTermPTY: true,
+		Root:   t.TempDir(),
+		Config: cfg,
 	})
 	defer m.Close()
 
@@ -155,22 +169,22 @@ func TestHideGroupSessions(t *testing.T) {
 	visible := false
 	hidden := true
 	if _, err := m.AddGroupMember(context.Background(), group.AddMemberRequest{
-		Group: g.ID, AgentID: config.NativeAgentID, Alias: "vis1", Source: group.SourceSpawned, ManagedHidden: &visible,
+		Group: g.ID, AgentID: "codex", Alias: "vis1", Source: group.SourceSpawned, ManagedHidden: &visible,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.AddGroupMember(context.Background(), group.AddMemberRequest{
-		Group: g.ID, AgentID: config.NativeAgentID, Alias: "vis2", Source: group.SourceSpawned, ManagedHidden: &visible,
+		Group: g.ID, AgentID: "codex", Alias: "vis2", Source: group.SourceSpawned, ManagedHidden: &visible,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.AddGroupMember(context.Background(), group.AddMemberRequest{
-		Group: g.ID, AgentID: config.NativeAgentID, Alias: "already_bg", Source: group.SourceSpawned, ManagedHidden: &hidden,
+		Group: g.ID, AgentID: "codex", Alias: "already_bg", Source: group.SourceSpawned, ManagedHidden: &hidden,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := eng.Store().AddMember(group.Member{
-		GroupID: g.ID, Alias: "off", AgentID: config.NativeAgentID, Source: group.SourceSpawned, ManagedHidden: true,
+		GroupID: g.ID, Alias: "off", AgentID: "codex", Source: group.SourceSpawned, ManagedHidden: true,
 	}, false); err != nil {
 		t.Fatal(err)
 	}

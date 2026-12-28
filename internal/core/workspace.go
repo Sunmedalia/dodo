@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"dodo/internal/agentbackend/external"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
 	"dodo/internal/core/ports"
@@ -29,7 +30,6 @@ type Pane struct {
 	GroupID      string // optional active group ID for PaneGroup
 	OwnerGroupID string // group ID that spawned this member pane (used for persistent Hide button)
 	CustomTitle  string // optional user-assigned pane title (empty = auto)
-	Agent        *AgentController
 	Files        *FilesController
 	tab          *WorkspaceTab
 
@@ -261,13 +261,6 @@ func (ws *Workspace) FindPaneByKindAny(kind PaneKind) *Pane {
 	return nil
 }
 
-func (ws *Workspace) PrimaryAgent() *AgentController {
-	if p := ws.FindPaneByKind(PaneAgent); p != nil {
-		return p.Agent
-	}
-	return nil
-}
-
 // WorkspaceStatus summarizes live activity for the left Workspace Rail.
 type WorkspaceStatus struct {
 	WorkspaceID  int
@@ -327,9 +320,8 @@ type ManagerOptions struct {
 	Root                  string
 	Config                config.Config
 	Backend               workspace.Backend
-	TerminalStarter       TerminalStarter         // optional PTY session starter (defaults to backend.(TerminalStarter) or terminal.StartWithOptions)
-	AgentBackend          AgentBackend            // pluggable default native agent backend
-	ExternalAgentBackends map[string]AgentBackend // optional external CLI adapters keyed by agent ID (claude, codex, gemini, ...)
+	TerminalStarter       TerminalStarter              // optional PTY session starter (defaults to backend.(TerminalStarter) or terminal.StartWithOptions)
+	ExternalAgentBackends map[string]*external.Backend // optional external CLI adapters keyed by agent ID (claude, codex, gemini, ...)
 	Version               string
 	BuildID               string
 	DaemonID              string
@@ -388,8 +380,7 @@ type WorkspaceManager struct {
 	cfg             config.Config
 	backend         workspace.Backend
 	termStarter     TerminalStarter
-	agentBackend    AgentBackend
-	externalAgents  map[string]AgentBackend
+	externalAgents  map[string]*external.Backend
 	clock           ports.Clock
 	cmdRunner       ports.CommandRunner
 	procInspector   ports.ProcessInspector
@@ -512,8 +503,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		cfg:             cfg,
 		backend:         backend,
 		termStarter:     opts.TerminalStarter,
-		agentBackend:    opts.AgentBackend,
-		externalAgents:  cloneAgentBackendMap(opts.ExternalAgentBackends),
+		externalAgents:  cloneExternalBackendMap(opts.ExternalAgentBackends),
 		clock:           clk,
 		cmdRunner:       cmdRunner,
 		procInspector:   procInspector,
@@ -567,7 +557,7 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 		Publisher:     managerInboxPublisher{m: m},
 		OnChange:      m.emitChange,
 	})
-	// Initialize workspace #1 on main repo root with a primary Agent pane.
+	// Initialize workspace #1 on main repo root with a default Terminal pane.
 	// The local workbench only needs the branch label here. A full status
 	// walks untracked files and can block first paint in a large checkout.
 	branch, _ := gitservice.ReadHeadBranch(root)
@@ -576,9 +566,11 @@ func NewWorkspaceManager(opts ManagerOptions) *WorkspaceManager {
 			branch = st.Branch
 		}
 	}
-	ws, _ := m.newWorkspaceLocked("main", root, false, branch, "", PaneAgent)
+	m.mu.Lock()
+	ws, _ := m.newWorkspaceLocked("main", root, false, branch, "", PaneTerminal)
 	m.workspaces = append(m.workspaces, ws)
 	m.activeWSID = ws.ID
+	m.mu.Unlock()
 	if !opts.SkipTermPTY {
 		m.startTerminalInspector()
 	} else {
@@ -595,6 +587,37 @@ func (m *WorkspaceManager) StructuralRevision() uint64 {
 		return 0
 	}
 	return m.structuralRev.Load()
+}
+
+// ExternalAgentFor returns the registered external CLI adapter for agentID, if any.
+func (m *WorkspaceManager) ExternalAgentFor(agentID string) *external.Backend {
+	if m == nil {
+		return nil
+	}
+	key := strings.ToLower(strings.TrimSpace(agentID))
+	if key == "" {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.externalAgents == nil {
+		return nil
+	}
+	return m.externalAgents[key]
+}
+
+func cloneExternalBackendMap(in map[string]*external.Backend) map[string]*external.Backend {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]*external.Backend, len(in))
+	for k, v := range in {
+		if v == nil {
+			continue
+		}
+		out[strings.ToLower(strings.TrimSpace(k))] = v
+	}
+	return out
 }
 
 func (m *WorkspaceManager) emitChange() {

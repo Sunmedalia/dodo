@@ -125,3 +125,36 @@ func TestLegacyTUIRetiredGuardrail(t *testing.T) {
 		t.Fatalf("expected legacy-tui-retired violation, got %+v", tmpVs)
 	}
 }
+
+func TestNativeAgentRetiredGuardrail(t *testing.T) {
+	t.Parallel()
+
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot resolve caller path")
+	}
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+	vs, err := checkNativeAgentRetired(repoRoot)
+	if err != nil {
+		t.Fatalf("checkNativeAgentRetired(repo): %v", err)
+	}
+	if len(vs) != 0 {
+		t.Fatalf("expected 0 retired built-in coding agent files in live repo, got %+v", vs)
+	}
+
+	tmpRoot := t.TempDir()
+	badDir := filepath.Join(tmpRoot, "internal", "agent", "harness")
+	if err := os.MkdirAll(badDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badDir, "resurrected.go"), []byte("package harness\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tmpVs, err := checkNativeAgentRetired(tmpRoot)
+	if err != nil {
+		t.Fatalf("checkNativeAgentRetired(tmp): %v", err)
+	}
+	if len(tmpVs) != 1 || tmpVs[0].Rule != "native-agent-retired" {
+		t.Fatalf("expected native-agent-retired violation, got %+v", tmpVs)
+	}
+}

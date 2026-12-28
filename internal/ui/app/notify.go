@@ -9,7 +9,6 @@ import (
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
 	"dodo/internal/ui/runtime"
-	"dodo/internal/ui/store"
 )
 
 const (
@@ -44,22 +43,10 @@ type doneNotice struct {
 	at        time.Time
 }
 
-type agentStreamOverlay struct {
-	minSeq       uint64
-	hasTurn      bool
-	turnActive   bool
-	state        string
-	hasPerms     bool
-	perms        int
-	blocked      bool
-	blockSummary string
-}
-
 type attentionState struct {
 	doneMeta                map[string]doneNotice
 	recentDone              *doneNotice
 	paneReturn              *paneReturnState
-	liveAgent               map[string]agentStreamOverlay
 	lastExternalCompletedMs map[string]int64
 	spinIdx                 int
 	otherProjects           []ProjectEntry
@@ -82,15 +69,6 @@ type paneAttentionSnapshot struct {
 	turnActive bool
 	perms      int
 	hasError   bool
-}
-
-func isActiveAgentState(state string) bool {
-	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "running", "thinking", "working", "verifying", "streaming":
-		return true
-	default:
-		return false
-	}
 }
 
 func isExternalStateStale(p appport.PaneInfo) bool {
@@ -136,9 +114,6 @@ func isPaneTurnActive(p appport.PaneInfo) bool {
 	if p.Exited {
 		return false
 	}
-	if p.AgentTurnActive || isActiveAgentState(p.AgentState) {
-		return true
-	}
 	return isExternalAgentRunning(p)
 }
 
@@ -153,178 +128,11 @@ func isPaneError(p appport.PaneInfo) bool {
 	if p.Exited {
 		return false
 	}
-	if strings.EqualFold(p.AgentState, "error") {
-		return true
-	}
 	if isExternalStateStale(p) {
 		return false
 	}
 	return strings.EqualFold(p.ExternalState, "error") ||
 		strings.EqualFold(p.ExternalState, "failed")
-}
-
-// reconcileLiveAgentOverlays preserves fresher live AgentStreamMsg updates
-// whenever an older in-flight WorkspaceSnapshot (0 < seq < overlay.minSeq)
-// arrives after the stream transition, preventing spurious "Completed" alerts.
-func (m *WorkbenchModel) reconcileLiveAgentOverlays(snapshotSeq uint64) {
-	if m == nil || len(m.attention.liveAgent) == 0 {
-		return
-	}
-	for i := range m.store.Snapshot.Panes {
-		p := &m.store.Snapshot.Panes[i]
-		ov, ok := m.attention.liveAgent[p.UID]
-		if !ok {
-			continue
-		}
-		if snapshotSeq == 0 || snapshotSeq >= ov.minSeq {
-			delete(m.attention.liveAgent, p.UID)
-			continue
-		}
-		if ov.hasTurn {
-			p.AgentTurnActive = ov.turnActive
-			p.AgentState = ov.state
-		}
-		if ov.hasPerms {
-			p.PendingPermissions = ov.perms
-			p.Blocked = ov.blocked
-			p.BlockSummary = ov.blockSummary
-		}
-		switch {
-		case p.PendingPermissions > 0 || p.Blocked:
-			p.State = "blocked"
-		case p.AgentTurnActive:
-			p.State = "running"
-		case p.AgentState != "":
-			p.State = p.AgentState
-		default:
-			p.State = "idle"
-		}
-	}
-}
-
-// syncAgentStreamIntoStore projects live AgentStreamMsg lifecycle transitions
-// (turn active, state, pending permissions) directly into the store snapshot so
-// TopBar, TabBar, Sidebar, and notification badges reflect real-time state
-// without waiting for an asynchronous WorkspaceSnapshot round-trip.
-func (m *WorkbenchModel) syncAgentStreamIntoStore(msg store.AgentStreamMsg) {
-	if m == nil || m.store == nil || msg.PaneUID == "" {
-		return
-	}
-	ev := msg.Event
-	if ev.Kind != "snapshot" && ev.Kind != "meta" && ev.Kind != "permissions" {
-		return
-	}
-	idx := -1
-	for i := range m.store.Snapshot.Panes {
-		if m.store.Snapshot.Panes[i].UID == msg.PaneUID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return
-	}
-	p := &m.store.Snapshot.Panes[idx]
-	changed := false
-
-	applyPermSlice := func(perms []appport.PermissionItem) {
-		n := len(perms)
-		if p.PendingPermissions != n {
-			p.PendingPermissions = n
-			changed = true
-		}
-		if n > 0 {
-			if !p.Blocked {
-				p.Blocked = true
-				changed = true
-			}
-			summary := strings.TrimSpace(perms[0].Title)
-			if summary == "" {
-				summary = strings.TrimSpace(perms[0].ToolName)
-			}
-			if summary != "" && p.BlockSummary != summary {
-				p.BlockSummary = summary
-				changed = true
-			}
-		} else {
-			if p.Blocked {
-				p.Blocked = false
-				changed = true
-			}
-			if p.BlockSummary != "" {
-				p.BlockSummary = ""
-				changed = true
-			}
-		}
-	}
-
-	switch ev.Kind {
-	case "snapshot":
-		if ev.Snapshot == nil {
-			return
-		}
-		if p.AgentTurnActive != ev.Snapshot.TurnActive {
-			p.AgentTurnActive = ev.Snapshot.TurnActive
-			changed = true
-		}
-		if p.AgentState != ev.Snapshot.State {
-			p.AgentState = ev.Snapshot.State
-			changed = true
-		}
-		applyPermSlice(ev.Snapshot.Permissions)
-	case "meta":
-		if ev.Meta == nil {
-			return
-		}
-		if p.AgentTurnActive != ev.Meta.TurnActive {
-			p.AgentTurnActive = ev.Meta.TurnActive
-			changed = true
-		}
-		if ev.Meta.State != "" && p.AgentState != ev.Meta.State {
-			p.AgentState = ev.Meta.State
-			changed = true
-		} else if ev.Meta.TurnActive && strings.EqualFold(p.AgentState, "error") {
-			p.AgentState = "thinking"
-			changed = true
-		} else if !ev.Meta.TurnActive && isActiveAgentState(p.AgentState) {
-			p.AgentState = "ready"
-			changed = true
-		}
-	case "permissions":
-		applyPermSlice(ev.Permissions)
-	}
-
-	if changed {
-		if m.attention.liveAgent == nil {
-			m.attention.liveAgent = make(map[string]agentStreamOverlay)
-		}
-		ov := m.attention.liveAgent[msg.PaneUID]
-		ov.minSeq = m.store.NextRefreshSeq()
-		if ev.Kind == "snapshot" || ev.Kind == "meta" {
-			ov.hasTurn = true
-			ov.turnActive = p.AgentTurnActive
-			ov.state = p.AgentState
-		}
-		if ev.Kind == "snapshot" || ev.Kind == "permissions" {
-			ov.hasPerms = true
-			ov.perms = p.PendingPermissions
-			ov.blocked = p.Blocked
-			ov.blockSummary = p.BlockSummary
-		}
-		m.attention.liveAgent[msg.PaneUID] = ov
-
-		switch {
-		case p.PendingPermissions > 0 || p.Blocked:
-			p.State = "blocked"
-		case p.AgentTurnActive:
-			p.State = "running"
-		case p.AgentState != "":
-			p.State = p.AgentState
-		default:
-			p.State = "idle"
-		}
-		m.syncAttentionAndNotify()
-	}
 }
 
 // syncAttentionAndNotify compares the latest WorkspaceSnapshot against prior
@@ -434,11 +242,6 @@ func (m *WorkbenchModel) syncAttentionAndNotify() {
 	for uid := range m.prevPaneAttention {
 		if _, ok := alive[uid]; !ok {
 			delete(m.prevPaneAttention, uid)
-		}
-	}
-	for uid := range m.attention.liveAgent {
-		if _, ok := alive[uid]; !ok {
-			delete(m.attention.liveAgent, uid)
 		}
 	}
 	if m.attention.recentDone != nil {
@@ -701,5 +504,5 @@ func (m *WorkbenchModel) handleExternalAgentEvent(ev appport.EventEnvelope) {
 }
 
 func isAgentOrExternalAgentPane(p appport.PaneInfo) bool {
-	return strings.EqualFold(p.Kind, "agent") || strings.TrimSpace(p.ExternalAgent) != ""
+	return strings.TrimSpace(p.ExternalAgent) != ""
 }

@@ -334,10 +334,7 @@ func (m *WorkbenchModel) paneSidebarRow(p appport.PaneInfo, prefix, focusedUID, 
 	case isPaneRunning(p):
 		state = "running"
 	default:
-		state = p.AgentState
-		if state == "" {
-			state = p.ExternalState
-		}
+		state = p.ExternalState
 	}
 	if p.Collapsed {
 		title += " (hidden)"

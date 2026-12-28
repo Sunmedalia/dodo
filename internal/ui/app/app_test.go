@@ -53,7 +53,6 @@ type fakeBackend struct {
 	zoomedPaneID    int
 	eventCh         chan appport.EventEnvelope
 	termFrameCh     chan appport.TerminalFrame
-	agentStreamCh   chan appport.AgentStreamEvent
 	streamStartedCh chan string
 }
 
@@ -140,7 +139,7 @@ func sampleWorkspaceSnapshot() appport.WorkspaceSnapshot {
 			},
 		},
 		Panes: []appport.PaneInfo{
-			{WorkspaceID: 1, TabID: 10, PaneID: 1, Ref: "w1:t1:p1", UID: "pn_agent", Kind: "agent", Title: "Dodo Agent", Focused: true, AgentTurnActive: true, PendingPermissions: 1},
+			{WorkspaceID: 1, TabID: 10, PaneID: 1, Ref: "w1:t1:p1", UID: "pn_agent", Kind: "terminal", Title: "claude", Focused: true, ExternalAgent: "claude", ExternalState: "running", PendingPermissions: 1},
 			{WorkspaceID: 1, TabID: 10, PaneID: 2, Ref: "w1:t1:p2", UID: "pn_term", Kind: "terminal", Title: "zsh"},
 			{WorkspaceID: 1, TabID: 10, PaneID: 3, Ref: "w1:t1:p3", UID: "pn_files", Kind: "files", Title: "Files"},
 			{WorkspaceID: 1, TabID: 11, PaneID: 4, Ref: "w1:t2:p4", UID: "pn_diff", Kind: "diff", Title: "Diff Review"},
@@ -153,8 +152,6 @@ func (f *fakeBackend) client() appport.WorkbenchClient {
 	return appport.WorkbenchClient{
 		Queries:        f,
 		Layout:         f,
-		Agent:          fakeAgentPort{},
-		Approvals:      fakeApprovalPort{},
 		Review:         fakeReviewPort{},
 		Tasks:          fakeTaskPort{},
 		Terminal:       fakeTerminalPort{},
@@ -168,8 +165,8 @@ func (f *fakeBackend) client() appport.WorkbenchClient {
 		Files:          fakeFilesPort{},
 		Git:            fakeGitPort{},
 		Config:         &fakeConfigPort{},
+		Bot:            &fakeBotPort{},
 		TerminalStream: f,
-		AgentStream:    f,
 		Surface:        f,
 	}
 }
@@ -407,36 +404,54 @@ func (f *fakeBackend) SwitchTerminalTab(context.Context, string, int) error { re
 func (f *fakeBackend) CloseTerminalTab(context.Context, string, int) error  { return nil }
 func (f *fakeBackend) RestartTerminalTab(context.Context, string) error     { return nil }
 
-func (f *fakeBackend) StreamAgent(ctx context.Context, target string, _ uint64) (<-chan appport.AgentStreamEvent, func(), error) {
+// Stubs for the remaining ports to guarantee a complete WorkbenchClient.
+type fakeBotPort struct {
+	mu       sync.Mutex
+	snap     appport.BotSnapshot
+	sends    []appport.BotSendRequest
+	confirms []appport.BotConfirmRequest
+	cancels  int
+	clears   int
+}
+
+func (f *fakeBotPort) BotSnapshot(context.Context) (appport.BotSnapshot, error) {
 	f.mu.Lock()
-	ch := f.agentStreamCh
-	started := f.streamStartedCh
-	f.mu.Unlock()
-	if started != nil {
-		select {
-		case started <- "agent:" + target:
-		default:
-		}
-	}
-	if ch == nil {
-		local := make(chan appport.AgentStreamEvent)
-		go func() {
-			<-ctx.Done()
-			close(local)
-		}()
-		return local, func() {}, nil
-	}
-	return ch, func() {}, nil
+	defer f.mu.Unlock()
+	return f.snap, nil
+}
+func (f *fakeBotPort) BotSend(_ context.Context, req appport.BotSendRequest) (appport.BotActionResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sends = append(f.sends, req)
+	cp := f.snap
+	return appport.BotActionResult{OK: true, Snapshot: &cp}, nil
+}
+func (f *fakeBotPort) BotCancel(context.Context) (appport.BotActionResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancels++
+	f.snap.Busy = false
+	cp := f.snap
+	return appport.BotActionResult{OK: true, Snapshot: &cp}, nil
+}
+func (f *fakeBotPort) BotClear(context.Context) (appport.BotActionResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clears++
+	f.snap.Messages = nil
+	f.snap.PendingConfirm = nil
+	cp := f.snap
+	return appport.BotActionResult{OK: true, Snapshot: &cp}, nil
+}
+func (f *fakeBotPort) BotConfirm(_ context.Context, req appport.BotConfirmRequest) (appport.BotActionResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.confirms = append(f.confirms, req)
+	f.snap.PendingConfirm = nil
+	cp := f.snap
+	return appport.BotActionResult{OK: true, Snapshot: &cp}, nil
 }
 
-// Stubs for the remaining 14 ports to guarantee a complete 20-port WorkbenchClient.
-type fakeAgentPort struct{ appport.AgentSessionPort }
-
-func (fakeAgentPort) AgentSnapshot(context.Context, string) (appport.AgentTranscriptSnapshot, error) {
-	return appport.AgentTranscriptSnapshot{}, nil
-}
-
-type fakeApprovalPort struct{ appport.ApprovalPort }
 type fakeReviewPort struct{ appport.ReviewPort }
 
 func (fakeReviewPort) ListReviewFiles(context.Context, int) (appport.ReviewSnapshot, error) {
@@ -735,17 +750,13 @@ func TestPrefixKeymapDispatchAllCoreCommands(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	// Splits: %, v, V, ", s, S
+	// Splits: %, " (terminal splits); Alt+B opens Dodo Bot overlay.
 	sendPrefix(h, tcell.KeyRune, '%', tcell.ModNone)
-	sendPrefix(h, tcell.KeyRune, 'V', tcell.ModShift)
 	sendPrefix(h, tcell.KeyRune, '"', tcell.ModNone)
-	sendPrefix(h, tcell.KeyRune, 'S', tcell.ModShift)
 	h.DrainCmds(ctx)
-	if len(fb.splits) != 4 ||
+	if len(fb.splits) != 2 ||
 		fb.splits[0].Direction != "right" || fb.splits[0].Kind != "terminal" ||
-		fb.splits[1].Direction != "right" || fb.splits[1].Kind != "agent" ||
-		fb.splits[2].Direction != "down" || fb.splits[2].Kind != "terminal" ||
-		fb.splits[3].Direction != "down" || fb.splits[3].Kind != "agent" {
+		fb.splits[1].Direction != "down" || fb.splits[1].Kind != "terminal" {
 		t.Fatalf("unexpected split dispatches: %+v", fb.splits)
 	}
 
@@ -776,10 +787,10 @@ func TestPrefixKeymapDispatchAllCoreCommands(t *testing.T) {
 	if m.Store().FocusedPaneUID != "pn_files" {
 		t.Fatalf("after ^B o focused = %q, want pn_files", m.Store().FocusedPaneUID)
 	}
-	// Focus agent back via ^B a
-	sendPrefix(h, tcell.KeyRune, 'a', tcell.ModNone)
+	// Focus terminal back via ^B t (from pn_files -> pn_agent)
+	sendPrefix(h, tcell.KeyRune, 't', tcell.ModNone)
 	if m.Store().FocusedPaneUID != "pn_agent" {
-		t.Fatalf("after ^B a focused = %q, want pn_agent", m.Store().FocusedPaneUID)
+		t.Fatalf("after ^B t focused = %q, want pn_agent", m.Store().FocusedPaneUID)
 	}
 
 	// Resize H/J/K/L, swap {/}, balance =, cycle preset Space
@@ -906,7 +917,7 @@ func TestBSPMouseFocusDividerDragSidebarEdgeDragAndHeaderButtons(t *testing.T) {
 	h.Draw()
 
 	view := h.ViewText()
-	for _, want := range []string{"main-app", "feat/u2", "Spaces", "Agents", "Groups", "Menu ▴", "Dodo Agent", "zsh", "Files"} {
+	for _, want := range []string{"main-app", "feat/u2", "Spaces", "Agents", "Groups", "Menu ▴", "claude", "zsh", "Files"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected workbench view to contain %q", want)
 		}

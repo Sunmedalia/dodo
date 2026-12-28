@@ -11,10 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/core"
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/orchsvc"
 	"dodo/internal/daemon"
 	o "dodo/internal/orchestration"
@@ -77,18 +75,6 @@ func (m *testManager) muxInbox(req daemon.MuxInboxRequest) (daemon.MuxInboxRespo
 
 func (m *testManager) muxHook(ctx context.Context, req daemon.MuxHookRequest) (daemon.MuxHookResponse, error) {
 	return muxrpc.NewHookHandler(m.disp).Hook(ctx, req)
-}
-
-func (m *testManager) muxPermissions(req daemon.MuxPermissionsRequest) (daemon.MuxPermissionsResponse, error) {
-	return muxrpc.NewAgentHandler(m.disp).Permissions(req)
-}
-
-func (m *testManager) muxApprove(req daemon.MuxApproveRequest) (daemon.MuxApproveResponse, error) {
-	return muxrpc.NewAgentHandler(m.disp).Approve(req)
-}
-
-func (m *testManager) muxAgent(ctx context.Context, req daemon.MuxAgentRequest) (daemon.MuxAgentResponse, error) {
-	return muxrpc.NewAgentHandler(m.disp).Agent(ctx, req)
 }
 
 func (m *testManager) muxSplit(req daemon.MuxSplitRequest) (daemon.MuxSplitResponse, error) {
@@ -294,36 +280,6 @@ func (b *stubTermBackend) Inspect(_, _ string) (terminal.Inspection, bool) {
 	return terminal.Inspection{}, false
 }
 
-type stubLLMProvider struct {
-	reply string
-}
-
-func (s *stubLLMProvider) ID() string   { return "stub" }
-func (s *stubLLMProvider) Kind() string { return "openai" }
-func (s *stubLLMProvider) Capabilities() llm.ProviderCapabilities {
-	return llm.ProviderCapabilities{}
-}
-func (s *stubLLMProvider) Stream(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
-	emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: s.reply})
-	return llm.Usage{InputTokens: 12, OutputTokens: 8}, "end_turn", nil
-}
-
-func testNativeConfig(defaultProvider, defaultModel string) config.Config {
-	cfg := config.Default()
-	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"anthropic": {Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com", APIKeyEnv: "ANTHROPIC_API_KEY"},
-		"openai":    {Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY"},
-		"gemini":    {Kind: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta", APIKeyEnv: "GEMINI_API_KEY"},
-		"ollama":    {Kind: "openai-chat", Name: "Ollama", BaseURL: "http://127.0.0.1:11434/v1"},
-	}
-	cfg.NativeAgent.DefaultProvider = defaultProvider
-	cfg.NativeAgent.DefaultModel = defaultModel
-	if defaultProvider != "" && defaultModel != "" {
-		cfg.NativeAgent.UpsertModel(config.ModelConfig{ID: defaultModel, Provider: defaultProvider})
-	}
-	return cfg
-}
-
 func newTestGroupManager(t *testing.T, dir string) *testManager {
 	t.Helper()
 	mgr := newTestManager(core.ManagerOptions{
@@ -335,24 +291,6 @@ func newTestGroupManager(t *testing.T, dir string) *testManager {
 	t.Cleanup(mgr.Close)
 	return mgr
 }
-
-type waitingGroupRunner struct {
-	agentctrl.Runner
-	started chan context.Context
-}
-
-func (r *waitingGroupRunner) Send(ctx context.Context, _ string, _ []string) error {
-	select {
-	case r.started <- ctx:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func (r *waitingGroupRunner) Cancel() {}
-func (r *waitingGroupRunner) Close()  {}
 
 func initTempGitRepoForVerify(t *testing.T) (string, string) {
 	t.Helper()

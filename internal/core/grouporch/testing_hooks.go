@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/group"
 	o "dodo/internal/orchestration"
 	"dodo/internal/terminal"
@@ -66,11 +65,6 @@ func (d *Dispatcher) RunJobForTest(job DispatchJob) {
 // EnqueueJobForTest enqueues a single dispatch job onto its per-pane worker queue.
 func (d *Dispatcher) EnqueueJobForTest(job DispatchJob) {
 	d.enqueueOne(job.toInternal())
-}
-
-// RunNativeForTest invokes native turn dispatch directly for integration tests.
-func (d *Dispatcher) RunNativeForTest(ctx context.Context, a *agentctrl.AgentController, job DispatchJob, envelope string, remaining time.Duration) {
-	d.runNative(ctx, a, job.toInternal(), envelope, remaining)
 }
 
 // AcquireSlotForTest acquires a group concurrency slot.

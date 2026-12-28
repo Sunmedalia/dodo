@@ -134,6 +134,9 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	case "enter", "space":
 		return m.activateSelectedRow(ctx)
 	default:
+		if cmd, ok := m.handleBotKey(name, ctx); ok {
+			return cmd
+		}
 		if cmd, ok := m.handleEcoKey(name, ctx); ok {
 			return cmd
 		}
@@ -226,17 +229,11 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 	if !ok {
 		return nil
 	}
-	if cmd, handled := m.activateEcoRow(row, ctx); handled {
+	if cmd, handled := m.activateBotRow(row, ctx); handled {
 		return cmd
 	}
-	if strings.HasPrefix(row.id, "agentcfg:") {
-		tab := strings.TrimPrefix(row.id, "agentcfg:")
-		if ctx.HostAction != nil {
-			ctx.HostAction(pane.HostAction{Kind: "open_agent_config", Target: tab})
-		} else {
-			m.setNotice(kit.ToneInfo, "Open an Agent pane to configure "+tab, ctx)
-		}
-		return nil
+	if cmd, handled := m.activateEcoRow(row, ctx); handled {
+		return cmd
 	}
 	switch row.kind {
 	case rowReadOnly:
@@ -308,7 +305,7 @@ func (m *Model) activateSelectedRow(ctx pane.Context) runtime.Cmd {
 			return m.updateConfigCmd(appport.ConfigUpdateRequest{ResetThemeOverrides: true, Persist: true})
 		}
 		initVal := row.value
-		if initVal == "(auto)" || initVal == "(none)" || initVal == "(system default)" || initVal == "(theme default)" || initVal == "(transparent default)" {
+		if initVal == "(auto)" || initVal == "(none)" || initVal == "(system default)" || initVal == "(theme default)" || initVal == "(transparent default)" || initVal == "(protocol default)" || initVal == "(default for protocol)" || initVal == "(not set)" {
 			initVal = ""
 		}
 		fm := kit.NewFormModal(m.paneUID+":edit", "Edit "+row.label)
@@ -404,6 +401,14 @@ func (m *Model) handleEditResult(res kit.FormResult, ctx pane.Context) runtime.C
 			m.editForm.Error = msg
 		}
 		return nil
+	}
+	if bcmd, errMsg, handled := m.finishBotEdit(*row, val); handled {
+		if errMsg != "" {
+			return setErr(errMsg)
+		}
+		m.editForm = nil
+		m.editRow = nil
+		return bcmd
 	}
 	if row.kind == rowInt {
 		n, err := strconv.Atoi(val)
@@ -542,6 +547,15 @@ func (m *Model) resetSelectedSetting(ctx pane.Context) runtime.Cmd {
 		"themeForeground":            "theme.foreground",
 		"themeAccent":                "theme.accent",
 		"themeSyntax":                "theme.syntax",
+		"bot:enabled":                "bot.enabled",
+		"bot:kind":                   "bot.kind",
+		"bot:baseUrl":                "bot.baseURL",
+		"bot:model":                  "bot.model",
+		"bot:apiKeyEnv":              "bot.apiKeyEnv",
+		"bot:confirmDestructive":     "bot.confirmDestructive",
+		"bot:maxSteps":               "bot.maxSteps",
+		"bot:timeoutSec":             "bot.timeoutSec",
+		"bot:allowInsecureHttp":      "bot.allowInsecureHTTP",
 	}
 	key, ok := resetMap[row.id]
 	if !ok {

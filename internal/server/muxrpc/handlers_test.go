@@ -477,37 +477,22 @@ func TestInboxHandlerWireContractAndRetryPayload(t *testing.T) {
 	}
 }
 
-type fakeAgentBackend struct{}
+type fakeBotBackend struct{}
 
-func (fakeAgentBackend) ListPermissions(string) ([]appport.PermissionItem, error) {
-	return []appport.PermissionItem{{
-		ID: "p1", WorkspaceID: 1, PaneID: 2, Title: "Run bash", CanAlways: true,
-		Options: []appport.PermissionOption{{ID: "o1", Kind: "allow_once", Name: "Allow"}},
-	}}, nil
+func (fakeBotBackend) BotSnapshot(context.Context) (appport.BotSnapshot, error) {
+	return appport.BotSnapshot{Configured: true, Enabled: true, Model: "gpt-4o-mini"}, nil
 }
-func (fakeAgentBackend) ResolveApproval(req appport.ApprovalDecision) (appport.ApprovalResult, error) {
-	if req.Decision == "stale" {
-		return appport.ApprovalResult{}, appport.NewError(appport.CodeStalePrecondition, "stale perm")
-	}
-	return appport.ApprovalResult{
-		Applied: false, AlreadyResolved: true, WorkspaceID: 1, PaneID: 2,
-		PermissionID: req.PermissionID, ResolvedBy: "other", Reason: "already_resolved",
-	}, nil
+func (fakeBotBackend) BotSend(_ context.Context, req appport.BotSendRequest) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true, Busy: true, Message: req.Prompt}, nil
 }
-func (fakeAgentBackend) ExecuteAgentOp(_ context.Context, req AgentOpRequest) (AgentOpResult, error) {
-	return AgentOpResult{
-		OK: true, WorkspaceID: 1, PaneID: 2, Op: req.Op,
-		Capabilities: &appport.AgentCapabilities{Name: "dodo", Kind: "native", SupportsResume: true},
-		Sessions:     []appport.AgentSessionSummary{{ID: "s1", Title: "chat"}},
-		RewindPoints: []appport.RewindPointInfo{{ID: "rw1", Files: []string{"a.go"}}},
-	}, nil
+func (fakeBotBackend) BotCancel(context.Context) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true, Message: "cancelled"}, nil
 }
-func (fakeAgentBackend) AgentTranscriptSnapshot(string) (appport.AgentTranscriptSnapshot, error) {
-	return appport.AgentTranscriptSnapshot{
-		DaemonID: "d1", WorkspaceID: 1, PaneID: 2, PaneUID: "pn_abc123", Revision: 4,
-		Items:       []appport.TranscriptItem{{ID: "i1", Kind: "assistant", Text: "hi"}},
-		Permissions: []appport.PermissionItem{{ID: "p1", WorkspaceID: 1, PaneID: 2, Title: "Run"}},
-	}, nil
+func (fakeBotBackend) BotClear(context.Context) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true, Message: "cleared"}, nil
+}
+func (fakeBotBackend) BotConfirm(_ context.Context, req appport.BotConfirmRequest) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true, Message: req.ConfirmID}, nil
 }
 
 type fakeHookBackend struct {
@@ -543,39 +528,24 @@ func (f *fakeGroupService) GroupWithPeerPID(_ context.Context, peerPID int, req 
 	return group.Response{OK: true}, nil
 }
 
-func TestAgentHookPortsAndGroupPeerPIDHandlers(t *testing.T) {
+func TestBotHookPortsAndGroupPeerPIDHandlers(t *testing.T) {
 	t.Parallel()
 	r := NewRouter()
 	hb := &fakeHookBackend{}
 	gs := &fakeGroupService{}
-	RegisterAgentHandlers(r, fakeAgentBackend{})
+	RegisterBotHandlers(r, fakeBotBackend{})
 	RegisterHookHandlers(r, hb)
 	RegisterPortsHandlers(r, fakePortsBackend{})
 	RegisterGroupHandlers(r, gs)
 
-	// Permissions & AlreadyResolved approve.
-	raw, err := r.Dispatch(context.Background(), daemon.ActionMuxPermissions, nil)
-	if err != nil || !strings.Contains(string(raw), `"canAlways":true`) {
-		t.Fatalf("permissions = (%s, %v)", raw, err)
+	// Bot snapshot & send.
+	raw, err := r.Dispatch(context.Background(), daemon.ActionMuxBotSnapshot, nil)
+	if err != nil || !strings.Contains(string(raw), `"model":"gpt-4o-mini"`) {
+		t.Fatalf("bot snapshot = (%s, %v)", raw, err)
 	}
-	raw, err = r.Dispatch(context.Background(), daemon.ActionMuxApprove, json.RawMessage(`{"permissionId":"p1","decision":"allow"}`))
-	if err != nil || !strings.Contains(string(raw), `"alreadyResolved":true`) {
-		t.Fatalf("approve already_resolved = (%s, %v)", raw, err)
-	}
-	_, err = r.Dispatch(context.Background(), daemon.ActionMuxApprove, json.RawMessage(`{"permissionId":"p1","decision":"stale"}`))
-	var ce *daemon.ControlError
-	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlStale {
-		t.Fatalf("stale approve err = %v", err)
-	}
-
-	// Agent & AgentSnapshot.
-	raw, err = r.Dispatch(context.Background(), daemon.ActionMuxAgent, json.RawMessage(`{"op":"capabilities"}`))
-	if err != nil || !strings.Contains(string(raw), `"supportsResume":true`) {
-		t.Fatalf("agent = (%s, %v)", raw, err)
-	}
-	raw, err = r.Dispatch(context.Background(), daemon.ActionMuxAgentSnapshot, nil)
-	if err != nil || !strings.Contains(string(raw), `"paneUid":"pn_abc123"`) {
-		t.Fatalf("agent snapshot = (%s, %v)", raw, err)
+	raw, err = r.Dispatch(context.Background(), daemon.ActionMuxBotSend, json.RawMessage(`{"prompt":"list workspaces"}`))
+	if err != nil || !strings.Contains(string(raw), `"busy":true`) {
+		t.Fatalf("bot send = (%s, %v)", raw, err)
 	}
 
 	// Hook forwards PiPolicy and maps response fields.

@@ -149,12 +149,6 @@ func normalizeConfigSnapshot(resp appport.ConfigSnapshot) appport.ConfigSnapshot
 	if resp.AvailableThemes == nil {
 		resp.AvailableThemes = []string{}
 	}
-	if resp.Providers == nil {
-		resp.Providers = []appport.ProviderSummary{}
-	}
-	if resp.Models == nil {
-		resp.Models = []appport.ModelSummary{}
-	}
 	return resp
 }
 

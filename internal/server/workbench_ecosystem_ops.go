@@ -6,7 +6,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -14,6 +13,34 @@ import (
 	"dodo/internal/config"
 	"dodo/internal/textutil"
 )
+
+func mergeRedactedMapUpdate(prev, next map[string]string) map[string]string {
+	if len(next) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(next))
+	for k, v := range next {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		val := strings.TrimSpace(v)
+		if val == redactedHeaderValue {
+			if orig, ok := prev[key]; ok {
+				val = orig
+			} else {
+				for pk, pv := range prev {
+					if strings.EqualFold(pk, key) {
+						val = pv
+						break
+					}
+				}
+			}
+		}
+		out[key] = val
+	}
+	return out
+}
 
 func uniqueHookCommandsSummary(entries []config.RemovedHookEntry) string {
 	var cmds []string
@@ -85,67 +112,7 @@ func collectExternalHarnessInfos(root string, extraPaths []string) []appport.Eco
 	return out
 }
 
-func reconcileDefaultAfterProviderChange(na *config.NativeAgentConfig, deletedProvider string) {
-	if na == nil {
-		return
-	}
-	if strings.EqualFold(strings.TrimSpace(na.DefaultProvider), strings.TrimSpace(deletedProvider)) {
-		na.DefaultProvider = ""
-		na.DefaultModel = ""
-		for _, pid := range config.SortedProviderIDs(na.Providers) {
-			p := na.Providers[pid]
-			if p.Disabled {
-				continue
-			}
-			for _, m := range p.Models {
-				if !m.Disabled && strings.TrimSpace(m.ID) != "" {
-					na.DefaultProvider = pid
-					na.DefaultModel = m.ID
-					return
-				}
-			}
-		}
-	}
-}
-
-func reconcileDefaultAfterProviderModelsChange(na *config.NativeAgentConfig, providerID string) {
-	pid := strings.TrimSpace(providerID)
-	if na == nil || pid == "" || !strings.EqualFold(strings.TrimSpace(na.DefaultProvider), pid) {
-		return
-	}
-	prov, ok := na.Providers[pid]
-	if !ok {
-		for k, v := range na.Providers {
-			if strings.EqualFold(strings.TrimSpace(k), pid) {
-				prov = v
-				ok = true
-				break
-			}
-		}
-	}
-	if ok && !prov.Disabled {
-		curDef := strings.TrimSpace(na.DefaultModel)
-		if curDef != "" {
-			for _, m := range prov.Models {
-				if !m.Disabled && strings.EqualFold(strings.TrimSpace(m.ID), curDef) {
-					return
-				}
-			}
-		}
-		for _, m := range prov.Models {
-			if !m.Disabled && strings.TrimSpace(m.ID) != "" {
-				na.DefaultModel = m.ID
-				return
-			}
-		}
-	}
-	reconcileDefaultAfterProviderChange(na, pid)
-}
-
-func (s *WorkbenchDomainService) mutateEcosystemExtended(ctx context.Context, op string, req appport.EcosystemMutationRequest, cfg config.Config, next *config.Config) (bool, error) {
-	if handled, err := s.mutateEcosystemPrefsOrBulk(op, req, cfg, next); handled {
-		return true, err
-	}
+func (s *WorkbenchDomainService) mutateEcosystemExtended(_ context.Context, op string, req appport.EcosystemMutationRequest, cfg config.Config, next *config.Config) (bool, error) {
 	root := s.k.Root()
 	switch op {
 	case "install_ext_hook", "uninstall_ext_hook":
@@ -180,8 +147,47 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(ctx context.Context, op
 		_, err := config.UninstallExternalHook(target.ID, target.SettingsPath)
 		return true, err
 
+	case "install_all_ext_hooks", "repair_all_ext_hooks", "uninstall_all_ext_hooks":
+		scope := strings.ToLower(strings.TrimSpace(req.Secondary))
+		if scope == "" {
+			scope = "user"
+		}
+		statuses := config.DetectExternalHarnesses(config.HarnessDetectOptions{
+			ProjectDir: root,
+			Project:    scope == "project",
+			ExtraPaths: cfg.ExtraPaths,
+		})
+		for _, st := range statuses {
+			if !st.SupportsHook || st.SettingsPath == "" {
+				continue
+			}
+			switch op {
+			case "install_all_ext_hooks":
+				if st.Detected && !st.Hooked {
+					bin, _ := config.ResolveHookBinary(st.ID, "")
+					if _, err := config.InstallExternalHook(st.ID, st.SettingsPath, bin, false); err != nil {
+						return true, err
+					}
+				}
+			case "repair_all_ext_hooks":
+				if st.Hooked && st.NeedsRepair {
+					bin, _ := config.ResolveHookBinary(st.ID, "")
+					if _, err := config.InstallExternalHook(st.ID, st.SettingsPath, bin, false); err != nil {
+						return true, err
+					}
+				}
+			case "uninstall_all_ext_hooks":
+				if st.Hooked {
+					if _, err := config.UninstallExternalHook(st.ID, st.SettingsPath); err != nil {
+						return true, err
+					}
+				}
+			}
+		}
+		return true, nil
+
 	case "update_hook":
-		if req.Index < 0 || req.Index >= len(next.NativeAgent.Hooks) {
+		if req.Index < 0 || req.Index >= len(next.Hooks) {
 			return true, appport.NewError(appport.CodeInvalidArgument, "hook index out of range")
 		}
 		ev := strings.TrimSpace(req.Key)
@@ -196,7 +202,7 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(ctx context.Context, op
 		if !isValidHookEvent(ev) || cmdStr == "" {
 			return true, appport.NewError(appport.CodeInvalidArgument, "valid hook event and command are required")
 		}
-		target := next.NativeAgent.Hooks[req.Index]
+		target := next.Hooks[req.Index]
 		updated := target
 		updated.Event = ev
 		matchTool := strings.TrimSpace(req.Secondary)
@@ -214,140 +220,22 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(ctx context.Context, op
 			updated.TimeoutSec = sec
 		}
 		if cfg.FilePath != "" {
-			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				idx := findMatchingHook(na.Hooks, req.Index, target)
+			if err := config.UpdateHooksConfig(cfg.FilePath, func(hooks *[]config.AgentHookConfig) error {
+				idx := findMatchingHook(*hooks, req.Index, target)
 				if idx < 0 {
 					return appport.NewError(appport.CodeNotFound, "hook is defined in project config")
 				}
-				hooks := append([]config.AgentHookConfig(nil), na.Hooks...)
-				hooks[idx] = updated
-				na.Hooks = hooks
+				cp := append([]config.AgentHookConfig(nil), (*hooks)...)
+				cp[idx] = updated
+				*hooks = cp
 				return nil
 			}); err != nil {
 				return true, err
 			}
 		}
-		hooks := append([]config.AgentHookConfig(nil), next.NativeAgent.Hooks...)
+		hooks := append([]config.AgentHookConfig(nil), next.Hooks...)
 		hooks[req.Index] = updated
-		next.NativeAgent.Hooks = hooks
-		return true, nil
-
-	case "upsert_mcp", "delete_mcp", "set_mcp_secret", "delete_mcp_secret", "rebind_mcp_secrets", "clear_mcp_secrets":
-		return true, s.mutateMCP(ctx, op, req, cfg, next)
-
-	case "set_skills_compat":
-		v := req.BoolVal
-		if cfg.FilePath != "" {
-			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				na.Skills.DisableCompatDirs = v
-				return nil
-			}); err != nil {
-				return true, err
-			}
-		}
-		next.NativeAgent.Skills.DisableCompatDirs = v
-		return true, nil
-
-	case "add_skills_dir":
-		dir := strings.TrimSpace(req.Value)
-		if dir == "" {
-			return true, appport.NewError(appport.CodeInvalidArgument, "skills directory is required")
-		}
-		if cfg.FilePath != "" {
-			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				if !slices.Contains(na.Skills.ExtraDirs, dir) {
-					na.Skills.ExtraDirs = append(append([]string(nil), na.Skills.ExtraDirs...), dir)
-				}
-				return nil
-			}); err != nil {
-				return true, err
-			}
-		}
-		if !slices.Contains(next.NativeAgent.Skills.ExtraDirs, dir) {
-			next.NativeAgent.Skills.ExtraDirs = append(append([]string(nil), next.NativeAgent.Skills.ExtraDirs...), dir)
-		}
-		return true, nil
-
-	case "remove_skills_dir":
-		dir := strings.TrimSpace(req.Value)
-		filter := func(in []string) []string {
-			out := make([]string, 0, len(in))
-			for _, d := range in {
-				if d != dir {
-					out = append(out, d)
-				}
-			}
-			return out
-		}
-		if cfg.FilePath != "" {
-			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				na.Skills.ExtraDirs = filter(na.Skills.ExtraDirs)
-				return nil
-			}); err != nil {
-				return true, err
-			}
-		}
-		next.NativeAgent.Skills.ExtraDirs = filter(next.NativeAgent.Skills.ExtraDirs)
-		return true, nil
-
-	case "set_web":
-		key := strings.ToLower(strings.TrimSpace(req.Key))
-		applyWeb := func(w *config.NativeWebConfig) error {
-			switch key {
-			case "enabled":
-				v := req.BoolVal
-				w.Enabled = &v
-			case "require_permission":
-				w.RequirePermission = req.BoolVal
-			case "search_provider":
-				sp := strings.ToLower(strings.TrimSpace(req.Value))
-				if sp != "" && sp != "auto" && sp != "bing" && sp != "duckduckgo" {
-					return appport.NewError(appport.CodeInvalidArgument, "searchProvider must be auto, bing, or duckduckgo")
-				}
-				w.SearchProvider = sp
-			case "timeout_seconds":
-				sec, err := strconv.Atoi(strings.TrimSpace(req.Value))
-				if err != nil || sec < 0 || sec > 60 {
-					return appport.NewError(appport.CodeInvalidArgument, "timeoutSeconds must be 0..60")
-				}
-				w.TimeoutSeconds = sec
-			case "max_results":
-				n, err := strconv.Atoi(strings.TrimSpace(req.Value))
-				if err != nil || n < 0 || n > 10 {
-					return appport.NewError(appport.CodeInvalidArgument, "maxResults must be 0..10")
-				}
-				w.MaxResults = n
-			default:
-				return appport.NewError(appport.CodeInvalidArgument, "unknown web key "+req.Key)
-			}
-			return nil
-		}
-		if cfg.FilePath != "" {
-			if err := config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				return applyWeb(&na.Web)
-			}); err != nil {
-				return true, err
-			}
-		}
-		return true, applyWeb(&next.NativeAgent.Web)
-
-	case "set_secret_backend":
-		sb := strings.ToLower(strings.TrimSpace(req.Value))
-		if sb != "" && sb != "file" && sb != "keychain" {
-			return true, appport.NewError(appport.CodeInvalidArgument, "secretBackend must be file or keychain")
-		}
-		if sb == "keychain" {
-			if avail, detail := config.KeychainAvailable(); !avail {
-				return true, appport.NewError(appport.CodeInvalidArgument, "keychain unavailable: "+detail)
-			}
-		}
-		if cfg.FilePath != "" {
-			if err := config.SaveSecretBackend(cfg.FilePath, sb); err != nil {
-				return true, err
-			}
-		}
-		next.SecretBackend = sb
-		next.AgentSecrets, next.AgentMCPSecrets = reloadSecretsFromStore(cfg.FilePath, sb, next.AgentSecrets, next.AgentMCPSecrets)
+		next.Hooks = hooks
 		return true, nil
 
 	case "set_tool", "delete_tool":
@@ -441,142 +329,6 @@ func (s *WorkbenchDomainService) mutateEcosystemExtended(ctx context.Context, op
 		}
 		next.TrustedFolders = folders
 		return true, nil
-
-	case "upsert_model":
-		// Key: providerID, Value: modelID, Secondary: displayName,
-		// Limits: either structured (LimitsSet + ContextWindow/MaxInputTokens/MaxOutputTokens, Tertiary=thinkMode)
-		// or legacy Tertiary: "ctx,maxOut,thinkMode" (thinkMode=auto|on|off), BoolVal: disabled
-		pid := strings.TrimSpace(req.Key)
-		mid := strings.TrimSpace(req.Value)
-		if pid == "" || mid == "" {
-			return true, appport.NewError(appport.CodeInvalidArgument, "provider id and model id are required")
-		}
-		ctxW, maxIn, maxOut := 0, 0, 0
-		maxInSet := false
-		thinkMode := "auto"
-		if req.LimitsSet {
-			ctxW = max(0, req.ContextWindow)
-			maxIn = max(0, req.MaxInputTokens)
-			maxOut = max(0, req.MaxOutputTokens)
-			maxInSet = true
-			tRaw := strings.TrimSpace(req.Tertiary)
-			if parts := strings.Split(tRaw, ","); len(parts) > 0 {
-				thinkMode = strings.ToLower(strings.TrimSpace(parts[len(parts)-1]))
-			}
-		} else if parts := strings.Split(req.Tertiary, ","); len(parts) > 0 {
-			if n, err := strconv.Atoi(strings.TrimSpace(parts[0])); err == nil && n >= 0 {
-				ctxW = n
-			}
-			if len(parts) > 1 {
-				if n, err := strconv.Atoi(strings.TrimSpace(parts[1])); err == nil && n >= 0 {
-					maxOut = n
-				}
-			}
-			if len(parts) > 2 {
-				thinkMode = strings.ToLower(strings.TrimSpace(parts[2]))
-			}
-		}
-		applyModel := func(na *config.NativeAgentConfig) error {
-			prov, ok := na.Providers[pid]
-			if !ok {
-				return appport.NewError(appport.CodeNotFound, "provider not found: "+pid)
-			}
-			models := slices.Clone(prov.Models)
-			idx := -1
-			for i, m := range models {
-				if strings.EqualFold(m.ID, mid) {
-					idx = i
-					break
-				}
-			}
-			mc := config.ModelConfig{ID: mid}
-			if idx >= 0 {
-				mc = models[idx]
-			}
-			mc.Name = strings.TrimSpace(req.Secondary)
-			if mc.Name == "" {
-				mc.Name = mid
-			}
-			mc.ContextWindow = ctxW
-			if maxInSet {
-				mc.MaxInputTokens = maxIn
-			}
-			mc.MaxOutputTokens = maxOut
-			mc.Disabled = req.BoolVal
-			switch thinkMode {
-			case "on", "true":
-				v := true
-				mc.SupportsThinking = &v
-			case "off", "false":
-				v := false
-				mc.SupportsThinking = &v
-			default:
-				mc.SupportsThinking = nil
-			}
-			if idx >= 0 {
-				models[idx] = mc
-			} else {
-				models = append(models, mc)
-			}
-			prov.Models = models
-			cp := make(map[string]config.LLMProviderConfig, len(na.Providers))
-			maps.Copy(cp, na.Providers)
-			cp[pid] = prov
-			na.Providers = cp
-			if mc.Disabled {
-				reconcileDefaultAfterProviderModelsChange(na, pid)
-			}
-			return nil
-		}
-		if cfg.FilePath != "" {
-			if err := config.UpdateNativeAgentConfig(cfg.FilePath, applyModel); err != nil {
-				return true, err
-			}
-		}
-		return true, applyModel(&next.NativeAgent)
-
-	case "delete_model":
-		pid := strings.TrimSpace(req.Key)
-		mid := strings.TrimSpace(req.Value)
-		if pid == "" || mid == "" {
-			return true, appport.NewError(appport.CodeInvalidArgument, "provider id and model id are required")
-		}
-		removeModel := func(na *config.NativeAgentConfig) error {
-			prov, ok := na.Providers[pid]
-			if !ok {
-				return appport.NewError(appport.CodeNotFound, "provider not found: "+pid)
-			}
-			models := make([]config.ModelConfig, 0, len(prov.Models))
-			for _, m := range prov.Models {
-				if !strings.EqualFold(m.ID, mid) {
-					models = append(models, m)
-				}
-			}
-			prov.Models = models
-			cp := make(map[string]config.LLMProviderConfig, len(na.Providers))
-			maps.Copy(cp, na.Providers)
-			cp[pid] = prov
-			na.Providers = cp
-			if strings.EqualFold(na.DefaultProvider, pid) && strings.EqualFold(na.DefaultModel, mid) {
-				na.DefaultModel = ""
-				for _, m := range models {
-					if !m.Disabled {
-						na.DefaultModel = m.ID
-						break
-					}
-				}
-				if na.DefaultModel == "" {
-					reconcileDefaultAfterProviderChange(na, pid)
-				}
-			}
-			return nil
-		}
-		if cfg.FilePath != "" {
-			if err := config.UpdateNativeAgentConfig(cfg.FilePath, removeModel); err != nil {
-				return true, err
-			}
-		}
-		return true, removeModel(&next.NativeAgent)
 
 	case "set_theme_bg":
 		bg := strings.ToLower(strings.TrimSpace(req.Value))

@@ -29,14 +29,12 @@ For companion subsystems, see [hooks.md](hooks.md) (`dodo hook`), [inbox.md](inb
 | Background dev server / watcher / interactive TUI | `dodo mux split -v -k terminal --title srv --cmd "<cmd>" -d` → `wait -t srv --match "<ready-re>" --timeout 30s --capture` |
 | Start and wait for a hooked external CLI agent | `PANE=$(dodo mux split -x --agent pi --title pi-1 -d)` → `dodo mux wait -t "$PANE" --external-agent-ready --timeout 30s` |
 | Drive a peer CLI agent inside a terminal pane | `dodo mux prompt -t "$PANE" --wait --timeout 3m "<prompt>"` (or `dodo mux send -t "$PANE" --paste --enter "<prompt>" --wait-external-state turn-end --timeout 3m --capture`) |
-| Drive a Dodo Agent pane | `dodo mux send -t agent "<prompt>" --wait-idle --wait-permission --timeout 5m --capture --json` |
-| Unblock an Agent waiting on permission | `dodo mux permissions --json` → `dodo mux approve --id <perm-id> --allow` (or `--always` / `--deny` / `--cancel`) |
 | Parallel isolated branch work | `dodo mux new-workspace --worktree <slug> --kind terminal --json` |
 | Watch or replay events without polling | `dodo mux wait` (exit `124` on timeout), `dodo mux events --since-seq <N> --json` (exit `124` on `--timeout`), or `dodo mux follow -t <pane>` |
 | Bulk multi-step setup in 1 socket round-trip | `dodo mux batch --stop-on-error < ops.jsonl` or `dodo mux apply layout.json` |
-| One-shot headless Dodo agent (no daemon needed) | `dodo --agent-run "<prompt>" --agent-mode auto --agent-auto-approve --agent-json` |
+| Natural-language workbench operator | `dodo bot "<instruction>"` (add `--read-only`, `--yes`, `--json`) |
 | Supervised worker runs, task DAGs, decision gates & workflows | Use `dodo worker` / `dodo run` / `dodo task` / `dodo gate` (see [orchestration.md](orchestration.md)) |
-| `dodo mux prompt` | Send a prompt to a built-in `agent` pane or external CLI agent terminal pane with optional `--wait` (waits cleanly for turn end, blocked/trust dialog, stall, or error; ignores stale completed & mid-turn tool failures) |
+| `dodo mux prompt` | Send a prompt to an external CLI agent terminal pane with optional `--wait` (waits cleanly for turn end, blocked/trust dialog, stall, or error; ignores stale completed & mid-turn tool failures) |
 | Bridge external CLI hooks or async peer handoffs | Use `dodo hook` ([hooks.md](hooks.md)) / `dodo inbox` ([inbox.md](inbox.md)) |
 
 ## 3. Target Addressing (`-t`)
@@ -142,4 +140,4 @@ dodo mux follow -t srv --no-snapshot --timeout 30s
 5. **Always bound waits with `--timeout`** and handle exit code `124` explicitly (`wait`, `exec`, `events`, and `follow` all exit `124` on timeout; `wait --json` emits flat `MuxWaitResponse`).
 6. **Prefer `exec` over `send`** for non-interactive commands unless you need persistent shell state (`exec --in-pane`) or an interactive PTY (`send` + `wait`).
 
-For the full list of subcommands, flags, tmux key specs, batch JSONL format, JSON schemas, and headless `--agent-run` options, read [mux-commands.md](mux-commands.md).
+For the full list of subcommands, flags, tmux key specs, batch JSONL format, JSON schemas, and `dodo bot` options, read [mux-commands.md](mux-commands.md).

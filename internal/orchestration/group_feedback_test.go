@@ -42,7 +42,7 @@ func TestGroupFeedbackPersistenceClaimAndRetry(t *testing.T) {
 	s := testStore(t)
 
 	// Non-group task should never appear in PendingGroupFeedback.
-	plain := do(t, s, Request{Op: "worker.start", Agent: "dodo", Spec: "plain"})
+	plain := do(t, s, Request{Op: "worker.start", Agent: "claude", Spec: "plain"})
 	do(t, s, Request{Op: "worker.stop", ID: plain.WorkerID})
 	if cands, err := s.PendingGroupFeedback(); err != nil || len(cands) != 0 {
 		t.Fatalf("expected no feedback candidates for non-group task, got %v err=%v", cands, err)
@@ -51,7 +51,7 @@ func TestGroupFeedbackPersistenceClaimAndRetry(t *testing.T) {
 	// Group-linked task persists metadata.
 	start := do(t, s, Request{
 		Op:                  "worker.start",
-		Agent:               "dodo",
+		Agent:               "claude",
 		Spec:                "group task",
 		SourceGroupID:       "grp_1",
 		SourceGroupRootCode: "m_root",
@@ -150,7 +150,7 @@ func TestPendingGroupFeedbackUsesRunRefsAndV2Migration(t *testing.T) {
 	s := testStore(t)
 	start := do(t, s, Request{
 		Op:                  "worker.start",
-		Agent:               "dodo",
+		Agent:               "claude",
 		Spec:                "group task",
 		SourceGroupID:       "grp_idx",
 		SourceGroupRootCode: "gmsg_root",

@@ -8,9 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/contract"
 	"dodo/internal/appport"
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -112,7 +110,6 @@ func (d *Dispatcher) runJob(job groupDispatchJob) {
 	kind := info.Kind
 	paneRef := info.Ref
 	paneUID := info.UID
-	agentCtrl := info.Agent
 	var termSess *terminal.Session
 	var ext *ExternalAgentInfo
 	if kind == PaneKindTerminal {
@@ -122,27 +119,14 @@ func (d *Dispatcher) runJob(job groupDispatchJob) {
 		ext = info.External
 	}
 
-	if kind == PaneKindTerminal && termSess == nil {
+	if kind != PaneKindTerminal || termSess == nil {
 		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "terminal session exited")
 		return
-	}
-	if kind == PaneKindAgent && agentCtrl == nil {
-		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "native agent controller unavailable")
-		return
-	}
-
-	hasNativeStaticProtocol := false
-	if kind == PaneKindAgent {
-		hasNativeStaticProtocol = agentCtrl.ConfigureGroupSession(
-			nativeGroupStaticProtocol(),
-			buildGroupCompactionFocus(job.g, member),
-			"1h",
-		)
 	}
 
 	// Build incremental context envelope.
 	gGen, mGen, pGen := d.sessionGeneration(job.g.ID, member.ID, member.PaneUID)
-	envBuild := d.BuildContextEnvelopeDetailed(job.g, members, member, job.trigger, job.dispatch, kind == PaneKindAgent, hasNativeStaticProtocol)
+	envBuild := d.BuildContextEnvelopeDetailed(job.g, members, member, job.trigger, job.dispatch, false, false)
 	envelope := envBuild.Envelope
 	if envelope == "" {
 		_, _, _ = d.engine.MarkDispatchStatus(dispID, group.DispatchFailed, "discussion context unavailable or too large; increase the context budget")
@@ -157,20 +141,14 @@ func (d *Dispatcher) runJob(job groupDispatchJob) {
 	}
 	timeoutDur := time.Duration(job.g.Policy.Normalize().ReplyTimeoutSec) * time.Second
 
-	codex := kind == PaneKindTerminal && member.AgentID == "codex"
-	marked := codex || kind == PaneKindTerminal && member.AgentID == "agy"
+	codex := member.AgentID == "codex"
+	marked := codex || member.AgentID == "agy"
 	stopCh := make(chan string, 1)
 
 	d.mu.Lock()
 	approvalTimeout := d.terminals[member.ID].ApprovalTimeout
-	if kind == PaneKindTerminal {
-		d.hookStopSignals[dispID] = stopCh
-	}
+	d.hookStopSignals[dispID] = stopCh
 	d.mu.Unlock()
-	if kind == PaneKindAgent {
-		d.runNative(jobCtx, agentCtrl, job, envelope, timeoutDur)
-		return
-	}
 	readyTimeout := min(timeoutDur, 30*time.Second)
 	if marked {
 		readyTimeout = min(timeoutDur, 60*time.Second)
@@ -460,70 +438,6 @@ func (d *Dispatcher) settleHook(ctx context.Context, id, text string, marked boo
 	}
 	if _, _, _, err := d.engine.SettleReply(group.SettleInput{DispatchID: id, Body: text, CaptureSource: group.CaptureHookStop, MarkedEnvelope: marked}); err != nil {
 		_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchFailed, err.Error())
-	}
-}
-
-func (d *Dispatcher) runNative(ctx context.Context, a *agentctrl.AgentController, job groupDispatchJob, envelope string, remaining time.Duration) {
-	id := job.dispatch.ID
-	if _, changed, err := d.engine.MarkDispatchStatus(id, group.DispatchWorking, ""); err != nil || !changed || ctx.Err() != nil {
-		return
-	}
-	result := make(chan agentctrl.TurnResult, 1)
-	var focusPaths []string
-	if job.trigger.SenderType == group.SenderHuman {
-		focusPaths = groupFocusPathsWithRanges(d.workspaceRootForMember(job.dispatch.PaneUID), job.trigger.Attachments)
-	}
-	keywordQuery := strings.TrimSpace(job.trigger.Body)
-	skipHints := job.trigger.Intent == "summary" ||
-		job.trigger.Intent == group.IntentCritique ||
-		job.trigger.Intent == group.IntentCallback ||
-		keywordQuery == ""
-	if err := a.SendTurnWithOptions(ctx, envelope, contract.PromptOptions{
-		FocusPaths:       focusPaths,
-		KeywordQuery:     keywordQuery,
-		SkipTaskGuide:    skipHints,
-		SkipRelatedFiles: skipHints,
-	}, nil, result); err != nil {
-		_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchFailed, err.Error())
-		return
-	}
-	ticker := time.NewTicker(150 * time.Millisecond)
-	defer ticker.Stop()
-	last := time.Now()
-	blocked := false
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case r := <-result:
-			if r.Err == nil {
-				if cur, cerr := d.engine.Store().GetDispatch(id); cerr == nil && group.IsTerminalDispatchStatus(cur.Status) {
-					return
-				}
-				_, _, _, r.Err = d.engine.SettleReply(group.SettleInput{DispatchID: id, Body: r.Text, CaptureSource: group.CaptureNativeTurn})
-			}
-			if r.Err != nil {
-				_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchFailed, r.Err.Error())
-			}
-			return
-		case now := <-ticker.C:
-			if !blocked {
-				remaining -= now.Sub(last)
-			}
-			last = now
-			if remaining <= 0 {
-				_, _, _ = d.engine.MarkDispatchStatus(id, group.DispatchTimeout, "reply timed out")
-				return
-			}
-			if waiting := len(a.Summary().Permissions) > 0; waiting != blocked {
-				blocked = waiting
-				status := group.DispatchWorking
-				if blocked {
-					status = group.DispatchPermission
-				}
-				_, _, _ = d.engine.MarkDispatchStatus(id, status, "")
-			}
-		}
 	}
 }
 

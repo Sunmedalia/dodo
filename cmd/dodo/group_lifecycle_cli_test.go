@@ -30,28 +30,16 @@ func TestGroupCLIPresetsEditAndArchive(t *testing.T) {
 	metaPath := filepath.Join(root, "d.json")
 
 	cfg := config.Default()
-	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"anthropic": {
-			Kind:    "anthropic",
-			BaseURL: "https://example.com",
-			Models: []config.ModelConfig{
-				{ID: "claude-sonnet-4-5"},
-				{ID: "claude-opus-4-5"},
-			},
-		},
-	}
-	cfg.NativeAgent.DefaultProvider = "anthropic"
-	cfg.NativeAgent.DefaultModel = "claude-sonnet-4-5"
-	cfg.AgentSecrets = map[string]string{"anthropic": "test-key"}
+	cfg.ExtraPaths = append(cfg.ExtraPaths, setupFakeCodexBinDir(t))
 	mode := "independent"
 	hops := 2
 	cfg.GroupPresets = map[string]config.GroupPreset{
-		"solo-native": {
-			Description: "Single native + missing CLI",
+		"solo-codex": {
+			Description: "Single external CLI + missing CLI",
 			Topic:       "Solo review",
 			Policy:      &config.GroupPresetPolicy{DispatchMode: &mode, MaxAgentHops: &hops},
 			Members: []config.GroupPresetMember{
-				{Agent: config.NativeAgentID, Alias: "dodo", Role: "Reviewer", Provider: "anthropic", Model: "claude-sonnet-4-5", Effort: "low"},
+				{Agent: "codex", Alias: "codex", Role: "Reviewer", Model: "o3", Effort: "low"},
 				{Agent: "no-such-cli-preset-test", Alias: "ghost"},
 			},
 		},
@@ -91,16 +79,16 @@ func TestGroupCLIPresetsEditAndArchive(t *testing.T) {
 	}
 	found := false
 	for _, p := range presetsResp.Presets {
-		if p.ID == "solo-native" {
+		if p.ID == "solo-codex" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("expected solo-native preset, got %+v", presetsResp.Presets)
+		t.Fatalf("expected solo-codex preset, got %+v", presetsResp.Presets)
 	}
 
 	// 2. create --preset
-	raw = runJSON("create", "lc-room", "--preset", "solo-native")
+	raw = runJSON("create", "lc-room", "--preset", "solo-codex")
 	var createResp group.Response
 	if err := json.Unmarshal([]byte(raw), &createResp); err != nil {
 		t.Fatalf("unmarshal create: %v", err)
@@ -114,12 +102,12 @@ func TestGroupCLIPresetsEditAndArchive(t *testing.T) {
 	gid := createResp.Group.ID
 
 	// 3. edit member (model, effort, alias)
-	raw = runJSON("edit", gid, "dodo", "--as", "lead", "--role", "Chair", "--model", "anthropic/claude-opus-4-5", "--effort", "high")
+	raw = runJSON("edit", gid, "codex", "--as", "lead", "--role", "Chair", "--model", "o4-mini", "--effort", "high")
 	var editResp group.Response
 	if err := json.Unmarshal([]byte(raw), &editResp); err != nil {
 		t.Fatalf("unmarshal edit: %v", err)
 	}
-	if editResp.Member == nil || editResp.Member.Alias != "lead" || editResp.Member.ModelOverride != "claude-opus-4-5" || editResp.Member.ReasoningEffort != "high" {
+	if editResp.Member == nil || editResp.Member.Alias != "lead" || editResp.Member.ModelOverride != "o4-mini" || editResp.Member.ReasoningEffort != "high" {
 		t.Fatalf("unexpected edited member: %+v", editResp.Member)
 	}
 

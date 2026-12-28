@@ -1,129 +1,15 @@
 package core
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"dodo/internal/core/groupctx"
 	"dodo/internal/group"
 )
-
-type capturedNativeTurn struct {
-	prompt     string
-	focusPaths []string
-}
-
-type capturingGroupRunner struct {
-	waitingGroupRunner
-	got chan capturedNativeTurn
-}
-
-func (r *capturingGroupRunner) Send(ctx context.Context, prompt string, focusPaths []string) error {
-	cp := append([]string(nil), focusPaths...)
-	r.got <- capturedNativeTurn{prompt: prompt, focusPaths: cp}
-	return nil
-}
-
-func TestGroupNativeDispatchForwardsSafeFocusPathsAndEnvelope(t *testing.T) {
-	wsRoot := t.TempDir()
-	outsideDir := t.TempDir()
-
-	writeFile := func(dir, rel string, data []byte) string {
-		t.Helper()
-		full := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return full
-	}
-
-	writeFile(wsRoot, "src/app.go", []byte("package src\n\nfunc Hello() string {\n\treturn \"<ok> & done\"\n}\n"))
-	writeFile(wsRoot, "README.md", []byte("# Hello\n"))
-	writeFile(wsRoot, "my file.go", []byte("package main\nfunc Space() {}\n"))
-	outsideSecret := writeFile(outsideDir, "secret.txt", []byte("TOP_SECRET_VALUE\n"))
-	if err := os.Symlink(outsideSecret, filepath.Join(wsRoot, "escape_link.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(wsRoot, "src/app.go"), filepath.Join(wsRoot, "alias_app.go")); err != nil {
-		t.Fatal(err)
-	}
-
-	m := newTestGroupManager(t, wsRoot)
-	e, err := m.GroupEngine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	g, err := e.Store().CreateGroup("refs", "", 1, group.DefaultPolicy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := m.ActiveWorkspace().ActivePane()
-	if p.Agent == nil {
-		t.Fatal("expected native agent pane")
-	}
-	runner := &capturingGroupRunner{got: make(chan capturedNativeTurn, 1)}
-	p.Agent.SetRunnerForTest(runner, "local", "test")
-	if _, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
-		Group:  g.ID,
-		Pane:   p.UID,
-		Source: group.SourceAttached,
-		Alias:  "alice",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	body := fmt.Sprintf(
-		`@alice check @src/app.go:L3-L5 @alias_app.go @README.md @"my file.go":L2 @%s @../secret.txt @escape_link.txt`,
-		outsideSecret,
-	)
-	post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: body})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(post.Dispatches) != 1 {
-		t.Fatalf("expected 1 dispatch, got %d", len(post.Dispatches))
-	}
-
-	select {
-	case turn := <-runner.got:
-		wantFocus := []string{"src/app.go:L3-L5", "README.md", "my file.go:L2"}
-		if !reflect.DeepEqual(turn.focusPaths, wantFocus) {
-			t.Fatalf("focusPaths mismatch:\ngot:  %#v\nwant: %#v", turn.focusPaths, wantFocus)
-		}
-		start := strings.Index(turn.prompt, `<referenced_files untrusted="true">`)
-		end := strings.Index(turn.prompt, "</referenced_files>")
-		if start < 0 || end < start {
-			t.Fatalf("missing <referenced_files untrusted=\"true\"> block in prompt:\n%s", turn.prompt)
-		}
-		refBlock := turn.prompt[start : end+len("</referenced_files>")]
-		if !strings.Contains(refBlock, `<file path="src/app.go" lines="3-5" />`) {
-			t.Fatalf("missing metadata-only src/app.go entry in refBlock:\n%s", refBlock)
-		}
-		if !strings.Contains(refBlock, `<file path="README.md" bytes="`) {
-			t.Fatalf("expected metadata-only entry for README.md:\n%s", refBlock)
-		}
-		if !strings.Contains(refBlock, `<file path="my file.go" lines="2" />`) {
-			t.Fatalf("missing metadata-only my file.go entry in refBlock:\n%s", refBlock)
-		}
-		if strings.Contains(refBlock, "func Hello()") || strings.Contains(refBlock, "func Space()") || strings.Contains(refBlock, "&lt;ok&gt;") {
-			t.Fatalf("native human envelope duplicated inline file body in <referenced_files>:\n%s", refBlock)
-		}
-		if strings.Contains(refBlock, "TOP_SECRET_VALUE") || strings.Contains(refBlock, "escape_link.txt") || strings.Contains(refBlock, "../secret.txt") || strings.Contains(refBlock, outsideSecret) {
-			t.Fatalf("unsafe path leaked into <referenced_files>:\n%s", refBlock)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for native runner Send")
-	}
-}
 
 func TestResolveGroupAttachmentPathSecurity(t *testing.T) {
 	wsRoot := t.TempDir()

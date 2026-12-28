@@ -221,7 +221,7 @@ func muxCmdWait(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	fs.StringVar(&matchRe, "match", "", "wait until screen text matches regex")
 	fs.BoolVar(&idle, "idle", false, "wait until shell/agent is idle")
 	fs.BoolVar(&perm, "permission", false, "wait until agent requests permission approval")
-	fs.BoolVar(&blocked, "blocked", false, "wait until agent/terminal is blocked on approval (native, hook, or screen)")
+	fs.BoolVar(&blocked, "blocked", false, "wait until external agent/terminal is blocked on approval (hook or screen)")
 	fs.StringVar(&stallStr, "stall", "", "return stalled (exit 11) if busy with no output/activity for duration (e.g. 120s)")
 	fs.BoolVar(&waitErr, "error", false, "wait until agent reports an error or process exits non-zero")
 	fs.StringVar(&extState, "external-state", "", "wait until hooked external agent reaches state (idle|completed|turn-end|ready|running|permission|error; immediate if already matched)")

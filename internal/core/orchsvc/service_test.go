@@ -291,7 +291,7 @@ func TestEngineLifecycleClosedChecksAndWorkerDoneEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eng.Do(ctx, o.Request{Op: "task.create", Run: runRes.RunID, ID: "t1", Title: "Task 1", Spec: "do work", Agent: "dodo", Worktree: "current"}); err != nil {
+	if _, err := eng.Do(ctx, o.Request{Op: "task.create", Run: runRes.RunID, ID: "t1", Title: "Task 1", Spec: "do work", Agent: "claude", Worktree: "current"}); err != nil {
 		t.Fatal(err)
 	}
 	show, err := eng.Do(ctx, o.Request{Op: "run.show", ID: runRes.RunID})
@@ -403,8 +403,17 @@ func TestEngineRuntimeAdapter(t *testing.T) {
 	if len(w.launchReqs) != 1 || w.launchReqs[0].WorktreeName != "feat-2" || w.launchReqs[0].Agent != "codex" {
 		t.Fatalf("unexpected launch request: %+v", w.launchReqs)
 	}
-	if EnvVarValue(w.launchReqs[0].ExtraEnv, "DODO_DISPATCH_ID") != "dp_2" ||
-		EnvVarValue(w.launchReqs[0].ExtraEnv, "DODO_COORDINATOR_ID") != "pn_coord" {
+	envVal := func(env []string, key string) string {
+		prefix := key + "="
+		for _, item := range env {
+			if strings.HasPrefix(item, prefix) {
+				return item[len(prefix):]
+			}
+		}
+		return ""
+	}
+	if envVal(w.launchReqs[0].ExtraEnv, "DODO_DISPATCH_ID") != "dp_2" ||
+		envVal(w.launchReqs[0].ExtraEnv, "DODO_COORDINATOR_ID") != "pn_coord" {
 		t.Fatalf("missing dispatch/coordinator env: %v", w.launchReqs[0].ExtraEnv)
 	}
 

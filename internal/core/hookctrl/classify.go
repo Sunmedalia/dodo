@@ -282,8 +282,8 @@ func HooksForExternalAgent(cfg config.Config, agentName string) []config.AgentHo
 		return nil
 	}
 	var out []config.AgentHookConfig
-	if agCfg.InheritHooks && len(cfg.NativeAgent.Hooks) > 0 {
-		out = append(out, cfg.NativeAgent.Hooks...)
+	if agCfg.InheritHooks && len(cfg.Hooks) > 0 {
+		out = append(out, cfg.Hooks...)
 	}
 	if len(agCfg.Hooks) > 0 {
 		out = append(out, agCfg.Hooks...)

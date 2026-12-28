@@ -49,8 +49,8 @@ func TestScopedStableIDsAndStrictLegacyDeprecation(t *testing.T) {
 		t.Fatalf("p3 ScopeRef = %q, want w1:t2:p3", got)
 	}
 
-	// Verify canonical env vars injected into Agent pane.
-	envJoined := strings.Join(p1.Agent.MuxEnv(), ";")
+	// Verify canonical env vars injected into Terminal pane.
+	envJoined := strings.Join(mgr.Kernel().PaneMuxEnv(ws.ID, p1.ID), ";")
 	for _, want := range []string{
 		"DODO_WORKSPACE_REF=w1",
 		"DODO_WORKSPACE_UID=" + ws.UID,
@@ -59,7 +59,7 @@ func TestScopedStableIDsAndStrictLegacyDeprecation(t *testing.T) {
 		"DODO_PANE_UID=" + p1.UID,
 	} {
 		if !strings.Contains(envJoined, want) {
-			t.Fatalf("expected %q in agent muxEnv %q", want, envJoined)
+			t.Fatalf("expected %q in pane muxEnv %q", want, envJoined)
 		}
 	}
 
@@ -79,7 +79,7 @@ func TestScopedStableIDsAndStrictLegacyDeprecation(t *testing.T) {
 		p3Resolved.TabUID: p3.ID,
 		"uid:" + p2.UID:   p2.ID,
 		"ref:w1:t1:p2":    p2.ID,
-		"w1:t1.term":      p2.ID,
+		"w1:t1.term":      p1.ID,
 	} {
 		got, rerr := mgr.Kernel().ResolvePaneTarget(target)
 		if rerr != nil || got.PaneID != wantID {
@@ -97,7 +97,7 @@ func TestScopedStableIDsAndStrictLegacyDeprecation(t *testing.T) {
 	for target, wantID := range map[string]int{
 		"w1:t1:p2": p2.ID,
 		p2.UID:     p2.ID,
-		"term":     p2.ID,
+		"term":     p1.ID,
 		"active":   p3.ID,
 	} {
 		got, rerr := mgr.Kernel().ResolvePaneTarget(target)

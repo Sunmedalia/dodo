@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/acp"
-	"dodo/internal/agentport"
 	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -130,26 +128,6 @@ func waitTermFrame(t *testing.T, ch <-chan appport.TerminalFrame, pred func(appp
 	}
 }
 
-func waitAgentEvent(t *testing.T, ch <-chan appport.AgentStreamEvent, pred func(appport.AgentStreamEvent) bool, desc string) appport.AgentStreamEvent {
-	t.Helper()
-	deadline := time.After(3 * time.Second)
-	var last appport.AgentStreamEvent
-	for {
-		select {
-		case ev, ok := <-ch:
-			if !ok {
-				t.Fatalf("agent stream closed before %s (last=%+v)", desc, last)
-			}
-			last = ev
-			if pred(ev) {
-				return ev
-			}
-		case <-deadline:
-			t.Fatalf("timed out waiting for %s (last=%+v)", desc, last)
-		}
-	}
-}
-
 func waitBufContains(t *testing.T, buf *syncBuffer, want string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -165,8 +143,8 @@ func waitBufContains(t *testing.T, buf *syncBuffer, want string) {
 func TestStreamTerminal_FullDirtyResizeAltScreenAndCancel(t *testing.T) {
 	mgr, starter := newPipeTestManager(t)
 	client := server.NewLocalAppClient(mgr)
-	if client.TerminalStream == nil || client.AgentStream == nil || client.Surface == nil {
-		t.Fatalf("expected TerminalStream, AgentStream, and Surface ports wired on NewLocalAppClient")
+	if client.TerminalStream == nil || client.Bot == nil || client.Surface == nil {
+		t.Fatalf("expected TerminalStream, Bot, and Surface ports wired on NewLocalAppClient")
 	}
 
 	ctx := context.Background()
@@ -479,153 +457,6 @@ func TestTerminalScrollbackMouseFocusAndSubTabs(t *testing.T) {
 	tabsAfterClose, err := client.TerminalStream.ListTerminalTabs(ctx, pane.UID)
 	if err != nil || len(tabsAfterClose) != 1 || !tabsAfterClose[0].Active {
 		t.Fatalf("unexpected tabs after close: %+v err=%v", tabsAfterClose, err)
-	}
-}
-
-func TestStreamAgent_SnapshotDeltaItemPermissionsMetaAndCancel(t *testing.T) {
-	mgr, _ := newPipeTestManager(t)
-	client := server.NewLocalAppClient(mgr)
-	ctx := context.Background()
-
-	snap, err := client.Queries.ListWorkspaces(ctx)
-	if err != nil {
-		t.Fatalf("ListWorkspaces: %v", err)
-	}
-	var agentPane appport.PaneInfo
-	for _, p := range snap.Panes {
-		if p.Kind == "agent" {
-			agentPane = p
-			break
-		}
-	}
-	if agentPane.UID == "" {
-		t.Fatal("expected initial agent pane")
-	}
-	ag, ok := mgr.Kernel().PaneAgent(agentPane.PaneID)
-	if !ok || ag == nil {
-		t.Fatal("expected live AgentController")
-	}
-
-	evCh, cancel, err := client.AgentStream.StreamAgent(ctx, agentPane.UID, 0)
-	if err != nil {
-		t.Fatalf("StreamAgent: %v", err)
-	}
-	defer cancel()
-
-	// 1. Initial full snapshot.
-	initEv := waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool { return e.Kind == "snapshot" }, "initial snapshot")
-	if initEv.PaneUID != agentPane.UID || initEv.Snapshot == nil {
-		t.Fatalf("unexpected initial snapshot event: %+v", initEv)
-	}
-
-	// 2. Thinking start -> item, thinking delta -> delta.
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "thinking_start", MessageID: "step-1"})
-	thinkItem := waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "item" && e.ItemKind == "thinking" && e.Item != nil
-	}, "thinking item")
-
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "thinking_delta", MessageID: "step-1", Text: "analyzing"})
-	thinkDelta := waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "delta" && e.ItemID == thinkItem.ItemID && e.AppendText == "analyzing"
-	}, "thinking delta")
-	if thinkDelta.Revision <= thinkItem.Revision {
-		t.Fatalf("expected strictly increasing revision: delta=%d <= item=%d", thinkDelta.Revision, thinkItem.Revision)
-	}
-
-	// 3. Assistant text streaming: first chunk -> item, second chunk -> delta.
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "text_delta", MessageID: "step-1", Text: "Hello"})
-	asstItem := waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "item" && e.ItemKind == "assistant" && e.Item != nil && e.Item.Text == "Hello"
-	}, "assistant first item")
-
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "text_delta", MessageID: "step-1", Text: " world!"})
-	asstDelta := waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "delta" && e.ItemID == asstItem.ItemID && e.ItemKind == "assistant" && e.AppendText == " world!"
-	}, "assistant append delta")
-	if asstDelta.Revision <= asstItem.Revision {
-		t.Fatalf("expected revision advance on text delta")
-	}
-
-	// 4. Tool start & done -> item updates.
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "tool_start", ToolCallID: "tc-1", ToolName: "Read", Title: "Read main.go"})
-	toolStartEv := waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "item" && e.ItemKind == "tool" && e.Item != nil && e.Item.ToolStatus == "running"
-	}, "tool start item")
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "tool_done", ToolCallID: "tc-1", ToolName: "Read", Title: "Read main.go", Text: "ok"})
-	waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "item" && e.ItemID == toolStartEv.ItemID && e.Item != nil && e.Item.ToolStatus == "done"
-	}, "tool done item")
-
-	// 5. Permission requested & resolved -> permissions updates.
-	ag.HandleBackendEvent(core.AgentBackendEvent{
-		Kind: "permission_requested",
-		Permission: &agentport.PermissionPrompt{
-			ID:        "perm-1",
-			AgentName: "dodo",
-			ToolName:  "Bash",
-			Title:     "Run tests",
-			Options:   []acp.PermissionOption{{OptionID: "allow_once", Name: "Allow", Kind: acp.PermissionAllowOnce}},
-		},
-	})
-	permEv := waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "permissions" && len(e.Permissions) == 1 && e.Permissions[0].ID == "perm-1"
-	}, "permission requested")
-	if permEv.Permissions[0].Title != "Run tests" {
-		t.Fatalf("unexpected permission item: %+v", permEv.Permissions[0])
-	}
-
-	ag.HandleBackendEvent(core.AgentBackendEvent{
-		Kind:                 "permission_resolved",
-		PermissionResolution: &agentport.PermissionResolveResult{PermissionID: "perm-1", Decision: "allow_once", Applied: true},
-	})
-	waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "permissions" && len(e.Permissions) == 0
-	}, "permission cleared")
-
-	// 6. Usage & mode change -> meta delta.
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "usage", InputTokens: 320, OutputTokens: 128})
-	metaEv := waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "meta" && e.Meta != nil && e.Meta.InputTokens == 320 && e.Meta.OutputTokens == 128
-	}, "usage meta delta")
-	if metaEv.Meta.OutputTokens != 128 {
-		t.Fatalf("unexpected meta delta: %+v", metaEv.Meta)
-	}
-
-	// 7. Structural reset (Clear) -> full snapshot event.
-	if err := ag.Clear(); err != nil {
-		t.Fatalf("ag.Clear: %v", err)
-	}
-	resetEv := waitAgentEvent(t, evCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "snapshot" && e.Snapshot != nil && len(e.Snapshot.Items) == 0
-	}, "clear structural snapshot")
-	if resetEv.Snapshot == nil || len(resetEv.Snapshot.Items) != 0 {
-		t.Fatalf("expected empty snapshot after clear: %+v", resetEv)
-	}
-
-	// 8. Resuming with exact current revision skips redundant initial snapshot.
-	curRev := ag.Revision()
-	resumedCh, cancelResumed, err := client.AgentStream.StreamAgent(ctx, agentPane.UID, curRev)
-	if err != nil {
-		t.Fatalf("StreamAgent(sinceRevision): %v", err)
-	}
-	defer cancelResumed()
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "text_delta", MessageID: "step-2", Text: "resumed"})
-	firstResumed := waitAgentEvent(t, resumedCh, func(e appport.AgentStreamEvent) bool {
-		return e.Kind == "item" && e.Item != nil && e.Item.Text == "resumed"
-	}, "resumed incremental item")
-	if firstResumed.Kind == "snapshot" {
-		t.Fatalf("expected incremental event without full snapshot when sinceRevision matched")
-	}
-
-	// 9. Clean cancellation closes channel.
-	cancel()
-	select {
-	case _, open := <-evCh:
-		for open {
-			_, open = <-evCh
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for StreamAgent channel close")
 	}
 }
 
@@ -971,74 +802,7 @@ func TestStreamAndSurface_RPCRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected terminal SubscribeHandler frames (ready=%v): %+v", termReady, gotTermFrames)
 	}
 
-	// Direct SubscribeHandler round-trip for SubscribeKindAgent.
-	listSnap := mgr.Kernel().SnapshotWorkspaces("", core.PaneAgent)
-	agentUID := listSnap.Workspaces[0].Panes[0].UID
-	agentPaneID := listSnap.Workspaces[0].Panes[0].PaneID
-	ag, _ := mgr.Kernel().PaneAgent(agentPaneID)
-
-	directAgentCtx, directAgentCancel := context.WithCancel(ctx)
-	var directAgentReady bool
-	var directAgentEvs []appport.AgentStreamEvent
-	directInitCh := make(chan struct{})
-	var directInitOnce sync.Once
-	directItemCh := make(chan struct{})
-	var directItemOnce sync.Once
-	directAgentDone := make(chan error, 1)
-	go func() {
-		directAgentDone <- subHandler.HandleSubscribeRPC(directAgentCtx, mustMarshalJSON(t, daemon.MuxSubscribeRequest{
-			Kind:   daemon.SubscribeKindAgent,
-			Target: agentUID,
-		}), func(raw json.RawMessage) error {
-			if len(raw) == 0 {
-				directAgentReady = true
-				return nil
-			}
-			var ev appport.AgentStreamEvent
-			if err := json.Unmarshal(raw, &ev); err != nil {
-				return err
-			}
-			directAgentEvs = append(directAgentEvs, ev)
-			if ev.Kind == "snapshot" {
-				directInitOnce.Do(func() { close(directInitCh) })
-			}
-			if ev.Kind == "item" && ev.Item != nil && ev.Item.Text == "direct" {
-				directItemOnce.Do(func() { close(directItemCh) })
-			}
-			if ev.Kind == "delta" && ev.AppendText == "-delta" {
-				directAgentCancel()
-			}
-			return nil
-		})
-	}()
-	select {
-	case <-directInitCh:
-	case <-time.After(3 * time.Second):
-		directAgentCancel()
-		t.Fatal("timed out waiting for initial SubscribeHandler(agent) snapshot")
-	}
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "text_delta", MessageID: "m-direct", Text: "direct"})
-	select {
-	case <-directItemCh:
-	case <-time.After(3 * time.Second):
-		directAgentCancel()
-		t.Fatal("timed out waiting for direct SubscribeHandler(agent) item")
-	}
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "text_delta", MessageID: "m-direct", Text: "-delta"})
-	select {
-	case err := <-directAgentDone:
-		if err != nil {
-			t.Fatalf("HandleSubscribeRPC(agent) error: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		directAgentCancel()
-		t.Fatal("timed out waiting for SubscribeHandler(agent)")
-	}
-	if !directAgentReady || len(directAgentEvs) < 2 {
-		t.Fatalf("unexpected direct agent SubscribeHandler events (ready=%v): %+v", directAgentReady, directAgentEvs)
-	}
-
-	// 6. Full remote daemon.Server + daemon.SubscribeWithReady for SubscribeKindTerminal & SubscribeKindAgent.
+	// 6. Full remote daemon.Server + daemon.SubscribeWithReady for SubscribeKindTerminal.
 	ep, meta := testParityEndpoint(t, "", "stream-rpc-test")
 	srv, err := daemon.NewServer("stream-rpc-test", ep, meta, "", "test", mgr.Root())
 	if err != nil {
@@ -1115,87 +879,6 @@ func TestStreamAndSurface_RPCRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected remote terminal frames: %+v", remoteTermFrames)
 	}
 	remoteTermMu.Unlock()
-
-	agentSubCtx, agentSubCancel := context.WithCancel(ctx)
-	var agentEvs []appport.AgentStreamEvent
-	var agentMu sync.Mutex
-	readyCh := make(chan struct{})
-	sawFirstItemCh := make(chan struct{})
-	var sawFirstItemOnce sync.Once
-	agentDone := make(chan error, 1)
-	go func() {
-		agentDone <- daemon.SubscribeWithReady(agentSubCtx, ep, daemon.MuxSubscribeRequest{
-			Kind:   daemon.SubscribeKindAgent,
-			Target: agentUID,
-		}, func() {
-			close(readyCh)
-		}, func(raw json.RawMessage) error {
-			var ev appport.AgentStreamEvent
-			if err := json.Unmarshal(raw, &ev); err != nil {
-				return err
-			}
-			agentMu.Lock()
-			agentEvs = append(agentEvs, ev)
-			if ev.Kind == "item" && ev.Item != nil && ev.Item.Text == "hello" {
-				sawFirstItemOnce.Do(func() { close(sawFirstItemCh) })
-			}
-			done := ev.Kind == "delta" && ev.AppendText == " remote"
-			agentMu.Unlock()
-			if done {
-				agentSubCancel()
-			}
-			return nil
-		})
-	}()
-
-	select {
-	case <-readyCh:
-	case err := <-agentDone:
-		t.Fatalf("SubscribeWithReady(agent) exited before ready: %v", err)
-	case <-time.After(3 * time.Second):
-		agentSubCancel()
-		t.Fatal("timed out waiting for SubscribeWithReady(agent)")
-	}
-
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "text_delta", MessageID: "m-rpc", Text: "hello"})
-	select {
-	case <-sawFirstItemCh:
-	case <-time.After(3 * time.Second):
-		agentSubCancel()
-		t.Fatal("timed out waiting for first remote agent item")
-	}
-	ag.HandleBackendEvent(core.AgentBackendEvent{Kind: "text_delta", MessageID: "m-rpc", Text: " remote"})
-
-	select {
-	case err := <-agentDone:
-		if err != nil && agentSubCtx.Err() == nil {
-			t.Fatalf("SubscribeWithReady(agent) error: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		agentSubCancel()
-		t.Fatal("timed out waiting for remote agent delta over daemon.SubscribeWithReady")
-	}
-
-	agentMu.Lock()
-	defer agentMu.Unlock()
-	var sawSnap, sawItem, sawDelta bool
-	for _, ev := range agentEvs {
-		switch ev.Kind {
-		case "snapshot":
-			sawSnap = true
-		case "item":
-			if ev.Item != nil && ev.Item.Text == "hello" {
-				sawItem = true
-			}
-		case "delta":
-			if ev.AppendText == " remote" {
-				sawDelta = true
-			}
-		}
-	}
-	if !sawSnap || !sawItem || !sawDelta {
-		t.Fatalf("expected snapshot+item+delta over daemon.SubscribeWithReady, got %+v", agentEvs)
-	}
 }
 
 func mustMarshalJSON(t *testing.T, v any) json.RawMessage {

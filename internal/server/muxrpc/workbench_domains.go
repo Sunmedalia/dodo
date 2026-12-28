@@ -480,11 +480,5 @@ func configSnapshotToDaemon(s appport.ConfigSnapshot) daemon.MuxConfigSnapshot {
 	if out.AvailableThemes == nil {
 		out.AvailableThemes = []string{}
 	}
-	if out.Providers == nil {
-		out.Providers = []daemon.MuxProviderSummary{}
-	}
-	if out.Models == nil {
-		out.Models = []daemon.MuxModelSummary{}
-	}
 	return out
 }

@@ -107,7 +107,7 @@ func TestIntegrationOverlapConflictConfirmedTestStaleDetectionAndCleanOrigin(t *
 		{"t1", wt1.Root, "pn_w1"},
 		{"t2", wt2.Root, "pn_w2"},
 	} {
-		tResp, err := engine.Do(ctx, o.Request{Op: "task.create", Run: runResp.RunID, ID: tc.id, Title: tc.id, Spec: tc.id, Agent: "dodo", Worktree: "new"})
+		tResp, err := engine.Do(ctx, o.Request{Op: "task.create", Run: runResp.RunID, ID: tc.id, Title: tc.id, Spec: tc.id, Agent: "codex", Worktree: "new"})
 		if err != nil {
 			t.Fatal(err)
 		}

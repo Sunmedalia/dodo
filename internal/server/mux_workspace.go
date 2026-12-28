@@ -42,7 +42,7 @@ func (d *ControlDispatcher) NewWorkspaceDomain(ctx context.Context, req muxrpc.N
 	if err := d.requireReady(); err != nil {
 		return muxrpc.WorkspaceInfo{}, err
 	}
-	kind := core.PaneAgent
+	kind := core.PaneTerminal
 	if req.Kind != "" {
 		k, ok := core.NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
 		if !ok {
@@ -50,9 +50,11 @@ func (d *ControlDispatcher) NewWorkspaceDomain(ctx context.Context, req muxrpc.N
 		}
 		kind = k
 	}
-	if req.AgentID != "" {
-		if !config.SelectsNativeAgent(d.k.Config().Agents, req.AgentID) {
-			return muxrpc.WorkspaceInfo{}, invalidControl("external ACP agents are disabled; built-in dodo agent is active")
+	agent := strings.TrimSpace(req.AgentID)
+	if agent != "" {
+		var checkOpts core.KernelTerminalSpawnOpts
+		if err := d.resolveHookedProgram(d.k.Root(), d.k.ExtraPaths(), agent, kind, &checkOpts); err != nil {
+			return muxrpc.WorkspaceInfo{}, err
 		}
 	}
 	var ws *core.Workspace
@@ -74,10 +76,22 @@ func (d *ControlDispatcher) NewWorkspaceDomain(ctx context.Context, req muxrpc.N
 	} else {
 		ws, _ = d.m.CreateSharedWorkspace(req.Title, kind)
 	}
-	if req.AgentID != "" {
-		if ag, ok := d.k.WorkspacePrimaryAgent(ws.ID); ok && ag != nil {
-			if err := ag.SwitchAgent(req.AgentID); err != nil {
-				return muxrpc.WorkspaceInfo{}, invalidControl(err.Error())
+	if agent != "" && ws != nil {
+		var termOpts core.KernelTerminalSpawnOpts
+		if err := d.resolveHookedProgram(ws.Root, d.k.ExtraPaths(), agent, kind, &termOpts); err == nil {
+			prevUID := ""
+			if prev := ws.ActivePane(); prev != nil {
+				prevUID = prev.UID
+			}
+			focus := true
+			if _, _, tabErr := d.k.CreateTab(core.KernelCreateTabOptions{
+				Workspace: core.WorkspaceRef(ws.ID),
+				Kind:      core.PaneTerminal,
+				Title:     termOpts.Title,
+				Focus:     &focus,
+				TermOpts:  termOpts,
+			}); tabErr == nil && prevUID != "" {
+				_, _ = d.k.ClosePaneTarget(prevUID, true)
 			}
 		}
 	}
@@ -109,10 +123,7 @@ func (d *ControlDispatcher) NewTabDomain(req muxrpc.NewTabRequest) (muxrpc.NewTa
 	if err := d.requireReady(); err != nil {
 		return muxrpc.NewTabResult{}, err
 	}
-	kind := core.PaneAgent
-	if req.Agent != "" {
-		kind = core.PaneTerminal
-	}
+	kind := core.PaneTerminal
 	if req.Kind != "" {
 		k, ok := core.NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
 		if !ok {

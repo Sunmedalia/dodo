@@ -2,7 +2,6 @@ package grouporch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -11,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"dodo/internal/agentbackend/external"
 	"dodo/internal/appport"
 	"dodo/internal/config"
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/events"
 	"dodo/internal/group"
 	o "dodo/internal/orchestration"
@@ -66,11 +65,8 @@ func (f *fakeHosts) TargetOS() string { return "darwin" }
 func (f *fakeHosts) ResolveToolPath(req toolpath.ResolveRequest) (string, error) {
 	return "", fmt.Errorf("not found: %s", req.Primary.Command)
 }
-func (f *fakeHosts) ResolveExternalLaunch(context.Context, string, string, string) (agentctrl.ExternalLaunchSpec, bool, error) {
-	return agentctrl.ExternalLaunchSpec{}, false, nil
-}
-func (f *fakeHosts) SummarizeWithNativeBackend(context.Context, agentctrl.SummaryRequest) (string, bool, error) {
-	return "", false, nil
+func (f *fakeHosts) ResolveExternalLaunch(context.Context, string, string, string) (external.LaunchSpec, bool, error) {
+	return external.LaunchSpec{}, false, nil
 }
 func (f *fakeHosts) ResolveOrCreateMemberWorkspace(context.Context, MemberWorkspaceRequest) (MemberWorkspaceInfo, error) {
 	return MemberWorkspaceInfo{ID: 1, UID: "ws_1", Root: f.root}, nil
@@ -234,9 +230,9 @@ func TestStandaloneServiceRPCAndAuthAndTools(t *testing.T) {
 	manualEng := group.NewEngine(origEng.Store(), nil)
 	svc.SetEngineForTest(manualEng, true)
 
-	h.panes["pn_alice"] = PaneInfo{ID: 1, UID: "pn_alice", Ref: "w1.p1", Kind: PaneKindAgent}
-	h.panes["pn_bob"] = PaneInfo{ID: 2, UID: "pn_bob", Ref: "w1.p2", Kind: PaneKindAgent}
-	alice, err := manualEng.Store().AddMember(group.Member{GroupID: gid, Alias: "alice", AgentID: "dodo", Source: group.SourceSpawned, PaneUID: "pn_alice", Admin: true}, false)
+	h.panes["pn_alice"] = PaneInfo{ID: 1, UID: "pn_alice", Ref: "w1.p1", Kind: PaneKindTerminal}
+	h.panes["pn_bob"] = PaneInfo{ID: 2, UID: "pn_bob", Ref: "w1.p2", Kind: PaneKindTerminal}
+	alice, err := manualEng.Store().AddMember(group.Member{GroupID: gid, Alias: "alice", AgentID: "claude", Source: group.SourceSpawned, PaneUID: "pn_alice", Admin: true}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,37 +250,30 @@ func TestStandaloneServiceRPCAndAuthAndTools(t *testing.T) {
 		t.Fatalf("expected not_found for nonexistent group, got %v", err)
 	}
 
-	// GroupSetHistory via native tool by admin alice toggles bob's SkipHistory and clears bob's session digest.
+	// group.update_member RPC by admin alice toggles bob's SkipHistory and clears bob's session digest.
 	disp.RecordSettledSession(gid, bob.ID, bob.PaneUID, "s1", "d1")
-	var setHistTool agentctrl.AgentHostTool
-	for _, tl := range svc.GroupTools("pn_alice") {
-		if tl.Name() == "GroupSetHistory" {
-			setHistTool = tl
-		}
-	}
-	raw, _ := json.Marshal(map[string]any{"group": gid, "alias": "bob", "enabled": false})
-	out := setHistTool.Execute(ctx, nil, raw)
-	if out.IsError {
-		t.Fatalf("GroupSetHistory failed: %s", out.Text)
+	skipTrue := true
+	if _, err := svc.Group(ctx, group.Request{
+		Op:            "group.update_member",
+		Group:         gid,
+		Alias:         "bob",
+		SkipHistory:   &skipTrue,
+		CallerPaneUID: "pn_alice",
+	}); err != nil {
+		t.Fatalf("group.update_member failed: %v", err)
 	}
 	if _, ok := disp.SessionDigest(bob.ID, bob.PaneUID); ok {
-		t.Fatal("expected bob's session digest cleared after GroupSetHistory")
+		t.Fatal("expected bob's session digest cleared after group.set_history")
 	}
 	// Bob's group.history RPC is now rejected.
 	if _, err := svc.Group(ctx, group.Request{Op: "group.history", Group: gid, CallerPaneUID: "pn_bob"}); err == nil {
 		t.Fatal("expected bob history read denied while SkipHistory=true")
 	}
 
-	// Operator posts a /any race and alice claims it via GroupClaim tool.
+	// Operator posts a /any race and alice claims it via group.claim RPC.
 	race, err := manualEng.PostMessage(group.PostInput{GroupRef: gid, SenderType: group.SenderHuman, Any: true, Body: "@all who handles this?"})
 	if err != nil || len(race.Dispatches) != 2 {
 		t.Fatalf("race post failed: %+v err=%v", race, err)
-	}
-	var claimTool agentctrl.AgentHostTool
-	for _, tl := range svc.GroupTools("pn_alice") {
-		if tl.Name() == "GroupClaim" {
-			claimTool = tl
-		}
 	}
 	var aliceDispID string
 	for _, d := range race.Dispatches {
@@ -292,10 +281,14 @@ func TestStandaloneServiceRPCAndAuthAndTools(t *testing.T) {
 			aliceDispID = d.ID
 		}
 	}
-	claimRaw, _ := json.Marshal(map[string]any{"group": gid, "dispatch": aliceDispID})
-	claimOut := claimTool.Execute(ctx, nil, claimRaw)
-	if claimOut.IsError || !strings.Contains(claimOut.Text, `"claimed":true`) {
-		t.Fatalf("GroupClaim failed: %+v", claimOut)
+	claimResp, err := svc.Group(ctx, group.Request{
+		Op:            "group.claim",
+		Group:         gid,
+		DispatchID:    aliceDispID,
+		CallerPaneUID: "pn_alice",
+	})
+	if err != nil || !claimResp.Claimed {
+		t.Fatalf("group.claim failed: %+v err=%v", claimResp, err)
 	}
 
 	// Archive and DeleteGroup cleanly close owned panes.
@@ -328,7 +321,7 @@ func TestStandaloneCouncilPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, alias := range []string{"alice", "bob", "chair"} {
-		if _, err := eng.Store().AddMember(group.Member{GroupID: g.ID, Alias: alias, AgentID: "dodo", PaneUID: "pn_" + alias}, false); err != nil {
+		if _, err := eng.Store().AddMember(group.Member{GroupID: g.ID, Alias: alias, AgentID: "claude", PaneUID: "pn_" + alias}, false); err != nil {
 			t.Fatal(err)
 		}
 	}

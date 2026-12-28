@@ -154,7 +154,7 @@ func BuiltinGroupPresets() map[string]GroupPreset {
 	return map[string]GroupPreset{
 		"review-council": {
 			ID:          "review-council",
-			Description: "Independent code review council (codex, claude, dodo)",
+			Description: "Independent code review council (codex, claude, gemini)",
 			Topic:       "Independent multi-agent code review",
 			Policy: &GroupPresetPolicy{
 				DispatchMode:          strPtr("independent"),
@@ -167,13 +167,13 @@ func BuiltinGroupPresets() map[string]GroupPreset {
 			Members: []GroupPresetMember{
 				{Agent: "codex", Alias: "codex", Role: "Reviewer (regressions)", Hidden: BoolPtr(true)},
 				{Agent: "claude", Alias: "claude", Role: "Reviewer (tests)", Hidden: BoolPtr(true)},
-				{Agent: NativeAgentID, Alias: NativeAgentID, Role: "Summarizer", Hidden: BoolPtr(true)},
+				{Agent: "gemini", Alias: "gemini", Role: "Summarizer", Hidden: BoolPtr(true)},
 			},
 			Source: "builtin",
 		},
 		"pair-dev": {
 			ID:          "pair-dev",
-			Description: "Pair development (dodo driver + codex reviewer)",
+			Description: "Pair development (claude driver + codex reviewer)",
 			Topic:       "Pair development and review",
 			Policy: &GroupPresetPolicy{
 				DispatchMode:          strPtr("sequential"),
@@ -184,7 +184,7 @@ func BuiltinGroupPresets() map[string]GroupPreset {
 				RequireMention:        BoolPtr(true),
 			},
 			Members: []GroupPresetMember{
-				{Agent: NativeAgentID, Alias: NativeAgentID, Role: "Driver", Hidden: BoolPtr(true)},
+				{Agent: "claude", Alias: "claude", Role: "Driver", Hidden: BoolPtr(true)},
 				{Agent: "codex", Alias: "codex", Role: "Reviewer", Hidden: BoolPtr(true)},
 			},
 			Source: "builtin",
@@ -316,14 +316,13 @@ func cloneGroupPresetsMap(m map[string]GroupPreset) map[string]GroupPreset {
 	return out
 }
 
-// GroupPrivilegeModes lists launch choices for managed group agents (including
-// built-in dodo and external CLIs), default first. Attached panes keep their own
-// permission policies.
+// GroupPrivilegeModes lists launch choices for managed external CLI group
+// agents, default first. Attached panes keep their own permission policies.
 func GroupPrivilegeModes(agent string) []string {
 	switch agent {
 	case "codex":
 		return []string{"full", "workspace-write", "read-only", "default"}
-	case NativeAgentID, "omp", "grok", "kilo":
+	case "omp", "grok", "kilo":
 		// Discovered separately from the external hook registry.
 	default:
 		if len(HarnessBinaries(agent)) == 0 {

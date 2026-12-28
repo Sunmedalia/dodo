@@ -9,7 +9,6 @@ import (
 
 var (
 	_ appport.TerminalStreamPort   = (*localAppClient)(nil)
-	_ appport.AgentStreamPort      = (*localAppClient)(nil)
 	_ appport.WorkbenchSurfacePort = (*localAppClient)(nil)
 )
 
@@ -158,83 +157,6 @@ func (c *localAppClient) RestartTerminalTab(ctx context.Context, target string) 
 		return err
 	}
 	return mapControlErr(c.disp.RestartTerminalTabDomain(target))
-}
-
-// --- AgentStreamPort ---
-
-func (c *localAppClient) StreamAgent(ctx context.Context, target string, sinceRevision uint64) (<-chan appport.AgentStreamEvent, func(), error) {
-	if err := c.requireManager(); err != nil {
-		return nil, func() {}, err
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, func() {}, mapControlErr(err)
-	}
-	subCtx, cancel := context.WithCancel(ctx)
-	ch := make(chan appport.AgentStreamEvent, 128)
-	ready := make(chan error, 1)
-	readySent := false
-
-	pushEv := func(ev appport.AgentStreamEvent) error {
-		select {
-		case ch <- ev:
-			return nil
-		case <-subCtx.Done():
-			return subCtx.Err()
-		default:
-			select {
-			case <-ch:
-			default:
-			}
-			ev.ResyncRequired = true
-			if ev.ResyncReason == "" {
-				ev.ResyncReason = appport.ResyncReasonBufferOverflow
-			}
-			select {
-			case ch <- ev:
-			case <-subCtx.Done():
-				return subCtx.Err()
-			default:
-			}
-			return nil
-		}
-	}
-
-	go func() {
-		defer close(ch)
-		err := c.disp.SubscribeAgentStream(subCtx, target, sinceRevision, func() error {
-			if !readySent {
-				readySent = true
-				ready <- nil
-			}
-			return nil
-		}, func(ev appport.AgentStreamEvent) error {
-			if !readySent {
-				readySent = true
-				ready <- nil
-			}
-			return pushEv(ev)
-		})
-		if !readySent {
-			ready <- mapControlErr(err)
-			return
-		}
-		if err != nil && subCtx.Err() == nil {
-			_ = pushEv(appport.AgentStreamEvent{
-				Kind:           "resync_required",
-				ResyncRequired: true,
-				ResyncReason:   "stream_error: " + err.Error(),
-			})
-		}
-	}()
-
-	if err := <-ready; err != nil {
-		cancel()
-		return nil, func() {}, err
-	}
-	return ch, cancel, nil
 }
 
 // --- WorkbenchSurfacePort ---

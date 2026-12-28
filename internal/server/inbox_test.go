@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
@@ -133,24 +132,6 @@ func TestHookAutoDeliversHighSignalEventsAndTargetedAdditionalContext(t *testing
 	if submitResp2.AdditionalContext != "" {
 		t.Fatalf("expected no duplicate AdditionalContext after auto-ack, got %q", submitResp2.AdditionalContext)
 	}
-
-	// 5. Native agent Inbox tool handler can list and post messages through WorkspaceManager.
-	ws := mgr.ActiveWorkspace()
-	out, err := mgr.Inbox().HandleAgentTool(context.Background(), ws.ID, ws.ActivePaneID, "dodo", tools.InboxRequest{
-		Action:  "send",
-		To:      "codex",
-		Message: "Tests are green",
-	})
-	if err != nil || !strings.Contains(out, "dodo -> codex") {
-		t.Fatalf("native Inbox tool send failed: out=%q err=%v", out, err)
-	}
-	listOut, err := mgr.Inbox().HandleAgentTool(context.Background(), ws.ID, ws.ActivePaneID, "codex", tools.InboxRequest{
-		Action:     "list",
-		UnreadOnly: true,
-	})
-	if err != nil || !strings.Contains(listOut, "Tests are green") {
-		t.Fatalf("native Inbox tool list for codex failed: out=%q err=%v", listOut, err)
-	}
 }
 
 func TestMuxInboxClearWorkspaceScopingOnline(t *testing.T) {
@@ -164,7 +145,7 @@ func TestMuxInboxClearWorkspaceScopingOnline(t *testing.T) {
 	defer mgr.Close()
 
 	ws1 := mgr.ActiveWorkspace()
-	ws2, _ := mgr.CreateSharedWorkspace("second", core.PaneAgent)
+	ws2, _ := mgr.CreateSharedWorkspace("second", core.PaneTerminal)
 
 	mgr.PostInbox(inbox.Message{WorkspaceID: ws1.ID, From: "claude", Title: "ws1 msg"})
 	mgr.PostInbox(inbox.Message{WorkspaceID: ws2.ID, From: "codex", Title: "ws2 msg"})
@@ -226,7 +207,7 @@ func TestMuxInboxSendExplicitWorkspaceAndNonInjectingAgentPreservesUnread(t *tes
 
 	ws1 := mgr.ActiveWorkspace()
 	ws1Pane := ws1.ActivePane()
-	ws2, _ := mgr.CreateSharedWorkspace("second", core.PaneAgent)
+	ws2, _ := mgr.CreateSharedWorkspace("second", core.PaneTerminal)
 
 	// Send with explicit WorkspaceID=ws2.ID while Target points to ws1Pane -> must keep ws2.ID!
 	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxInbox, mustMarshal(t, daemon.MuxInboxRequest{
@@ -385,7 +366,6 @@ func TestInboxPaneRoutingAndPiIsolation(t *testing.T) {
 	m := newTestManager(core.ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
 	defer m.Close()
 	ws := m.ActiveWorkspace()
-	native := ws.ActivePane()
 	one := m.FocusKind(core.PaneTerminal)
 	two := m.NewWorkspaceTabWithKind(core.PaneTerminal)
 	m.RenamePane(one.ID, "pi-1")
@@ -416,9 +396,8 @@ func TestInboxPaneRoutingAndPiIsolation(t *testing.T) {
 	if err != nil || res.Affected != 0 || m.UnreadInboxCount("pi-2", ws.ID) != 4 {
 		t.Fatal(res, err)
 	}
-	out, err := m.Inbox().HandleAgentTool(t.Context(), ws.ID, native.ID, "dodo", tools.InboxRequest{Action: "list"})
-	if err != nil || !strings.Contains(out, "by name") {
-		t.Fatal(out, err)
+	if res, err := m.muxInbox(daemon.MuxInboxRequest{Action: "list", WorkspaceID: ws.ID}); err != nil || len(res.Messages) == 0 {
+		t.Fatal(res, err)
 	}
 	accept := true
 	submit := func(p *core.Pane) string {
@@ -454,7 +433,7 @@ func TestUnnamedSiblingPaneIsolationAndSenderPanePreserved(t *testing.T) {
 	m := newTestManager(core.ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox.jsonl"), SkipTermPTY: true})
 	defer m.Close()
 	ws1 := m.ActiveWorkspace()
-	ws2, _ := m.CreateSharedWorkspace("second", core.PaneAgent)
+	ws2, _ := m.CreateSharedWorkspace("second", core.PaneTerminal)
 	paneA := m.FocusKind(core.PaneTerminal)
 	paneB := m.NewWorkspaceTabWithKind(core.PaneTerminal)
 	paneA.SetDetectedAgent(&core.DetectedTerminalAgent{Agent: "pi", AgentName: "pi", CommandActive: true})

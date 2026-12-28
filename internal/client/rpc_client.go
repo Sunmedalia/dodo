@@ -29,7 +29,7 @@ type Options struct {
 
 // RPCClient implements every purpose-segregated appport interface over the
 // daemon control & event transport without importing internal/core,
-// internal/agent, internal/orchestration, SQLite, or internal/tui.
+// internal/bot, internal/orchestration, SQLite, or internal/ui.
 type RPCClient struct {
 	mu              sync.RWMutex
 	endpoint        string
@@ -60,8 +60,6 @@ func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 	return appport.WorkbenchClient{
 		Queries:        c,
 		Layout:         c,
-		Agent:          c,
-		Approvals:      c,
 		Review:         c,
 		Tasks:          c,
 		Terminal:       c,
@@ -76,8 +74,8 @@ func NewRPCClient(endpoint string, opts Options) appport.WorkbenchClient {
 		Git:            c,
 		Config:         c,
 		TerminalStream: c,
-		AgentStream:    c,
 		Surface:        c,
+		Bot:            c,
 	}
 }
 
@@ -205,165 +203,6 @@ func mapRPCErr(err error) error {
 	return appport.MapControlError(err, appport.CodeUnavailable)
 }
 
-func (c *RPCClient) AgentSnapshot(ctx context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
-	var resp daemon.MuxAgentSnapshotResponse
-	if err := c.control(ctx, daemon.ActionMuxAgentSnapshot, daemon.MuxAgentSnapshotRequest{Target: target}, &resp); err != nil {
-		return appport.AgentTranscriptSnapshot{}, mapRPCErr(err)
-	}
-	if resp.Items == nil {
-		resp.Items = []appport.TranscriptItem{}
-	}
-	resp.Permissions = normalizePermissionItems(resp.Permissions)
-	return resp, nil
-}
-
-func (c *RPCClient) SendPrompt(ctx context.Context, req appport.PromptRequest) error {
-	var resp daemon.MuxPromptResponse
-	if err := c.control(ctx, daemon.ActionMuxPrompt, daemon.MuxPromptRequest{
-		Target:      req.Target,
-		Prompt:      req.Prompt,
-		FocusPaths:  append([]string(nil), req.FocusPaths...),
-		Attachments: append([]appport.PromptAttachment(nil), req.Attachments...),
-		Wait:        req.Wait,
-	}, &resp); err != nil {
-		return mapRPCErr(err)
-	}
-	if req.Wait && !resp.OK {
-		if resp.State == "timeout" {
-			return appport.NewError(appport.CodeTimeout, "prompt wait timed out")
-		}
-		msg := strings.TrimSpace(resp.ErrorMessage)
-		if msg == "" {
-			msg = "prompt ended in state " + resp.State
-		}
-		return appport.NewError(appport.CodeBusy, msg)
-	}
-	return nil
-}
-
-func toAgentActionResult(resp daemon.MuxAgentResponse) appport.AgentActionResult {
-	return appport.AgentActionResult{
-		OK:          resp.OK,
-		WorkspaceID: resp.WorkspaceID,
-		PaneID:      resp.PaneID,
-		Op:          resp.Op,
-		Mode:        resp.Mode,
-		Model:       resp.Model,
-		AgentID:     resp.AgentID,
-		Message:     resp.Message,
-	}
-}
-
-func (c *RPCClient) agentAction(ctx context.Context, req daemon.MuxAgentRequest) (appport.AgentActionResult, error) {
-	var resp daemon.MuxAgentResponse
-	if err := c.control(ctx, daemon.ActionMuxAgent, req, &resp); err != nil {
-		return appport.AgentActionResult{}, mapRPCErr(err)
-	}
-	return toAgentActionResult(resp), nil
-}
-
-func (c *RPCClient) CancelAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "cancel"})
-}
-
-func (c *RPCClient) SetAgentMode(ctx context.Context, target, mode string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "mode", Value: mode})
-}
-
-func (c *RPCClient) SetAgentModel(ctx context.Context, target, providerID, model string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "model", ProviderID: providerID, Value: model})
-}
-
-func (c *RPCClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
-}
-
-func (c *RPCClient) ClearAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "clear"})
-}
-
-func (c *RPCClient) CompactAgent(ctx context.Context, target, focus string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "compact", Value: focus})
-}
-
-func (c *RPCClient) ListRewindPoints(ctx context.Context, target string) ([]appport.RewindPointInfo, error) {
-	var resp daemon.MuxAgentResponse
-	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "list_rewinds"}, &resp); err != nil {
-		return nil, mapRPCErr(err)
-	}
-	if resp.RewindPoints == nil {
-		return []appport.RewindPointInfo{}, nil
-	}
-	return resp.RewindPoints, nil
-}
-
-func (c *RPCClient) RewindAgent(ctx context.Context, target, checkpointID string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "rewind", Value: checkpointID})
-}
-
-func (c *RPCClient) ListAgentSessions(ctx context.Context, target string) ([]appport.AgentSessionSummary, error) {
-	var resp daemon.MuxAgentResponse
-	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "list_sessions"}, &resp); err != nil {
-		return nil, mapRPCErr(err)
-	}
-	if resp.Sessions == nil {
-		return []appport.AgentSessionSummary{}, nil
-	}
-	return resp.Sessions, nil
-}
-
-func (c *RPCClient) ResumeAgentSession(ctx context.Context, target, sessionID string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, daemon.MuxAgentRequest{Target: target, Op: "resume", Value: sessionID})
-}
-
-func (c *RPCClient) AgentCapabilities(ctx context.Context, target string) (appport.AgentCapabilities, error) {
-	var resp daemon.MuxAgentResponse
-	if err := c.control(ctx, daemon.ActionMuxAgent, daemon.MuxAgentRequest{Target: target, Op: "capabilities"}, &resp); err != nil {
-		return appport.AgentCapabilities{}, mapRPCErr(err)
-	}
-	if resp.Capabilities == nil {
-		return appport.AgentCapabilities{}, nil
-	}
-	return *resp.Capabilities, nil
-}
-
-func (c *RPCClient) ListPermissions(ctx context.Context, target string) ([]appport.PermissionItem, error) {
-	var resp daemon.MuxPermissionsResponse
-	if err := c.control(ctx, daemon.ActionMuxPermissions, daemon.MuxPermissionsRequest{Target: target}, &resp); err != nil {
-		return nil, mapRPCErr(err)
-	}
-	return normalizePermissionItems(resp.Permissions), nil
-}
-
-func (c *RPCClient) ResolvePermission(ctx context.Context, dec appport.ApprovalDecision) (appport.ApprovalResult, error) {
-	if strings.TrimSpace(dec.ClientID) == "" {
-		dec.ClientID = c.clientID
-	}
-	var resp daemon.MuxApproveResponse
-	if err := c.control(ctx, daemon.ActionMuxApprove, dec, &resp); err != nil {
-		return appport.ApprovalResult{}, mapRPCErr(err)
-	}
-	res := appport.ApprovalResult{
-		WorkspaceID:     resp.WorkspaceID,
-		PaneID:          resp.PaneID,
-		PermissionID:    resp.PermissionID,
-		InstanceID:      resp.InstanceID,
-		Decision:        resp.Decision,
-		ResolvedBy:      resp.ResolvedBy,
-		Applied:         resp.OK,
-		AlreadyResolved: resp.AlreadyResolved,
-		Reason:          resp.Reason,
-	}
-	if resp.AlreadyResolved {
-		msg := "permission already resolved"
-		if resp.ResolvedBy != "" {
-			msg += " by " + resp.ResolvedBy
-		}
-		return res, appport.NewError(appport.CodeAlreadyResolved, msg)
-	}
-	return res, nil
-}
-
 func (c *RPCClient) SubscribeEvents(ctx context.Context, req appport.SubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
 	return c.subscribeStream(ctx, daemon.MuxSubscribeRequest{
 		Kind:             "events",
@@ -383,34 +222,80 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 		return nil, func() {}, mapRPCErr(err)
 	}
 	subCtx, cancel := context.WithCancel(ctx)
-	ch := make(chan appport.EventEnvelope, 128)
+	const evBufCap = 128
+	ch := make(chan appport.EventEnvelope)
 	ready := make(chan error, 1)
-	pushEv := func(env appport.EventEnvelope) error {
+
+	var (
+		qMu     sync.Mutex
+		q       []appport.EventEnvelope
+		qClosed bool
+		qWake   = make(chan struct{}, 1)
+	)
+	wakeDelivery := func() {
 		select {
-		case ch <- env:
-			return nil
-		case <-subCtx.Done():
-			return subCtx.Err()
+		case qWake <- struct{}{}:
 		default:
-			select {
-			case <-ch:
-			default:
-			}
-			env.ResyncRequired = true
-			if env.ResyncReason == "" {
-				env.ResyncReason = appport.ResyncReasonBufferOverflow
-			}
-			select {
-			case ch <- env:
-			case <-subCtx.Done():
-				return subCtx.Err()
-			default:
-			}
-			return nil
 		}
+	}
+	pushEv := func(env appport.EventEnvelope) error {
+		if err := subCtx.Err(); err != nil {
+			return err
+		}
+		qMu.Lock()
+		if len(q) >= evBufCap {
+			// Atomically drop oldest queued event and stamp the new head (the first
+			// surviving event immediately after the gap) with ResyncRequired so
+			// ordering stays strictly monotonic and no post-gap event precedes resync.
+			copy(q, q[1:])
+			q[len(q)-1] = env
+			q[0].ResyncRequired = true
+			if q[0].ResyncReason == "" {
+				q[0].ResyncReason = appport.ResyncReasonBufferOverflow
+			}
+		} else {
+			q = append(q, env)
+		}
+		qMu.Unlock()
+		wakeDelivery()
+		return nil
 	}
 	go func() {
 		defer close(ch)
+		for {
+			qMu.Lock()
+			if len(q) == 0 {
+				done := qClosed
+				qMu.Unlock()
+				if done {
+					return
+				}
+				select {
+				case <-qWake:
+				case <-subCtx.Done():
+					return
+				}
+				continue
+			}
+			ev := q[0]
+			copy(q, q[1:])
+			q[len(q)-1] = appport.EventEnvelope{}
+			q = q[:len(q)-1]
+			qMu.Unlock()
+			select {
+			case ch <- ev:
+			case <-subCtx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		defer func() {
+			qMu.Lock()
+			qClosed = true
+			qMu.Unlock()
+			wakeDelivery()
+		}()
 		var readyOnce sync.Once
 		signalReady := func(err error) bool {
 			sent := false
@@ -475,16 +360,4 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 		return nil, func() {}, err
 	}
 	return ch, cancel, nil
-}
-
-func normalizePermissionItems(perms []appport.PermissionItem) []appport.PermissionItem {
-	if perms == nil {
-		return []appport.PermissionItem{}
-	}
-	for i := range perms {
-		if perms[i].Options == nil {
-			perms[i].Options = []appport.PermissionOption{}
-		}
-	}
-	return perms
 }

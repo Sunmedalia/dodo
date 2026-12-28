@@ -130,7 +130,7 @@ max_parallel: 2
 tasks:
   a: {agent: codex, prompt: backend}
   b: {agent: claude, prompt: frontend}
-  c: {agent: dodo, prompt: verify, depends_on: [a,b]}
+  c: {agent: gemini, prompt: verify, depends_on: [a,b]}
 `))
 	if err != nil {
 		t.Fatal(err)

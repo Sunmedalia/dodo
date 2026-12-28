@@ -8,12 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"dodo/internal/config"
 )
 
 func TestGroupLaunchOptionsAndArgs(t *testing.T) {
-	for _, agent := range []string{config.NativeAgentID, "claude", "codex", "agy", "pi", "gemini", "opencode", "droid", "goose", "kiro"} {
+	for _, agent := range []string{"claude", "codex", "agy", "pi", "gemini", "opencode", "droid", "goose", "kiro"} {
 		supportsModel, _ := GroupLaunchOptions(agent)
 		if !supportsModel {
 			t.Fatalf("expected %s to support model override", agent)
@@ -107,9 +105,6 @@ func TestGroupBypassOptionsAndPrivilege(t *testing.T) {
 		})
 	}
 
-	if groupLaunchPrivilege(config.NativeAgentID, "") != "full" {
-		t.Fatal("dodo default privilege should be full")
-	}
 	if err := validateGroupPrivilege("claude", "workspace-write"); err == nil {
 		t.Fatal("claude should reject codex-only mode")
 	}

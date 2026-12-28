@@ -3,7 +3,6 @@ package core
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,7 +17,6 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"dodo/internal/config"
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/events"
 	"dodo/internal/core/groupctx"
 	"dodo/internal/core/grouporch"
@@ -103,17 +101,6 @@ func TestGroupLateStop(t *testing.T) {
 	}
 }
 
-func TestGroupNativeToolMembership(t *testing.T) {
-	m, e, g := groupFixture(t)
-	d := postWorking(t, e, g, "@bob review")
-	raw, _ := json.Marshal(map[string]string{"group": g.ID, "dispatch": d.ID, "body": "reply by alice"})
-	out := m.Groups().groupTools("pn_alice")[0].Execute(context.Background(), nil, raw)
-	updated, _ := e.Store().GetDispatch(d.ID)
-	if !out.IsError || updated.Status != group.DispatchWorking {
-		t.Errorf("alice settled bob's dispatch: %s", out.Text)
-	}
-}
-
 func TestGroupPauseAndResume(t *testing.T) {
 	m, e, g := groupFixture(t)
 	d := postWorking(t, e, g, "@alice test")
@@ -176,7 +163,7 @@ func TestGroupUnread(t *testing.T) {
 	mem, _ := e.Store().ListMembers(g.ID)
 	for _, self := range mem {
 		if self.ID == b.MemberID {
-			env := m.Groups().Dispatcher().BuildContextEnvelope(g, mem, self, msgs[len(msgs)-1], b, true)
+			env := m.Groups().Dispatcher().BuildContextEnvelope(g, mem, self, msgs[len(msgs)-1], b, false)
 			if !strings.Contains(env, "important note") {
 				t.Errorf("message #2 missing from next envelope, lastSeen=%d", self.LastSeenSeq)
 			}
@@ -278,127 +265,6 @@ func TestGroupNoOperatorFallback(t *testing.T) {
 	}
 }
 
-type waitingGroupRunner struct {
-	agentctrl.Runner
-	started chan context.Context
-}
-
-func (r *waitingGroupRunner) Send(ctx context.Context, prompt string, _ []string) error {
-	select {
-	case r.started <- ctx:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func (r *waitingGroupRunner) Cancel() {}
-
-func (r *waitingGroupRunner) Close() {}
-
-func liveGroupRunner(t *testing.T) (*WorkspaceManager, *group.Engine, group.Group, *Pane, *waitingGroupRunner) {
-	t.Helper()
-	m := newTestGroupManager(t, t.TempDir())
-	e, err := m.GroupEngine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	g, err := e.Store().CreateGroup("test", "", 1, group.DefaultPolicy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := m.ActiveWorkspace().ActivePane()
-	if p.Agent == nil {
-		t.Fatal("no native pane")
-	}
-	runner := &waitingGroupRunner{started: make(chan context.Context, 1)}
-	p.Agent.SetRunnerForTest(runner, "local", "test")
-	_, err = m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, Pane: p.UID, Source: group.SourceAttached, Alias: "alice"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m, e, g, p, runner
-}
-
-func startWaitingGroupTurn(t *testing.T, e *group.Engine, g group.Group, r *waitingGroupRunner) (group.Dispatch, context.Context) {
-	t.Helper()
-	post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@alice first question"})
-	if err != nil || len(post.Dispatches) != 1 {
-		t.Fatal(post, err)
-	}
-	select {
-	case ctx := <-r.started:
-		return post.Dispatches[0], ctx
-	case <-time.After(3 * time.Second):
-		t.Fatal("native runner not started")
-	}
-	panic("unreachable")
-}
-
-func TestGroupStopAfterPost(t *testing.T) {
-	m, e, g, p, r := liveGroupRunner(t)
-	d, ctx := startWaitingGroupTurn(t, e, g, r)
-	raw, _ := json.Marshal(map[string]string{"group": g.ID, "dispatch": d.ID, "body": "message delivered"})
-	out := m.Groups().groupTools(p.UID)[0].Execute(ctx, nil, raw)
-	if out.IsError {
-		t.Fatal(out.Text)
-	}
-	members, err := e.Store().ListMembers(g.ID)
-	if err != nil || len(members) != 1 || members[0].LastSeenSeq != d.TriggerMsgSeq {
-		t.Fatal("GroupPost did not acknowledge the original request", members, err)
-	}
-	ds, err := m.Groups().StopGroupDispatches(g.ID, "alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(time.Second):
-		t.Fatal("stopped turn still running")
-	}
-	cur, err := e.Store().GetDispatch(d.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cur.Status != group.DispatchReplied || len(ds) != 1 {
-		t.Fatalf("after GroupPost, /stop cancelled %d, status=%s, owned turn still active, context err=%v", len(ds), cur.Status, ctx.Err())
-	}
-}
-
-func TestGroupQueueDeadline(t *testing.T) {
-	m, e, g, p, r := liveGroupRunner(t)
-	_, _ = startWaitingGroupTurn(t, e, g, r)
-	pol := group.DefaultPolicy()
-	pol.RoundTimeoutSec = 1
-	g2, err := e.Store().CreateGroup("fast", "", 1, pol)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g2.ID, Pane: p.UID, Source: group.SourceAttached, Alias: "alice"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := e.PostMessage(group.PostInput{GroupRef: g2.ID, Body: "@alice quick"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(4 * time.Second)
-	for {
-		cur, err := e.Store().GetDispatch(res.Dispatches[0].ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cur.Status == group.DispatchTimeout {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("queued dispatch still %s past deadline", cur.Status)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-}
-
 func TestGroupWaitAllFailed(t *testing.T) {
 	m := newTestGroupManager(t, t.TempDir())
 	e, err := m.GroupEngine()
@@ -409,7 +275,7 @@ func TestGroupWaitAllFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "alice", AgentID: "dodo", PaneUID: "pn_nonexistent"}, false)
+	_, err = e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "alice", AgentID: "codex", PaneUID: "pn_nonexistent"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,22 +285,6 @@ func TestGroupWaitAllFailed(t *testing.T) {
 	}
 	if resp.OK || resp.TimedOut || len(resp.Dispatches) != 1 || resp.Dispatches[0].Status != group.DispatchFailed {
 		t.Fatalf("incorrect failure receipt: %+v", resp)
-	}
-}
-
-func TestGroupInvalidModel(t *testing.T) {
-	m := newTestGroupManager(t, t.TempDir())
-	g, err := m.EnsureDefaultGroup()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, Source: group.SourceSpawned, AgentID: config.NativeAgentID, Alias: "reviewer", ProviderOverride: "no-such-provider", ModelOverride: "review-model"})
-	if err == nil {
-		t.Fatal("invalid override accepted")
-	}
-	ms, err := m.GroupMembers(g.ID)
-	if err != nil || len(ms) != 0 {
-		t.Fatal(ms, err)
 	}
 }
 
@@ -463,7 +313,7 @@ func TestGroupSummaryLongResponse(t *testing.T) {
 	}
 	for _, mem := range members {
 		if mem.Alias == "bob" {
-			prompt := m.Groups().Dispatcher().BuildContextEnvelope(g, members, mem, sum.Message, sum.Dispatches[0], true)
+			prompt := m.Groups().Dispatcher().BuildContextEnvelope(g, members, mem, sum.Message, sum.Dispatches[0], false)
 			if !strings.Contains(prompt, "first opinion marker") || !strings.Contains(prompt, "second opinion marker") || !strings.Contains(prompt, "original question") || !strings.Contains(prompt, "truncated") {
 				t.Fatalf("summary omitted the question and both reviews; prompt length=%d bytes, truncation notice=%t", len(prompt), strings.Contains(prompt, "truncated"))
 			}
@@ -471,28 +321,9 @@ func TestGroupSummaryLongResponse(t *testing.T) {
 	}
 }
 
-func TestGroupRemoveRenamed(t *testing.T) {
-	m, e, g, p, r := liveGroupRunner(t)
-	d, ctx := startWaitingGroupTurn(t, e, g, r)
-	_, err := e.Store().UpdateMember(g.ID, "alice", func(mem *group.Member) error { mem.Alias = "newname"; return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Groups().RemoveGroupMember(g.ID, "newname", false); err != nil {
-		t.Fatal(err)
-	}
-	cur, err := e.Store().GetDispatch(d.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cur.Status != group.DispatchCancelled || ctx.Err() == nil {
-		t.Fatalf("removed renamed member, dispatch still %s, turn active=%v", cur.Status, p.Agent.Summary().TurnActive)
-	}
-}
-
 func TestGroupWorkerLaunchFailure(t *testing.T) {
 	// An empty, non-Git project can accept a request but cannot create a worktree.
-	checkGroupWorkerReceipt(t, newTestGroupManager(t, t.TempDir()), "dodo", "Worker failed")
+	checkGroupWorkerReceipt(t, newTestGroupManager(t, t.TempDir()), "codex", "Worker failed")
 }
 
 func TestGroupWorkerLaunchSuccess(t *testing.T) {
@@ -662,18 +493,6 @@ func TestGroupRemovalPinnedToMemberID(t *testing.T) {
 	rows, err := e.Store().FindMembersByPaneUID(replacement.PaneUID)
 	if err != nil || len(rows) != 1 || rows[0].ID != replacement.ID {
 		t.Fatal(rows, err)
-	}
-}
-
-func TestGroupNativeLaunchEffort(t *testing.T) {
-	m, _, g := groupFixture(t)
-	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, AgentID: "dodo", ReasoningEffort: "high"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := m.ActiveWorkspace().Panes[m.WorkerPaneID(mem.PaneUID)]
-	if p == nil || p.Agent == nil || p.Agent.Snapshot().ReasoningEffort != "high" {
-		t.Fatal("effort not applied")
 	}
 }
 
@@ -875,30 +694,6 @@ func TestGroupMemberModelAndEffortEnrichment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Spawned native member persists ReasoningEffort and reflects live updates.
-	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
-		Group:           g.ID,
-		AgentID:         config.NativeAgentID,
-		Alias:           "planner",
-		ReasoningEffort: "high",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mem.ReasoningEffort != "high" || mem.EffectiveEffort != "high" {
-		t.Fatalf("expected persisted & effective effort high, got %+v", mem)
-	}
-
-	paneID := m.WorkerPaneID(mem.PaneUID)
-	m.mu.RLock()
-	nativePane := m.ActiveWorkspace().Panes[paneID]
-	m.mu.RUnlock()
-	if nativePane == nil || nativePane.Agent == nil {
-		t.Fatal("missing native pane")
-	}
-	if err := nativePane.Agent.SetReasoningEffort("max"); err != nil {
-		t.Fatal(err)
-	}
 
 	// External terminal pane receives model & reasoning effort from hook payload.
 	termPane, _ := m.Layouts().newTabIn(m.ActiveWorkspace().ID, PaneTerminal, false, terminalSpawnOpts{})
@@ -952,9 +747,6 @@ func TestGroupMemberModelAndEffortEnrichment(t *testing.T) {
 	for _, mm := range members {
 		byAlias[mm.Alias] = mm
 	}
-	if got := byAlias["planner"]; got.ReasoningEffort != "high" || got.EffectiveEffort != "max" {
-		t.Fatalf("planner expected stored=high effective=max, got %+v", got)
-	}
 	if got := byAlias["ext-codex"]; got.EffectiveModel != "gpt-5-codex" || got.EffectiveEffort != "xhigh" {
 		t.Fatalf("ext-codex expected live model/effort gpt-5-codex/xhigh, got %+v", got)
 	}
@@ -985,8 +777,17 @@ func TestGroupMemberModelAndEffortEnrichment(t *testing.T) {
 }
 
 func TestGroupReopenMemberAfterCloseOrOffline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake CLI")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nif [ \"$1\" = --help ]; then echo --config; exit; fi\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	dir := t.TempDir()
-	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox", "test.jsonl"), SkipTermPTY: true})
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox", "test.jsonl")})
 	t.Cleanup(m.Close)
 
 	g, err := m.EnsureDefaultGroup()
@@ -995,7 +796,7 @@ func TestGroupReopenMemberAfterCloseOrOffline(t *testing.T) {
 	}
 	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
 		Group:           g.ID,
-		AgentID:         config.NativeAgentID,
+		AgentID:         "codex",
 		Alias:           "reopenable",
 		Role:            "reviewer",
 		ReasoningEffort: "high",
@@ -1045,38 +846,27 @@ func TestGroupReopenMemberAfterCloseOrOffline(t *testing.T) {
 	if err != nil || same.PaneUID != reopened.PaneUID {
 		t.Fatalf("reopen live member should be idempotent: got=%+v wantUID=%s err=%v", same, reopened.PaneUID, err)
 	}
-
-	// Offline attached member can also be reopened.
-	e, err := m.GroupEngine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	att, err := e.Store().AddMember(group.Member{
-		GroupID: g.ID,
-		Alias:   "att-dodo",
-		AgentID: config.NativeAgentID,
-		Source:  group.SourceAttached,
-		PaneUID: "pn_gone",
-	}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	attReopened, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, att.Alias, nil)
-	if err != nil || attReopened.Status == "offline" || attReopened.PaneRef == "" || attReopened.Source != group.SourceSpawned {
-		t.Fatalf("expected offline attached member reopened: %+v err=%v", attReopened, err)
-	}
 }
 
 func TestGroupIsolatedWorktreesSurviveReopen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake CLI")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nif [ \"$1\" = --help ]; then echo --config; exit; fi\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	dir := initTestGitRepo(t)
-	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox", "test.jsonl"), SkipTermPTY: true})
+	m := NewWorkspaceManager(ManagerOptions{Root: dir, Config: config.Default(), InboxPath: filepath.Join(dir, "inbox", "test.jsonl")})
 	t.Cleanup(m.Close)
 	g, err := m.EnsureDefaultGroup()
 	if err != nil {
 		t.Fatal(err)
 	}
 	add := func() group.Member {
-		mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, AgentID: config.NativeAgentID, Alias: "coder", AutoSuffixAlias: true, WorktreeMode: group.WorktreeIsolated})
+		mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{Group: g.ID, AgentID: "codex", Alias: "coder", AutoSuffixAlias: true, WorktreeMode: group.WorktreeIsolated})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1100,8 +890,6 @@ func TestGroupIsolatedWorktreesSurviveReopen(t *testing.T) {
 	if first.Root == second.Root {
 		t.Fatal("new members share a checkout")
 	}
-	// Close the workspace without deleting its checkout. The alias was
-	// auto-suffixed, so looking up the checkout by alias would be incorrect.
 	if err := m.CloseWorkspace(second.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1111,45 +899,6 @@ func TestGroupIsolatedWorktreesSurviveReopen(t *testing.T) {
 	}
 	if got := workspace(reopened).Root; got != second.Root {
 		t.Fatalf("reopened in %q, expected %q", got, second.Root)
-	}
-}
-
-func TestGroupQueuedDispatchDoesNotFollowReopenedPane(t *testing.T) {
-	m, live, g, pane, runner := liveGroupRunner(t)
-	// Hold an offline request before its worker gets a slot, then bind a live pane.
-	store := live.Store()
-	bind := func(uid string) {
-		t.Helper()
-		_, err := store.UpdateMember(g.ID, "alice", func(mem *group.Member) error {
-			mem.PaneUID = uid
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	bind("")
-	post, err := group.NewEngine(store, nil).PostMessage(group.PostInput{GroupRef: g.ID, Body: "@alice queued"})
-	if err != nil || len(post.Dispatches) != 1 {
-		t.Fatal(post, err)
-	}
-	bind(pane.UID)
-	_, dispatcher, err := m.Groups().groupEngine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	job := grouporch.DispatchJob{Group: g, Trigger: post.Message, Dispatch: post.Dispatches[0], Ctx: t.Context(), Done: make(chan struct{})}
-	dispatcher.EnqueueJobForTest(job)
-	select {
-	case <-runner.started:
-		t.Fatal("offline request was sent to the new pane")
-	case <-job.Done:
-		d, err := store.GetDispatch(job.Dispatch.ID)
-		if err != nil || d.Status != group.DispatchCancelled {
-			t.Fatal(d, err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("stale dispatch did not settle")
 	}
 }
 

@@ -115,21 +115,21 @@ func TestPatchJSONCDeleteLastMemberRemovesLeadingComma(t *testing.T) {
 
 func TestPatchJSONCHandlesEmptyAndNestedCreation(t *testing.T) {
 	patched, err := PatchJSONC([]byte(""), []JSONCPatch{
-		{Path: []string{"nativeAgent", "maxStepsPerTurn"}, Value: 40},
+		{Path: []string{"bot", "maxSteps"}, Value: 40},
 	})
 	if err != nil {
 		t.Fatalf("PatchJSONC on empty failed: %v", err)
 	}
 	var got struct {
-		NativeAgent struct {
-			MaxStepsPerTurn int `json:"maxStepsPerTurn"`
-		} `json:"nativeAgent"`
+		Bot struct {
+			MaxSteps int `json:"maxSteps"`
+		} `json:"bot"`
 	}
 	if err := UnmarshalJSONC("config.jsonc", patched, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.NativeAgent.MaxStepsPerTurn != 40 {
-		t.Fatalf("maxStepsPerTurn = %d, want 40", got.NativeAgent.MaxStepsPerTurn)
+	if got.Bot.MaxSteps != 40 {
+		t.Fatalf("maxSteps = %d, want 40", got.Bot.MaxSteps)
 	}
 }
 
@@ -149,42 +149,40 @@ func TestPatchJSONCSingleLineObjectWithTrailingComma(t *testing.T) {
 	}
 }
 
-func TestUpdateNativeAgentConfigPreservesNestedJSONCComments(t *testing.T) {
+func TestUpdateBotConfigPreservesTopLevelJSONCComments(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.jsonc")
 	orig := `{
   // Top-level comment
-  "nativeAgent": {
-    // Keep this inner comment!
-    "defaultModel": "claude-sonnet-4-6",
-    "maxStepsPerTurn": 25 // trailing comment
+  "theme": { "name": "dodo" },
+  "bot": {
+    "kind": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "maxSteps": 25
   }
 }
 `
 	if err := os.WriteFile(cfgPath, []byte(orig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpdateNativeAgentConfig(cfgPath, func(na *NativeAgentConfig) error {
-		na.MaxStepsPerTurn = 60
+	if err := UpdateBotConfig(cfgPath, func(b *BotConfig) error {
+		b.MaxSteps = 40
 		return nil
 	}); err != nil {
-		t.Fatalf("UpdateNativeAgentConfig: %v", err)
+		t.Fatalf("UpdateBotConfig: %v", err)
 	}
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	if !strings.Contains(text, "// Keep this inner comment!") {
-		t.Fatalf("nested comment inside nativeAgent was lost:\n%s", text)
-	}
 	if !strings.Contains(text, "// Top-level comment") {
 		t.Fatalf("top-level comment was lost:\n%s", text)
 	}
 	cfg, err := Load(cfgPath)
 	if err != nil {
-		t.Fatalf("Load after UpdateNativeAgentConfig: %v", err)
+		t.Fatalf("Load after UpdateBotConfig: %v", err)
 	}
-	if cfg.NativeAgent.MaxStepsPerTurn != 60 || cfg.NativeAgent.DefaultModel != "claude-sonnet-4-6" {
-		t.Fatalf("unexpected reloaded values: steps=%d model=%q", cfg.NativeAgent.MaxStepsPerTurn, cfg.NativeAgent.DefaultModel)
+	if cfg.Bot.MaxSteps != 40 || cfg.Bot.Model != "claude-sonnet-4-6" || cfg.Bot.Kind != "anthropic" {
+		t.Fatalf("unexpected reloaded bot values: %+v", cfg.Bot)
 	}
 }

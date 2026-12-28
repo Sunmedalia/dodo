@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 
 	externalbackend "dodo/internal/agentbackend/external"
-	nativebackend "dodo/internal/agentbackend/native"
 	"dodo/internal/cli"
 	"dodo/internal/config"
 	"dodo/internal/core"
@@ -95,7 +94,6 @@ func runDaemonServer(opts cli.DaemonServeOptions) error {
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:                  root,
 		Config:                cfg,
-		AgentBackend:          nativebackend.New(),
 		ExternalAgentBackends: externalbackend.DefaultBackends(),
 		Version:               version,
 		BuildID:               buildID,

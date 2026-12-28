@@ -186,11 +186,11 @@ func TestRootClientModeFlagAndEnvRouting(t *testing.T) {
 	t.Run("flag_structured_routes_and_forwards_args", func(t *testing.T) {
 		t.Parallel()
 		app, gotLocal, _, _, _, _ := newApp(nil)
-		code, err := app.Run([]string{"--client-mode=structured", "--no-session", "--resume", "sess-42", "/repo/app"})
+		code, err := app.Run([]string{"--client-mode=structured", "--no-session", "/repo/app"})
 		if code != 0 || err != nil {
 			t.Fatalf("Run = (%d, %v), want (0, nil)", code, err)
 		}
-		if gotLocal.ClientMode != ClientModeStructured || !gotLocal.NoSession || gotLocal.ResumeID != "sess-42" || gotLocal.TargetArg != "/repo/app" {
+		if gotLocal.ClientMode != ClientModeStructured || !gotLocal.NoSession || gotLocal.TargetArg != "/repo/app" {
 			t.Fatalf("unexpected AttachLocal request: %+v", *gotLocal)
 		}
 	})
@@ -507,8 +507,8 @@ func TestProjectSocketWithOptionsNoTUIAndReuse(t *testing.T) {
 		if !slices.Contains(reg.lastArgs, "--daemon-serve") || !slices.Contains(reg.lastArgs, "--daemon-no-tui") {
 			t.Fatalf("expected --daemon-serve and --daemon-no-tui in spawn args, got %v", reg.lastArgs)
 		}
-		if !slices.Contains(reg.lastArgs, "--no-session") || !slices.Contains(reg.lastArgs, "--resume") || !slices.Contains(reg.lastArgs, "sess-7") {
-			t.Fatalf("expected --no-session and --resume sess-7 in spawn args, got %v", reg.lastArgs)
+		if !slices.Contains(reg.lastArgs, "--no-session") {
+			t.Fatalf("expected --no-session in spawn args, got %v", reg.lastArgs)
 		}
 	})
 

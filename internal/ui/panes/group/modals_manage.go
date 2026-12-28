@@ -17,8 +17,6 @@ import (
 // introducing a UI -> core/grouporch import cycle.
 func groupLaunchOptions(agent string) (supportsModel bool, efforts []string) {
 	switch strings.ToLower(strings.TrimSpace(agent)) {
-	case config.NativeAgentID:
-		return true, []string{"off", "low", "medium", "high", "max"}
 	case "agy":
 		return true, []string{"none", "low", "medium", "high", "xhigh", "max"}
 	case "pi":
@@ -57,7 +55,7 @@ func groupEffortSupported(agent, level string) bool {
 
 func supportsWorkerAgent(agent string) bool {
 	switch strings.ToLower(strings.TrimSpace(agent)) {
-	case config.NativeAgentID, "codex", "claude", "gemini":
+	case "codex", "claude", "gemini":
 		return true
 	default:
 		return false
@@ -109,10 +107,6 @@ func (m *Model) handleCandidatesLoaded(msg groupCandidatesLoadedMsg, ctx pane.Co
 				detailParts = append(detailParts, c.State)
 			}
 			badge = "attach"
-		case "native":
-			title = "Launch · Dodo (Built-in)"
-			detailParts = append(detailParts, "native agent")
-			badge = "hooked"
 		default:
 			title = fmt.Sprintf("Launch · %s", c.DisplayName)
 			detailParts = append(detailParts, c.AgentID)
@@ -157,10 +151,7 @@ func (m *Model) openAddMemberConfigForm(cand appport.GroupCandidate) runtime.Cmd
 	if isSpawned {
 		fields = append(fields, kit.FormField{ID: "sec_runtime", Label: "Runtime & Model", Kind: kit.FieldSection})
 		supportsModel, efforts := groupLaunchOptions(cand.AgentID)
-		if cand.AgentID == config.NativeAgentID {
-			modelOpts := m.modelOptionsFor(cand.AgentID)
-			fields = append(fields, kit.FormField{ID: "model", Label: "Model", Kind: kit.FieldSelect, Value: modelOpts[0], Options: modelOpts})
-		} else if supportsModel {
+		if supportsModel {
 			modelOpts := m.modelOptionsFor(cand.AgentID)
 			fields = append(fields, kit.FormField{
 				ID:          "model",
@@ -211,9 +202,6 @@ func (m *Model) openAddMemberConfigForm(cand appport.GroupCandidate) runtime.Cmd
 	if !isSpawned {
 		return nil
 	}
-	if cand.AgentID == config.NativeAgentID {
-		return m.loadNativeModelsCmd()
-	}
 	if supportsModel, _ := groupLaunchOptions(cand.AgentID); supportsModel {
 		return m.loadMemberModelsCmd(m.activeGroupID, cand.AgentID, cand.BinaryPath)
 	}
@@ -238,17 +226,7 @@ func (m *Model) openEditMemberForm(mem appport.GroupMemberSummary) runtime.Cmd {
 		if mem.ProviderOverride != "" && mem.ModelOverride != "" && !strings.Contains(mem.ModelOverride, "/") {
 			curModel = mem.ProviderOverride + "/" + mem.ModelOverride
 		}
-		if mem.AgentID == config.NativeAgentID {
-			modelOpts := m.modelOptionsFor(mem.AgentID)
-			if curModel != "" && !slices.Contains(modelOpts, curModel) {
-				modelOpts = append(modelOpts, curModel)
-			}
-			val := "Default"
-			if curModel != "" {
-				val = curModel
-			}
-			fields = append(fields, kit.FormField{ID: "model", Label: "Model", Kind: kit.FieldSelect, Value: val, Options: modelOpts})
-		} else if supportsModel {
+		if supportsModel {
 			modelOpts := m.modelOptionsFor(mem.AgentID)
 			val := curModel
 			if val == "" {
@@ -325,9 +303,6 @@ func (m *Model) openEditMemberForm(mem appport.GroupMemberSummary) runtime.Cmd {
 	if !isSpawned {
 		return nil
 	}
-	if mem.AgentID == config.NativeAgentID {
-		return m.loadNativeModelsCmd()
-	}
 	if supportsModel, _ := groupLaunchOptions(mem.AgentID); supportsModel {
 		return m.loadMemberModelsCmd(m.activeGroupID, mem.AgentID, "")
 	}
@@ -336,14 +311,6 @@ func (m *Model) openEditMemberForm(mem appport.GroupMemberSummary) runtime.Cmd {
 
 func (m *Model) modelOptionsFor(agentID string) []string {
 	opts := []string{"Default"}
-	if agentID == "dodo" {
-		for _, id := range m.nativeModels {
-			if !slices.Contains(opts, id) {
-				opts = append(opts, id)
-			}
-		}
-		return opts
-	}
 	if cat, ok := m.modelCatalogs[agentID]; ok {
 		for _, id := range cat.Models {
 			if !slices.Contains(opts, id) {
@@ -376,22 +343,6 @@ func (m *Model) handleMemberModelsLoaded(ev groupMemberModelsLoadedMsg) {
 		m.formModal.Modal.Subtitle = ev.res.Warning
 	}
 	m.restrictEffortOptions(m.formModal, ev.agentID)
-}
-
-func (m *Model) applyNativeModelsToOpenForm() {
-	if m.formModal == nil || (m.activeModal != modalAddMemberConfig && m.activeModal != modalEditMember) {
-		return
-	}
-	opts := m.modelOptionsFor(config.NativeAgentID)
-	if len(opts) <= 1 {
-		return
-	}
-	for i := range m.formModal.Fields {
-		if m.formModal.Fields[i].ID == "model" {
-			m.formModal.SetFieldOptions("model", opts, true)
-			break
-		}
-	}
 }
 
 func (m *Model) restrictEffortOptions(fm *kit.FormModal, agentID string) {

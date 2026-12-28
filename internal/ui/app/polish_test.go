@@ -173,10 +173,10 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	}
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
-	// 3. Sidebar stacked mode shows Agents immediately, and tabs mode "Agents" tab lists Agent panes across workspaces.
+	// 3. Sidebar stacked mode shows Agents immediately, and tabs mode "Agents" tab lists external Agent panes across workspaces.
 	h.Draw()
-	if !strings.Contains(h.ViewText(), "Dodo Agent") {
-		t.Fatalf("expected stacked Agents sidebar section to list Dodo Agent")
+	if !strings.Contains(h.ViewText(), "claude") {
+		t.Fatalf("expected stacked Agents sidebar section to list claude")
 	}
 	m.sidebarLayout = sidebarLayoutTabs
 	h.Draw()
@@ -189,8 +189,8 @@ func TestContextMenusSidebarTreeAndKeyboardNavigation(t *testing.T) {
 	}
 	h.SendMouse(agentsX, agentsY, tcell.ButtonPrimary, tcell.ModNone)
 	h.Draw()
-	if !strings.Contains(h.ViewText(), "Dodo Agent") {
-		t.Fatalf("expected Agents sidebar view to list Dodo Agent")
+	if !strings.Contains(h.ViewText(), "claude") {
+		t.Fatalf("expected Agents sidebar view to list claude")
 	}
 
 	// 4. ^B 0 focuses sidebar for keyboard navigation and Esc returns focus cleanly.
@@ -531,7 +531,7 @@ func TestHeaderPolishIdleLightCleanTitlesAndQuietControls(t *testing.T) {
 			},
 		},
 		Panes: []appport.PaneInfo{
-			{WorkspaceID: 1, TabID: 10, PaneID: 1, Ref: "w1:t1:p1", UID: "pn_agent", Kind: "agent", Title: "dodo", AgentState: "idle"},
+			{WorkspaceID: 1, TabID: 10, PaneID: 1, Ref: "w1:t1:p1", UID: "pn_agent", Kind: "terminal", Title: "claude", ExternalAgent: "claude", ExternalState: "idle"},
 			{
 				WorkspaceID: 1, TabID: 10, PaneID: 3, Ref: "w1:t1:p3", UID: "pn_term", Kind: "terminal",
 				Title: "Term w1:t1:p3", Foreground: "/bin/zsh",
@@ -542,16 +542,9 @@ func TestHeaderPolishIdleLightCleanTitlesAndQuietControls(t *testing.T) {
 	}
 
 	ip := &integratedPorts{
-		agentSnap: appport.AgentTranscriptSnapshot{
-			PaneUID:  "pn_agent",
-			Revision: 1,
-			AgentID:  "dodo",
-			State:    "idle",
-		},
 		termTabs: []appport.TerminalTabInfo{{ID: 1, Index: 0, Title: "zsh", Active: true}},
 	}
 	client := fb.client()
-	client.Agent = ip
 	client.Terminal = ip
 	client.TerminalStream = ip
 
@@ -593,9 +586,9 @@ func TestHeaderPolishIdleLightCleanTitlesAndQuietControls(t *testing.T) {
 	m.sidebarLayout = sidebarLayoutStacked
 	h.Draw()
 
-	// 2. Agent pane uses green indicator light "● dodo" with NO "idle" text and NO duplicate inner header row.
-	if !strings.Contains(hdrRow, "● dodo") {
-		t.Fatalf("expected agent header to show status light '● dodo', got %q", hdrRow)
+	// 2. External agent pane uses green indicator light "● claude" with NO "idle" text and NO duplicate inner header row.
+	if !strings.Contains(hdrRow, "● claude") {
+		t.Fatalf("expected agent header to show status light '● claude', got %q", hdrRow)
 	}
 	if strings.Contains(view, "idle") {
 		t.Fatalf("view should replace 'idle' text with status light:\n%s", view)
@@ -951,8 +944,9 @@ func TestSidebarCollapseHidesBottomMenuAndBranchAndReclaimsHeight(t *testing.T) 
 
 	// 5. Indefinite mode pills (LOCKED / SYNC / Config error / Return) move to TopBar when collapsed
 	// so they never obscure bottom-row terminal/agent input.
+	m.store.FocusedPaneUID = "pn_files"
 	m.themeState.configErr = "bad config"
-	m.termLocked = true // inactive while pn_agent is focused
+	m.termLocked = true // inactive while non-terminal pn_files is focused
 	h.Draw()
 	topCollapsed := h.RowText(0)
 	if !strings.Contains(topCollapsed, "Config error") {

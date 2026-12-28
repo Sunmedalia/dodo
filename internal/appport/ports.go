@@ -55,9 +55,6 @@ type PaneInfo struct {
 	ExitCode           int               `json:"exitCode,omitempty"`
 	ExitErr            string            `json:"exitErr,omitempty"`
 	State              string            `json:"state,omitempty"`
-	AgentID            string            `json:"agentId,omitempty"`
-	AgentState         string            `json:"agentState,omitempty"`
-	AgentTurnActive    bool              `json:"agentTurnActive,omitempty"`
 	ExternalAgent      string            `json:"externalAgent,omitempty"`
 	ExternalState      string            `json:"externalState,omitempty"`
 	ExternalTool       string            `json:"externalTool,omitempty"`
@@ -78,121 +75,6 @@ type WorkspaceSnapshot struct {
 	ActivePaneUID     string          `json:"activePaneUid,omitempty"`
 	Workspaces        []WorkspaceInfo `json:"workspaces"`
 	Panes             []PaneInfo      `json:"panes"`
-}
-
-// --- Agent Conversation & Approval Models ---
-
-// TranscriptItem is an immutable rendered entry in an Agent conversation.
-type TranscriptItem struct {
-	ID         string    `json:"id,omitempty"`
-	Kind       string    `json:"kind"` // "user" | "assistant" | "thinking" | "tool" | "system" | "error"
-	Text       string    `json:"text,omitempty"`
-	Title      string    `json:"title,omitempty"`
-	ToolName   string    `json:"toolName,omitempty"`
-	ToolStatus string    `json:"toolStatus,omitempty"`
-	Args       string    `json:"args,omitempty"`
-	Summary    string    `json:"summary,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
-	IsDiff     bool      `json:"isDiff,omitempty"`
-	DurationMs int64     `json:"durationMs,omitempty"`
-	Collapsed  bool      `json:"collapsed,omitempty"`
-	Finished   bool      `json:"finished,omitempty"`
-	CreatedAt  time.Time `json:"createdAt,omitempty"`
-}
-
-// PermissionOption describes one selectable choice on a permission request.
-type PermissionOption struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
-	Name string `json:"name,omitempty"`
-}
-
-// PermissionItem is an immutable pending tool approval request.
-type PermissionItem struct {
-	ID          string             `json:"id"`
-	InstanceID  string             `json:"instanceId,omitempty"`
-	WorkspaceID int                `json:"workspaceId"`
-	PaneID      int                `json:"paneId"`
-	AgentName   string             `json:"agentName,omitempty"`
-	ToolName    string             `json:"toolName,omitempty"`
-	Title       string             `json:"title"`
-	Detail      string             `json:"detail,omitempty"`
-	FullDetail  string             `json:"fullDetail,omitempty"`
-	Risk        string             `json:"risk,omitempty"`
-	CanAlways   bool               `json:"canAlways,omitempty"`
-	Options     []PermissionOption `json:"options,omitempty"`
-	CreatedAt   time.Time          `json:"createdAt,omitempty"`
-}
-
-// AgentTranscriptSnapshot is an immutable structured view of one Agent pane.
-type AgentTranscriptSnapshot struct {
-	DaemonID              string           `json:"daemonId,omitempty"`
-	WorkspaceID           int              `json:"workspaceId"`
-	PaneID                int              `json:"paneId"`
-	PaneUID               string           `json:"paneUid,omitempty"`
-	SessionID             string           `json:"sessionId,omitempty"`
-	InstanceID            string           `json:"instanceId,omitempty"`
-	AgentID               string           `json:"agentId,omitempty"`
-	IsNative              bool             `json:"isNative,omitempty"`
-	ProviderID            string           `json:"providerId,omitempty"`
-	Model                 string           `json:"model,omitempty"`
-	Mode                  string           `json:"mode,omitempty"`
-	ReasoningEffort       string           `json:"reasoningEffort,omitempty"`
-	State                 string           `json:"state,omitempty"`
-	TurnActive            bool             `json:"turnActive,omitempty"`
-	LastError             string           `json:"lastError,omitempty"`
-	InputTokens           int              `json:"inputTokens,omitempty"`
-	OutputTokens          int              `json:"outputTokens,omitempty"`
-	LastPromptTokens      int              `json:"lastPromptTokens,omitempty"`
-	ContextWindow         int              `json:"contextWindow,omitempty"`
-	FallbackWindow        int              `json:"fallbackWindow,omitempty"`
-	PromptEstimated       bool             `json:"promptEstimated,omitempty"`
-	LastCacheRead         int              `json:"lastCacheRead,omitempty"`
-	HasPricing            bool             `json:"hasPricing,omitempty"`
-	CostUSD               float64          `json:"costUsd,omitempty"`
-	OutputTokensPerSecond float64          `json:"outputTokensPerSecond,omitempty"`
-	SpeedEstimated        bool             `json:"speedEstimated,omitempty"`
-	Revision              uint64           `json:"revision"`
-	TurnStartedAt         time.Time        `json:"turnStartedAt,omitempty"`
-	ThinkingDisplay       string           `json:"thinkingDisplay,omitempty"`
-	Verification          string           `json:"verification,omitempty"`
-	Draft                 string           `json:"draft,omitempty"`
-	Queued                []string         `json:"queued,omitempty"`
-	Plan                  []PlanEntryInfo  `json:"plan,omitempty"`
-	Goal                  *GoalModeInfo    `json:"goal,omitempty"`
-	Loop                  *LoopModeInfo    `json:"loop,omitempty"`
-	Items                 []TranscriptItem `json:"items,omitempty"`
-	Permissions           []PermissionItem `json:"permissions,omitempty"`
-}
-
-// PromptRequest submits a user prompt to a target Agent pane.
-type PromptRequest struct {
-	Target      string             `json:"target"`
-	Prompt      string             `json:"prompt"`
-	FocusPaths  []string           `json:"focusPaths,omitempty"`
-	Attachments []PromptAttachment `json:"attachments,omitempty"`
-	Wait        bool               `json:"wait,omitempty"`
-}
-
-// ApprovalDecision submits a client's permission decision for a pending tool call.
-type ApprovalDecision struct {
-	Target       string `json:"target,omitempty"`
-	PermissionID string `json:"permissionId,omitempty"`
-	Decision     string `json:"decision"` // "allow_once" | "allow_always" | "reject" | "cancel"
-	ClientID     string `json:"clientId,omitempty"`
-}
-
-// ApprovalResult reports the deduplicated server-side approval result.
-type ApprovalResult struct {
-	WorkspaceID     int    `json:"workspaceId"`
-	PaneID          int    `json:"paneId"`
-	PermissionID    string `json:"permissionId"`
-	InstanceID      string `json:"instanceId,omitempty"`
-	Decision        string `json:"decision,omitempty"`
-	ResolvedBy      string `json:"resolvedBy,omitempty"`
-	Applied         bool   `json:"applied"`
-	AlreadyResolved bool   `json:"alreadyResolved,omitempty"`
-	Reason          string `json:"reason,omitempty"`
 }
 
 // --- Review Models ---
@@ -251,7 +133,7 @@ type ReviewDecisionResult struct {
 type SplitRequest struct {
 	Target    string  `json:"target,omitempty"`
 	Direction string  `json:"direction,omitempty"` // "right" | "down"
-	Kind      string  `json:"kind,omitempty"`      // "terminal" | "agent" | "files" | "diff"
+	Kind      string  `json:"kind,omitempty"`      // "terminal" | "files" | "diff" | "group" | "inbox" | "config"
 	Agent     string  `json:"agent,omitempty"`
 	Cmd       string  `json:"cmd,omitempty"`
 	Dir       string  `json:"dir,omitempty"`
@@ -389,18 +271,6 @@ type TabActionResult struct {
 	PaneID       int    `json:"paneId,omitempty"`
 }
 
-// AgentActionResult reports resolved metadata after an agent control operation.
-type AgentActionResult struct {
-	OK          bool   `json:"ok"`
-	WorkspaceID int    `json:"workspaceId,omitempty"`
-	PaneID      int    `json:"paneId,omitempty"`
-	Op          string `json:"op,omitempty"`
-	Mode        string `json:"mode,omitempty"`
-	Model       string `json:"model,omitempty"`
-	AgentID     string `json:"agentId,omitempty"`
-	Message     string `json:"message,omitempty"`
-}
-
 // WorkspaceCommandPort performs explicit workspace lifecycle mutations.
 type WorkspaceCommandPort interface {
 	NewWorkspace(ctx context.Context, title string) (WorkspaceInfo, error)
@@ -440,29 +310,6 @@ type LayoutCommandPort interface {
 	WorkspaceCommandPort
 	TabCommandPort
 	PaneLayoutCommandPort
-}
-
-// AgentSessionPort reads structured Agent snapshots and issues turn commands.
-type AgentSessionPort interface {
-	AgentSnapshot(ctx context.Context, target string) (AgentTranscriptSnapshot, error)
-	SendPrompt(ctx context.Context, req PromptRequest) error
-	CancelAgent(ctx context.Context, target string) (AgentActionResult, error)
-	SetAgentMode(ctx context.Context, target, mode string) (AgentActionResult, error)
-	SetAgentModel(ctx context.Context, target, providerID, model string) (AgentActionResult, error)
-	QueuePrompt(ctx context.Context, target, prompt string, followUp bool) (AgentActionResult, error)
-	ClearAgent(ctx context.Context, target string) (AgentActionResult, error)
-	CompactAgent(ctx context.Context, target, focus string) (AgentActionResult, error)
-	ListRewindPoints(ctx context.Context, target string) ([]RewindPointInfo, error)
-	RewindAgent(ctx context.Context, target, checkpointID string) (AgentActionResult, error)
-	ListAgentSessions(ctx context.Context, target string) ([]AgentSessionSummary, error)
-	ResumeAgentSession(ctx context.Context, target, sessionID string) (AgentActionResult, error)
-	AgentCapabilities(ctx context.Context, target string) (AgentCapabilities, error)
-}
-
-// ApprovalPort inspects and atomically resolves pending tool permissions.
-type ApprovalPort interface {
-	ListPermissions(ctx context.Context, target string) ([]PermissionItem, error)
-	ResolvePermission(ctx context.Context, dec ApprovalDecision) (ApprovalResult, error)
 }
 
 // ReviewPort inspects workspace file reviews and applies precondition-checked decisions.
@@ -508,8 +355,6 @@ type EventStreamPort interface {
 type WorkbenchClient struct {
 	Queries        WorkspaceQueryPort
 	Layout         LayoutCommandPort
-	Agent          AgentSessionPort
-	Approvals      ApprovalPort
 	Review         ReviewPort
 	Tasks          TaskPort
 	Terminal       TerminalIOPort
@@ -524,12 +369,12 @@ type WorkbenchClient struct {
 	Git            GitPort
 	Config         ConfigPort
 	TerminalStream TerminalStreamPort
-	AgentStream    AgentStreamPort
 	Surface        WorkbenchSurfacePort
+	Bot            BotPort
 }
 
 // MissingPorts returns the names of any nil sub-port fields on WorkbenchClient
-// in declaration order, or nil when all 20 sub-ports are populated.
+// in declaration order, or nil when all 18 sub-ports are populated.
 func (c WorkbenchClient) MissingPorts() []string {
 	var missing []string
 	if c.Queries == nil {
@@ -537,12 +382,6 @@ func (c WorkbenchClient) MissingPorts() []string {
 	}
 	if c.Layout == nil {
 		missing = append(missing, "Layout")
-	}
-	if c.Agent == nil {
-		missing = append(missing, "Agent")
-	}
-	if c.Approvals == nil {
-		missing = append(missing, "Approvals")
 	}
 	if c.Review == nil {
 		missing = append(missing, "Review")
@@ -586,16 +425,16 @@ func (c WorkbenchClient) MissingPorts() []string {
 	if c.TerminalStream == nil {
 		missing = append(missing, "TerminalStream")
 	}
-	if c.AgentStream == nil {
-		missing = append(missing, "AgentStream")
-	}
 	if c.Surface == nil {
 		missing = append(missing, "Surface")
+	}
+	if c.Bot == nil {
+		missing = append(missing, "Bot")
 	}
 	return missing
 }
 
-// Complete reports whether all 20 sub-ports on WorkbenchClient are populated.
+// Complete reports whether all 18 sub-ports on WorkbenchClient are populated.
 func (c WorkbenchClient) Complete() bool {
 	return len(c.MissingPorts()) == 0
 }

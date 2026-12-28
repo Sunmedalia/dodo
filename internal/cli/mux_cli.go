@@ -138,15 +138,6 @@ func buildMuxSubcommandRegistry() map[string]muxSubcommandFunc {
 	add(muxCmdPS, "ps", "overview", "status")
 	add(muxCmdDiagnostics, "diagnostics", "diag", "doctor")
 	add(muxCmdReview, "review")
-	add(func(g muxGlobalOpts, subArgs []string, env muxCLIEnv) (int, error) {
-		if g.JSON {
-			subArgs = append([]string{"--json"}, subArgs...)
-		}
-		if g.Dir != "" {
-			subArgs = append([]string{"--dir", g.Dir}, subArgs...)
-		}
-		return runSearchSessionsCLIWithEnv(subArgs, env)
-	}, "search-sessions", "search")
 	add(muxCmdHide, "hide")
 	add(muxCmdShow, "show", "restore")
 	add(muxCmdToggle, "toggle")
@@ -161,9 +152,6 @@ func buildMuxSubcommandRegistry() map[string]muxSubcommandFunc {
 	add(muxCmdSwapPane, "swap-pane", "swapp")
 	add(muxCmdKillPane, "kill-pane", "killp")
 	add(muxCmdKillWorkspace, "kill-workspace", "kill-window", "killw")
-	add(muxCmdPermissions, "permissions", "perms")
-	add(muxCmdApprove, "approve", "perm")
-	add(muxCmdAgent, "agent")
 	add(muxCmdOpen, "open")
 	add(muxCmdDumpLayout, "dump-layout")
 	add(muxCmdApplyLayout, "apply", "apply-layout")
@@ -214,7 +202,7 @@ Session & Inspection:
   shell-init <shell>  Print OSC 133 + OSC 7 shell integration script (zsh|bash|fish)
 
 Screen Perception, Streaming & Automation:
-  capture (cap)       Capture terminal VT screen (or structured agent transcript / diff / file)
+  capture (cap)       Capture terminal VT screen (or structured diff / file view)
                         -t <target>  -S <scrollback>  -n <last-lines>  -e/--ansi
                         -J/--join-wrapped  --last-cmd  --full  --raw
                         --since-hash <hash>  --since-seq <n>  --json
@@ -233,21 +221,18 @@ Screen Perception, Streaming & Automation:
   events              Stream or replay workbench events (NDJSON with --json; -t, --types, --since-seq, --replay, --no-follow, --limit, --timeout; exit 124 on timeout)
   follow (watch)      Stream live output deltas from a pane (-t, -e/--ansi, --no-snapshot, --timeout; exit 124 on timeout)
 
-AI Agent & Workbench Control:
-  permissions (perms) List pending Agent permission requests (-t <target>, --json)
-  approve (perm)      Approve or reject a pending permission (-t, --id, --allow|--always|--deny|--cancel)
-  agent <op> [val]    Control Agent pane: cancel | mode | model | switch | queue | clear | compact | rewind
+Workbench Control:
   open <path[:line]>  Open a file in the Files preview pane (-t <target>)
 
 Layout, Tabs, Hide-Keepalive & Workspace Control:
-  split (sp)          Split a pane (-x/--horizontal|-v/--vertical, -k terminal|agent|files|diff, -c dir, --title, --agent ID | --cmd, --ratio, -b, -d, [cmd])
+  split (sp)          Split a pane (-x/--horizontal|-v/--vertical, -k terminal|files|diff, -c dir, --title, --agent ID | --cmd, --ratio, -b, -d, [cmd])
   new-workspace       Create a workspace (-n title, -w/--worktree slug, --kind)
   new-tab             Create a tab in a workspace (-w, -k, --agent ID, --title, -d)
   switch-tab          Switch active tab (-w, <tN|wN:tN|tb_<hex>|title|next|prev>)
   rename-tab          Rename a tab (-w, --tab, <title>)
   kill-tab            Close a tab (-t/--tab TAB|PANE, -w, -f/--force)
   hide / show         Hide (keep-alive) or restore a pane ([target] / -t <target>)
-  toggle <kind>       Toggle keep-alive companion pane (terminal|diff|files|agent)
+  toggle <kind>       Toggle keep-alive companion pane (terminal|diff|files)
   focus (select-pane) Focus a pane or workspace ([target] / -t <target>)
   zoom                Toggle/set pane zoom (-t <target>, --on|--off|--toggle)
   resize              Resize pane (-L|-R|-U|-D, --step 0.05, -Z for zoom)
@@ -258,10 +243,9 @@ Layout, Tabs, Hide-Keepalive & Workspace Control:
   respawn-pane        Restart shell in a terminal pane (-t, -f/--force)
   kill-pane (killp)   Close a pane ([target] / -t <target>, -f/--force for busy panes)
   kill-workspace      Close a workspace ([target] / -t <target>, -f/--force, --remove-worktree, --no-teardown)
-  prompt <text>       Send a prompt to an Agent or CLI-agent terminal (--wait distinguishes completed/blocked/stalled/error)
+  prompt <text>       Send a prompt to an external CLI-agent terminal (--wait distinguishes completed/blocked/stalled/error)
   ports               List listening TCP ports owned by terminal panes (-w, --all, --json)
   ps                  Cross-worktree overview: Git status, Agent/blocked state, Diffs & ports (--all, --no-ports, --json)
-  search-sessions     Full-text search across saved Agent session transcripts (--all, --role, --regex, --since, --json)
   scripts             List project shortcut commands from .dodo/config.jsonc, package.json & Makefile
   run-script <name>   Run a named project script (-w, --restart, --popup, --in-pane, --wait)
   dump-layout         Export workspace layout as declarative JSON (-w)
@@ -271,12 +255,12 @@ Layout, Tabs, Hide-Keepalive & Workspace Control:
   inbox <cmd>         Shared multi-harness mailbox (list|send|ack|watch|clear|path)
 
 Target Formats (-t):
-  "" / active / .     Active pane (or $DODO_PANE_REF / $DODO_PANE_UID inside a Dodo terminal/agent)
+  "" / active / .     Active pane (or $DODO_PANE_REF / $DODO_PANE_UID inside a Dodo terminal)
   w1:t1:p2            Canonical scoped pane ref (also w1:t1 for tab, w1 for workspace)
   pn_<hex>            Opaque persistent pane UID (also tb_<hex>, ws_<hex>)
   last|next|prev      Previous focused pane or next/prev visible pane
   left|right|up|down  Neighbor pane in direction
-  term|agent|diff|files  Matching pane kind (active tab -> hidden -> other tabs -> other workspaces)
+  term|diff|files     Matching pane kind (active tab -> hidden -> other tabs -> other workspaces)
   ws:pane             Workspace (wN, ws_<hex>, title, or branch) + pane (pN, tN:pN, kind, or title)
   agent:X / title:X / cwd:X / state:busy|idle|perm|hidden / uid:X / ref:X  Predicate selectors
 
@@ -291,7 +275,6 @@ Examples:
   dodo mux exec --in-pane -t tests "pwd"
   dodo mux capture -t tests --last-cmd -J --json
   dodo mux events --json
-  dodo mux permissions --json && dodo mux approve --allow
   dodo mux dump-layout > layout.json && dodo mux apply --new-workspace layout.json
 `)
 }

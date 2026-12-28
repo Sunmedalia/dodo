@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"dodo/internal/appport"
-	"dodo/internal/config"
 	"dodo/internal/core/grouporch"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
@@ -46,37 +45,6 @@ func (h *managerGroupPaneHost) ListCandidatePanes() []grouporch.CandidatePaneInf
 					continue
 				}
 				switch p.Kind {
-				case PaneAgent:
-					state := "idle"
-					name := "Dodo"
-					agentID := config.NativeAgentID
-					if p.Agent != nil {
-						snap := p.Agent.Summary()
-						if snap.TurnActive {
-							state = "running"
-						}
-						if len(snap.Permissions) > 0 {
-							state = "permission"
-						}
-					}
-					alias := group.SanitizeAlias(p.CustomTitle)
-					if strings.TrimSpace(p.CustomTitle) == "" {
-						alias = config.NativeAgentID
-					}
-					out = append(out, grouporch.CandidatePaneInfo{
-						Kind:           grouporch.PaneKindAgent,
-						AgentID:        agentID,
-						DisplayName:    name,
-						SuggestedAlias: alias,
-						PaneUID:        p.UID,
-						PaneRef:        p.ScopeRef(ws.ID),
-						WorkspaceRef:   ws.ScopeRef(),
-						WorkspaceTitle: ws.DisplayTitle(),
-						Branch:         ws.Branch,
-						State:          state,
-						SupportsHook:   true,
-						Hooked:         true,
-					})
 				case PaneTerminal:
 					t := p.ActiveTerminal()
 					if t == nil || t.IsExited() {
@@ -179,10 +147,6 @@ func (h *managerGroupPaneHost) SpawnMemberPane(ctx context.Context, req grouporc
 	m.mu.Lock()
 	targetPane.OwnerGroupID = req.GroupID
 	m.mu.Unlock()
-	if kind == PaneAgent && targetPane.Agent != nil {
-		_, _, isW := targetPane.Agent.ToolScope()
-		targetPane.Agent.ConfigureToolScope(true, req.Admin, isW)
-	}
 	if kind == PaneTerminal {
 		for _, st := range starts {
 			st.run(ctx)
@@ -200,30 +164,12 @@ func (h *managerGroupPaneHost) SpawnMemberPane(ctx context.Context, req grouporc
 				return grouporch.PaneInfo{}, errors.Join(fmt.Errorf("start %s: %w", req.AgentID, startErr), m.ClosePane(targetPane.ID))
 			}
 		}
-	} else if req.ModelOverride != "" || req.ReasoningEffort != "" || req.PrivilegeMode == "full" {
-		var err error
-		if targetPane.Agent == nil {
-			err = errors.New("native agent unavailable")
-		} else {
-			if req.ModelOverride != "" {
-				err = targetPane.Agent.SetNativeProviderModel(req.ProviderOverride, req.ModelOverride)
-			}
-			if err == nil && req.ReasoningEffort != "" {
-				err = targetPane.Agent.SetReasoningEffort(req.ReasoningEffort)
-			}
-			if err == nil && req.PrivilegeMode == "full" {
-				err = targetPane.Agent.SetMode("bypass")
-			}
-		}
-		if err != nil {
-			return grouporch.PaneInfo{}, errors.Join(fmt.Errorf("set group member model: %w", err), m.ClosePane(targetPane.ID))
-		}
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	ws := m.workspaceByIDLocked(req.WorkspaceID)
 	if ws == nil {
-		return grouporch.PaneInfo{ID: targetPane.ID, UID: targetPane.UID, Kind: req.Kind, Agent: targetPane.Agent}, nil
+		return grouporch.PaneInfo{ID: targetPane.ID, UID: targetPane.UID, Kind: req.Kind}, nil
 	}
 	return paneInfoLocked(ws, targetPane), nil
 }
@@ -327,7 +273,7 @@ func (h *managerGroupPaneHost) GroupSessionOwnerID(paneID int) string {
 	h.m.mu.RLock()
 	defer h.m.mu.RUnlock()
 	for _, ws := range h.m.workspaces {
-		if p := ws.Panes[paneID]; p != nil && (p.Kind == PaneTerminal || p.Kind == PaneAgent) {
+		if p := ws.Panes[paneID]; p != nil && p.Kind == PaneTerminal {
 			return strings.TrimSpace(p.OwnerGroupID)
 		}
 	}
@@ -343,7 +289,7 @@ func (h *managerGroupPaneHost) HideGroupSession(id int, groupID, groupTitle stri
 		return err
 	}
 	tab := p.tab
-	if groupID == "" || tab == nil || (p.Kind != PaneTerminal && p.Kind != PaneAgent) {
+	if groupID == "" || tab == nil || p.Kind != PaneTerminal {
 		m.mu.Unlock()
 		return fmt.Errorf("not a group session")
 	}

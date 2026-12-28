@@ -84,7 +84,7 @@ func normalizeLegacyPaneKind(raw string) (string, bool) {
 		return k, true
 	case "shell", "term":
 		return "terminal", true
-	case "chat":
+	case "chat", "ai":
 		return "agent", true
 	case "review":
 		return "diff", true
@@ -150,7 +150,7 @@ func decodeAndMigrateSnapshotBytes(data []byte) (WorkbenchSnapshot, int, error) 
 			ws.Tabs = []TabLayoutSpec{{
 				TabID:  1,
 				Active: true,
-				Layout: &LayoutNodeSpec{Kind: "agent", Focused: true},
+				Layout: &LayoutNodeSpec{Kind: "terminal", Focused: true},
 			}}
 		}
 		for ti := range ws.Tabs {

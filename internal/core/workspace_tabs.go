@@ -94,31 +94,6 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 		Hidden: hidden,
 	}
 	switch p.Kind {
-	case PaneAgent:
-		ps.Title = "Agent"
-		if p.Agent != nil {
-			as := p.Agent.Summary()
-			if name := strings.TrimSpace(p.Agent.Snapshot().AgentName); name != "" {
-				ps.AgentName = name
-				ps.Title = name
-			}
-			permCount = len(as.Permissions)
-			switch {
-			case permCount > 0:
-				ps.State = "permission"
-			case as.TurnActive:
-				ps.State = "running"
-				ps.Running = true
-				runningCount = 1
-			case as.State == "error":
-				ps.State = "error"
-				hasError = true
-			case as.State == "completed":
-				ps.State = "done"
-			default:
-				ps.State = "idle"
-			}
-		}
 	case PaneTerminal:
 		ps.Title = "Term"
 		if tab := p.ActiveTerminal(); tab != nil {
@@ -267,13 +242,6 @@ func tabBaseTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
 		return "Tab"
 	}
 	switch p.Kind {
-	case PaneAgent:
-		if p.Agent != nil {
-			if name := strings.TrimSpace(p.Agent.Snapshot().AgentName); name != "" {
-				return name
-			}
-		}
-		return "Agent"
 	case PaneTerminal:
 		if ext := p.ExternalAgentStatus(); ext != nil && ext.Agent != "" {
 			return displayAgentLabel(ext.Agent, "")
@@ -368,12 +336,6 @@ func paneBusy(p *Pane) bool {
 	if p == nil {
 		return false
 	}
-	if p.Agent != nil {
-		snap := p.Agent.Summary()
-		if snap.TurnActive || len(snap.Permissions) > 0 {
-			return true
-		}
-	}
 	if ext := p.ExternalAgentStatus(); ext != nil {
 		if ext.State == "running" || ext.State == "permission" {
 			return true
@@ -384,7 +346,7 @@ func paneBusy(p *Pane) bool {
 
 func (m *WorkspaceManager) NewWorkspaceTabWithKind(kind PaneKind) *Pane {
 	if kind == "" {
-		kind = PaneAgent
+		kind = PaneTerminal
 	}
 	m.mu.Lock()
 	ws := m.activeWorkspaceLocked()

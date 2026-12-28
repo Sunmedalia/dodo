@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"dodo/internal/appport"
+	"dodo/internal/ui/panes/files"
 	"dodo/internal/ui/runtime"
 	"github.com/gdamore/tcell/v3"
 )
@@ -165,9 +166,28 @@ func TestWaveC3PaneHeaderDragDropAndTabMerge(t *testing.T) {
 
 func TestWaveC3ShellMouseSelectionDragDoubleAndTripleClick(t *testing.T) {
 	fb := newFakeBackend()
+	fb.snap.Panes[0].Kind = "files"
 	var copied []string
+	ip := &integratedPorts{
+		filesTree: appport.FilesTreeResult{
+			WorkspaceID: 1,
+			Root:        "/repo/main-app",
+			Entries:     []appport.FilesTreeEntry{{Path: "/repo/main-app/notes.txt", RelPath: "notes.txt", Name: "notes.txt"}},
+		},
+		filePreviews: map[string]appport.FilePreviewResult{
+			"/repo/main-app/notes.txt": {
+				WorkspaceID: 1,
+				Path:        "/repo/main-app/notes.txt",
+				RelPath:     "notes.txt",
+				Lines:       []string{"Ready to collaborate with external agents"},
+				TotalLines:  1,
+			},
+		},
+	}
+	client := fb.client()
+	client.Files = ip
 	m := New(Options{
-		Client:      fb.client(),
+		Client:      client,
 		PaneFactory: DefaultPaneFactory(),
 		ThemeName:   "dark",
 		ClipboardCopy: func(text string) error {
@@ -183,6 +203,10 @@ func TestWaveC3ShellMouseSelectionDragDoubleAndTripleClick(t *testing.T) {
 	ctx := context.Background()
 	h.Send(runtime.ResizeMsg{Width: 140, Height: 40})
 	for range 3 {
+		h.DrainCmds(ctx)
+	}
+	h.Send(files.OpenFileMsg{PaneUID: "pn_agent", Path: "/repo/main-app/notes.txt", Line: 1})
+	for range 2 {
 		h.DrainCmds(ctx)
 	}
 	h.Draw()

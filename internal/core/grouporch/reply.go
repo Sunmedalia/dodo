@@ -1,10 +1,8 @@
 package grouporch
 
 import (
-	"fmt"
 	"strings"
 
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/group"
 	"dodo/internal/textutil"
 )
@@ -375,35 +373,6 @@ func firstNonEmpty(values ...string) string {
 	return textutil.FirstNonEmptyTrimmed(values...)
 }
 
-func formatLiveToolSummary(act agentctrl.NativeTurnActivity) string {
-	var parts []string
-	if act.ActiveTool != "" {
-		parts = append(parts, act.ActiveTool)
-	}
-	var counts []string
-	if act.Reads == 1 {
-		counts = append(counts, "1 file")
-	} else if act.Reads > 1 {
-		counts = append(counts, fmt.Sprintf("%d files", act.Reads))
-	}
-	if act.Searches == 1 {
-		counts = append(counts, "1 search")
-	} else if act.Searches > 1 {
-		counts = append(counts, fmt.Sprintf("%d searches", act.Searches))
-	}
-	if len(counts) == 0 && act.CompletedTools > 0 {
-		if act.CompletedTools == 1 {
-			counts = append(counts, "1 tool")
-		} else {
-			counts = append(counts, fmt.Sprintf("%d tools", act.CompletedTools))
-		}
-	}
-	if len(counts) > 0 {
-		parts = append(parts, strings.Join(counts, ", "))
-	}
-	return strings.Join(parts, " · ")
-}
-
 // GroupDispatchLiveState returns transient live telemetry for an active dispatch.
 // Locks are strictly acquired and released sequentially to eliminate lock-order inversions.
 func (s *Service) GroupDispatchLiveState(dispatch group.Dispatch) GroupDispatchLive {
@@ -442,16 +411,12 @@ func (s *Service) GroupDispatchLiveState(dispatch group.Dispatch) GroupDispatchL
 		d.mu.Unlock()
 	}
 
-	// 3. Resolve pane controller & copied external/detected status via PaneHost.
-	var kind PaneKind
-	var agentCtrl *agentctrl.AgentController
+	// 3. Resolve pane copied external/detected status via PaneHost.
 	var extCopy *ExternalAgentInfo
 	var detBlocked bool
 	var detPrompt string
 	if strings.TrimSpace(dispatch.PaneUID) != "" {
 		if info, ok := s.panes.ResolvePane(dispatch.PaneUID); ok {
-			kind = info.Kind
-			agentCtrl = info.Agent
 			if info.External != nil {
 				c := *info.External
 				extCopy = &c
@@ -467,16 +432,6 @@ func (s *Service) GroupDispatchLiveState(dispatch group.Dispatch) GroupDispatchL
 		}
 	}
 
-	// 4. Query native AgentController outside all host/dispatcher locks.
-	var nativeAct agentctrl.NativeTurnActivity
-	isNative := kind == PaneKindAgent && agentCtrl != nil
-	if isNative {
-		nativeAct = agentCtrl.LiveTurnActivity()
-		if live.StartedAt.IsZero() && !nativeAct.StartedAt.IsZero() {
-			live.StartedAt = nativeAct.StartedAt
-		}
-	}
-
 	switch dispatch.Status {
 	case group.DispatchQueued:
 		live.Phase = "queued"
@@ -485,42 +440,6 @@ func (s *Service) GroupDispatchLiveState(dispatch group.Dispatch) GroupDispatchL
 	case group.DispatchDelivering:
 		live.Phase = "delivering"
 		live.PhaseLabel = "Delivering…"
-		return live
-	}
-
-	if isNative {
-		live.ToolSummary = formatLiveToolSummary(nativeAct)
-		if dispatch.Status == group.DispatchPermission || nativeAct.PermissionTitle != "" {
-			live.Phase = "permission"
-			live.PhaseLabel = "Needs approval"
-			live.PermissionText = firstNonEmpty(nativeAct.PermissionTitle, nativeAct.PermissionTool, nativeAct.PermissionDetail, dispatch.ErrorText, "Waiting for approval")
-			return live
-		}
-		if strings.TrimSpace(nativeAct.StreamingReply) != "" {
-			live.Phase = "writing"
-			live.PhaseLabel = "Writing…"
-			live.ReplyPreview = nativeAct.StreamingReply
-			live.ThinkingPreview = nativeAct.ThinkingText
-			return live
-		}
-		if nativeAct.ActiveTool != "" {
-			live.Phase = "tool"
-			live.PhaseLabel = nativeAct.ActiveTool
-			live.ThinkingPreview = nativeAct.ThinkingText
-			return live
-		}
-		if nativeAct.ThinkingActive || strings.TrimSpace(nativeAct.ThinkingText) != "" {
-			live.Phase = "thinking"
-			live.PhaseLabel = "Thinking…"
-			live.ThinkingPreview = nativeAct.ThinkingText
-			return live
-		}
-		live.Phase = "thinking"
-		if nativeAct.State == "verifying" {
-			live.PhaseLabel = "Verifying…"
-		} else {
-			live.PhaseLabel = "Thinking…"
-		}
 		return live
 	}
 

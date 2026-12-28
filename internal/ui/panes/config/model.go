@@ -29,6 +29,7 @@ const (
 	secHooks
 	secPaths
 	secKeybindings
+	secBot
 )
 
 var sections = []struct {
@@ -41,6 +42,7 @@ var sections = []struct {
 	{secHooks, "Hooks"},
 	{secPaths, "PATH & Tools"},
 	{secKeybindings, "Keybindings"},
+	{secBot, "Bot"},
 }
 
 type settingRowKind uint8
@@ -246,6 +248,14 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 				m.list.Top()
 				m.rebuildRows()
 				m.syncThemePreview(ctx)
+			case "section:bot":
+				m.section = secBot
+				m.focusSection = false
+				m.searchQuery = ""
+				m.searchEdit = false
+				m.list.Top()
+				m.rebuildRows()
+				m.syncThemePreview(ctx)
 			}
 		}
 	case runtime.KeyMsg:
@@ -271,7 +281,9 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			m.lastHeight = ev.Height
 		}
 	default:
-		if ecmd, handled := m.handleEcoMsg(msg, ctx); handled {
+		if bcmd, handled := m.handleBotMsg(msg, ctx); handled {
+			cmd = bcmd
+		} else if ecmd, handled := m.handleEcoMsg(msg, ctx); handled {
 			cmd = ecmd
 		}
 	}
@@ -451,13 +463,6 @@ func (m *Model) allRows() []settingRow {
 		settingRow{id: "shell", section: secGeneral, label: "Default Shell", description: "Shell binary for new terminal panes", value: nonEmpty(s.Shell, "(system default)"), kind: rowText, modified: s.Shell != "", badge: srcBadge("shell"), sourceTag: srcBadge("shell")},
 		settingRow{id: "shellArgs", section: secGeneral, label: "Shell Arguments", description: "Shell-quoted arguments passed to default shell", value: nonEmpty(shellArgsVal, "(none)"), kind: rowText, modified: len(s.ShellArgs) > 0, badge: srcBadge("shellArgs"), sourceTag: srcBadge("shellArgs")},
 		settingRow{id: "sessionRestore", section: secGeneral, label: "Session Restore", description: "Startup session recovery policy (prompt|auto|off)", value: nonEmpty(s.SessionRestore, "prompt"), options: []string{"prompt", "auto", "off"}, kind: rowEnum, modified: s.SessionRestore != "" && s.SessionRestore != "prompt", badge: srcBadge("sessionRestore"), sourceTag: srcBadge("sessionRestore")},
-		// Agent Configuration shortcuts (opens Agent pane config overlay directly)
-		settingRow{id: "agentcfg:providers", section: secGeneral, label: "Agent · Providers", description: "Open Agent Configuration › LLM Providers & Endpoints", value: "Open…", kind: rowText},
-		settingRow{id: "agentcfg:models", section: secGeneral, label: "Agent · Models", description: "Open Agent Configuration › Custom Models & Limits", value: "Open…", kind: rowText},
-		settingRow{id: "agentcfg:apikeys", section: secGeneral, label: "Agent · API Keys", description: "Open Agent Configuration › API Keys & Secret Backend", value: "Open…", kind: rowText},
-		settingRow{id: "agentcfg:mcp", section: secGeneral, label: "Agent · MCP Servers", description: "Open Agent Configuration › MCP Tool Servers & Secrets", value: "Open…", kind: rowText},
-		settingRow{id: "agentcfg:skills", section: secGeneral, label: "Agent · Skills", description: "Open Agent Configuration › SKILL.md Modules", value: "Open…", kind: rowText},
-		settingRow{id: "agentcfg:safety", section: secGeneral, label: "Agent · Safety & Display", description: "Open Agent Configuration › Modes, Budgets, Sandbox & UI", value: "Open…", kind: rowText},
 	)
 
 	// 2. Workspace & Trust
@@ -541,6 +546,7 @@ func (m *Model) allRows() []settingRow {
 	}
 
 	rows = m.appendEcosystemRows(rows)
+	rows = m.appendBotRows(rows, srcBadge)
 	return rows
 }
 

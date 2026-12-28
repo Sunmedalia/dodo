@@ -93,7 +93,7 @@ func (m *Model) finishContextMenuAction(act kit.MenuAction, ctx pane.Context) ru
 		m.openCouncilModal(ctx)
 		return nil
 	case "grp_act:task":
-		m.openTaskModal("dodo", "")
+		m.openTaskModal("codex", "")
 		return nil
 	case "grp_act:topic":
 		m.openEditTopicModal()
@@ -351,12 +351,7 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 					req.ReasoningEffort = eff
 				}
 				if mdl := strings.TrimSpace(res.Values["model"]); mdl != "" && mdl != "Default" {
-					if cand.AgentID == "dodo" && strings.Contains(mdl, "/") {
-						p, id, _ := strings.Cut(mdl, "/")
-						req.ProviderOverride, req.ModelOverride = p, id
-					} else {
-						req.ModelOverride = mdl
-					}
+					req.ModelOverride = mdl
 				}
 				h := res.Bools["hidden"]
 				req.ManagedHidden = &h
@@ -395,9 +390,6 @@ func (m *Model) finishFormResult(res kit.FormResult, ctx pane.Context) runtime.C
 					mdl := strings.TrimSpace(mdlVal)
 					if mdl == "" || mdl == "Default" {
 						req.ClearModel = true
-					} else if mem.AgentID == "dodo" && strings.Contains(mdl, "/") {
-						p, id, _ := strings.Cut(mdl, "/")
-						req.ProviderOverride, req.ModelOverride = p, id
 					} else {
 						req.ModelOverride = mdl
 					}

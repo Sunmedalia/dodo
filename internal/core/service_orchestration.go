@@ -97,13 +97,6 @@ func (s *OrchestrationService) stopGroupFeedback() {
 	}
 }
 
-func (s *OrchestrationService) workerTools(uid string, env []string) []AgentHostTool {
-	if s == nil || s.Service == nil {
-		return nil
-	}
-	return s.Service.WorkerTools(uid, env)
-}
-
 func (s *OrchestrationService) engine() (*orchsvc.Engine, error) {
 	if s == nil || s.Service == nil {
 		return nil, errors.New("orchestration service unavailable")
@@ -130,10 +123,6 @@ func (s *OrchestrationService) refreshRunsVerificationStaleness(ctx context.Cont
 		return
 	}
 	s.Service.RefreshRunsVerificationStaleness(ctx, e, runs, activeOnly)
-}
-
-func envVarValue(env []string, key string) string {
-	return orchsvc.EnvVarValue(env, key)
 }
 
 func workerGit(ctx context.Context, root, index string, input []byte, args ...string) ([]byte, error) {
@@ -260,39 +249,37 @@ func (w *managerWorkerLauncher) LaunchWorker(ctx context.Context, req orchsvc.Wo
 		PresetUID: loc.Pane,
 	}
 	var starts []terminalStart
-	kind := PaneAgent
-	if req.Agent != "dodo" {
-		resolver := m.backend.ToolResolver()
-		if resolver == nil {
-			return loc, errors.New("tool resolver unavailable")
+	if strings.EqualFold(strings.TrimSpace(req.Agent), "dodo") {
+		return loc, errors.New("built-in dodo coding agent has been removed; use an external CLI agent (claude, codex, gemini)")
+	}
+	resolver := m.backend.ToolResolver()
+	if resolver == nil {
+		return loc, errors.New("tool resolver unavailable")
+	}
+	if ext := m.ExternalAgentFor(req.Agent); ext != nil {
+		spec, lErr := ext.ResolveLaunch(ctx, toolResolverAdapter{r: resolver}, req.Prompt, "", "", nil)
+		if lErr != nil {
+			return loc, lErr
 		}
-		if ext, ok := m.AgentBackendFor(req.Agent).(ExternalLaunchBackend); ok {
-			spec, lErr := ext.ResolveLaunch(ctx, toolResolverAdapter{r: resolver}, req.Prompt, "", "", nil)
-			if lErr != nil {
-				return loc, lErr
-			}
-			kind = PaneTerminal
-			opts.startQueue = &starts
-			opts.program = spec.Binary
-			opts.programArgs = spec.Args
-			if len(spec.Env) > 0 {
-				opts.ExtraEnv = append(opts.ExtraEnv, spec.Env...)
-			}
-		} else {
-			resolved, err := resolver.Resolve(toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: req.Agent}, DisallowBatch: true})
-			if err != nil {
-				return loc, err
-			}
-			if !filepath.IsAbs(resolved.Path) {
-				return loc, fmt.Errorf("%s executable missing", req.Agent)
-			}
-			kind = PaneTerminal
-			opts.startQueue = &starts
-			opts.program = resolved.Path
-			opts.programArgs = []string{req.Prompt}
-			if req.Agent == "gemini" {
-				opts.programArgs = []string{"-i", req.Prompt}
-			}
+		opts.startQueue = &starts
+		opts.program = spec.Binary
+		opts.programArgs = spec.Args
+		if len(spec.Env) > 0 {
+			opts.ExtraEnv = append(opts.ExtraEnv, spec.Env...)
+		}
+	} else {
+		resolved, err := resolver.Resolve(toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: req.Agent}, DisallowBatch: true})
+		if err != nil {
+			return loc, err
+		}
+		if !filepath.IsAbs(resolved.Path) {
+			return loc, fmt.Errorf("%s executable missing", req.Agent)
+		}
+		opts.startQueue = &starts
+		opts.program = resolved.Path
+		opts.programArgs = []string{req.Prompt}
+		if req.Agent == "gemini" {
+			opts.programArgs = []string{"-i", req.Prompt}
 		}
 	}
 	var ws *Workspace
@@ -350,58 +337,47 @@ func (w *managerWorkerLauncher) LaunchWorker(ctx context.Context, req orchsvc.Wo
 	if ctx.Err() != nil {
 		return loc, ctx.Err()
 	}
-	p, _ := m.Layouts().newTabIn(ws.ID, kind, false, opts)
+	p, _ := m.Layouts().newTabIn(ws.ID, PaneTerminal, false, opts)
 	if p == nil {
 		return loc, errors.New("worker tab creation failed")
 	}
-	if kind == PaneAgent {
-		if err = p.Agent.Send(req.Prompt, nil); err != nil {
-			return loc, err
-		}
-		loc.Delivery = "submitted"
-		loc.Session = p.Agent.SessionID()
-	} else {
-		// Run the deferred start on this dispatch goroutine in both UI modes.
-		if len(starts) != 1 {
-			return loc, errors.New("expected one worker PTY start")
-		}
-		start := starts[0]
-		start.run(ctx)
-		start.tab.VTMu.Lock()
-		sess, startErr := start.tab.Session, start.tab.ExitErr
-		start.tab.VTMu.Unlock()
-		if sess == nil {
-			if startErr != nil {
-				return loc, fmt.Errorf("agent PTY: %w", startErr)
-			}
-			loc.Delivery = "unknown"
-			return loc, errors.New("worker pane closed during startup")
-		}
-		w.sessions.Store(loc.Pane, managedSession{pty: sess, agent: req.Agent})
-		loc.Delivery = "argv"
+	// Run the deferred start on this dispatch goroutine in both UI modes.
+	if len(starts) != 1 {
+		return loc, errors.New("expected one worker PTY start")
 	}
+	start := starts[0]
+	start.run(ctx)
+	start.tab.VTMu.Lock()
+	sess, startErr := start.tab.Session, start.tab.ExitErr
+	start.tab.VTMu.Unlock()
+	if sess == nil {
+		if startErr != nil {
+			return loc, fmt.Errorf("agent PTY: %w", startErr)
+		}
+		loc.Delivery = "unknown"
+		return loc, errors.New("worker pane closed during startup")
+	}
+	w.sessions.Store(loc.Pane, managedSession{pty: sess, agent: req.Agent})
+	loc.Delivery = "argv"
 	return loc, nil
 }
 
-func (w *managerWorkerLauncher) target(uid string) (*AgentController, *terminal.Session, *ExternalAgentStatus) {
+func (w *managerWorkerLauncher) target(uid string) (*terminal.Session, *ExternalAgentStatus) {
 	if !ValidEntityUID(uid, UIDPrefixPane) {
-		return nil, nil, nil
+		return nil, nil
 	}
 	m := w.m
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	_, p, err := m.Kernel().resolveTargetRLocked(uid)
 	if err != nil {
-		return nil, nil, nil
-	}
-	if p.Agent != nil {
-		return p.Agent, nil, nil
+		return nil, nil
 	}
 	tab := p.ActiveTerminal()
 	if tab.IsExited() {
-		return nil, nil, nil
+		return nil, nil
 	}
-	return nil, tab.ActiveSession(), p.ExternalAgentStatus()
+	return tab.ActiveSession(), p.ExternalAgentStatus()
 }
 
 func (w *managerWorkerLauncher) matchesWorker(uid string, s *terminal.Session, st *ExternalAgentStatus, required bool) bool {
@@ -434,10 +410,7 @@ func (w *managerWorkerLauncher) matchesWorker(uid string, s *terminal.Session, s
 }
 
 func (w *managerWorkerLauncher) InspectWorker(paneUID string) (bool, bool, string) {
-	a, s, st := w.target(paneUID)
-	if a != nil {
-		return true, len(a.Summary().Permissions) > 0, a.SessionID()
-	}
+	s, st := w.target(paneUID)
 	if !w.matchesWorker(paneUID, s, st, true) {
 		return false, false, ""
 	}
@@ -448,23 +421,15 @@ func (w *managerWorkerLauncher) InspectWorker(paneUID string) (bool, bool, strin
 }
 
 func (w *managerWorkerLauncher) StopWorker(paneUID string) {
-	a, s, st := w.target(paneUID)
-	if a != nil {
-		a.Cancel()
-	} else if w.matchesWorker(paneUID, s, st, true) {
+	s, st := w.target(paneUID)
+	if w.matchesWorker(paneUID, s, st, true) {
 		w.sessions.Delete(paneUID)
 		s.Close()
 	}
 }
 
 func (w *managerWorkerLauncher) WakeWorker(ctx context.Context, uid, msg string) bool {
-	a, s, st := w.target(uid)
-	if a != nil {
-		if a.Summary().TurnActive {
-			return a.Queue(msg, nil, true) == nil
-		}
-		return a.Send(msg, nil) == nil
-	}
+	s, st := w.target(uid)
 	if s == nil || st == nil || (st.State != "completed" && st.State != "idle") || time.Since(st.UpdatedAt) < time.Second || s.HasPendingPromptInput() || s.LastSubmitAt().After(st.UpdatedAt) || !s.BracketedPasteEnabled() {
 		return false
 	}
@@ -492,7 +457,7 @@ func (w *managerWorkerLauncher) WakeWorker(ctx context.Context, uid, msg string)
 	if terminal.InspectSnapshot(meta).Agent != st.Agent {
 		return false
 	}
-	_, current, latest := w.target(uid)
+	current, latest := w.target(uid)
 	if current != s || latest != st || s.HasPendingPromptInput() || s.LastSubmitAt().After(st.UpdatedAt) || !s.BracketedPasteEnabled() {
 		return false
 	}

@@ -177,7 +177,7 @@ func (d *ControlDispatcher) ListWorkspacesDomain(req muxrpc.ListRequest) muxrpc.
 			if pi.Kind == string(core.PaneTerminal) {
 				res.TotalTerminals++
 			}
-			if pi.Kind == string(core.PaneAgent) {
+			if pi.ExternalAgent != "" || pi.DetectedAgent != nil {
 				res.TotalAgents++
 			}
 		}

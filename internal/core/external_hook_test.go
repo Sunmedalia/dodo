@@ -227,7 +227,7 @@ func TestMuxHookClaudePostToolUseEditTriggersPostEditAndCWDTargetsNonTerminalWor
 
 	// Create a second workspace with NO terminal pane, keeping ws1 active.
 	mgr.mu.Lock()
-	ws2, _ := mgr.newWorkspaceLocked("ws2", dir2, false, "", "", PaneAgent)
+	ws2, _ := mgr.newWorkspaceLocked("ws2", dir2, false, "", "", PaneTerminal)
 	mgr.workspaces = append(mgr.workspaces, ws2)
 	mgr.mu.Unlock()
 	if ws2 == nil {
@@ -362,7 +362,7 @@ func TestMuxHookNestedParentChildWorkspaceRoutesToChildAndRunsHookInChildDir(t *
 
 	// Workspace 2 (parentDir/child) has ONLY an Agent pane (no Terminal pane), and ws1 stays active.
 	mgr.mu.Lock()
-	ws2, _ := mgr.newWorkspaceLocked("child", childDir, false, "", "", PaneAgent)
+	ws2, _ := mgr.newWorkspaceLocked("child", childDir, false, "", "", PaneTerminal)
 	mgr.workspaces = append(mgr.workspaces, ws2)
 	mgr.mu.Unlock()
 	mgr.SwitchWorkspaceByIndex(1)

@@ -21,35 +21,6 @@ type CaptureRequest struct {
 	SinceSeq        uint64
 }
 
-// AgentToolCallInfo summarizes one tool call in an agent pane capture.
-type AgentToolCallInfo struct {
-	ID         string
-	Name       string
-	Title      string
-	Status     string
-	DurationMs int64
-}
-
-// AgentCapture summarizes native agent state included in a pane capture.
-type AgentCapture struct {
-	AgentID           string
-	AgentName         string
-	ProviderID        string
-	Model             string
-	Mode              string
-	State             string
-	TurnActive        bool
-	LastAssistantText string
-	ToolCalls         []AgentToolCallInfo
-	Permissions       []appport.PermissionItem
-	InputTokens       int
-	OutputTokens      int
-	CostUSD           float64
-	Verification      string
-	LastError         string
-	Queued            []string
-}
-
 // CaptureResult holds transport-free screen/transcript content and pane state.
 type CaptureResult struct {
 	DaemonID               string
@@ -80,9 +51,6 @@ type CaptureResult struct {
 	ShellState             string
 	CmdSeq                 uint64
 	LastExitCode           *int
-	AgentID                string
-	AgentState             string
-	AgentTurnActive        bool
 	PendingPermissions     int
 	Blocked                bool
 	BlockSource            string
@@ -92,7 +60,6 @@ type CaptureResult struct {
 	ExternalAgentState     string
 	ExternalAgentUpdatedMs int64
 	State                  string
-	Agent                  *AgentCapture
 	Hash                   string
 	Changed                bool
 	Text                   string
@@ -245,12 +212,11 @@ type ExecResult struct {
 	InPane       bool
 }
 
-// PromptRequest describes prompting a native or external agent pane.
+// PromptRequest describes prompting an external CLI agent pane.
 type PromptRequest struct {
 	Target          string
 	Prompt          string
 	FocusPaths      []string
-	Attachments     []appport.PromptAttachment
 	Wait            bool
 	TimeoutMs       int
 	StallMs         int
@@ -298,50 +264,6 @@ func NewIOHandler(backend IOBackend) *IOHandler {
 	return &IOHandler{backend: backend}
 }
 
-func agentCaptureToDTO(a *AgentCapture) *daemon.MuxAgentCapture {
-	if a == nil {
-		return nil
-	}
-	var calls []daemon.MuxAgentToolCallInfo
-	if len(a.ToolCalls) > 0 {
-		calls = make([]daemon.MuxAgentToolCallInfo, 0, len(a.ToolCalls))
-		for _, tc := range a.ToolCalls {
-			calls = append(calls, daemon.MuxAgentToolCallInfo{
-				ID:         tc.ID,
-				Name:       tc.Name,
-				Title:      tc.Title,
-				Status:     tc.Status,
-				DurationMs: tc.DurationMs,
-			})
-		}
-	}
-	var perms []daemon.MuxPermissionInfo
-	if len(a.Permissions) > 0 {
-		perms = make([]daemon.MuxPermissionInfo, 0, len(a.Permissions))
-		for _, p := range a.Permissions {
-			perms = append(perms, permissionItemToDTO(p))
-		}
-	}
-	return &daemon.MuxAgentCapture{
-		AgentID:           a.AgentID,
-		AgentName:         a.AgentName,
-		ProviderID:        a.ProviderID,
-		Model:             a.Model,
-		Mode:              a.Mode,
-		State:             a.State,
-		TurnActive:        a.TurnActive,
-		LastAssistantText: a.LastAssistantText,
-		ToolCalls:         calls,
-		Permissions:       perms,
-		InputTokens:       a.InputTokens,
-		OutputTokens:      a.OutputTokens,
-		CostUSD:           a.CostUSD,
-		Verification:      a.Verification,
-		LastError:         a.LastError,
-		Queued:            append([]string(nil), a.Queued...),
-	}
-}
-
 func captureResultToDTO(c CaptureResult) daemon.MuxCaptureResponse {
 	var idle *bool
 	if c.Idle != nil {
@@ -386,9 +308,6 @@ func captureResultToDTO(c CaptureResult) daemon.MuxCaptureResponse {
 		ShellState:             c.ShellState,
 		CmdSeq:                 c.CmdSeq,
 		LastExitCode:           lastEC,
-		AgentID:                c.AgentID,
-		AgentState:             c.AgentState,
-		AgentTurnActive:        c.AgentTurnActive,
 		PendingPermissions:     c.PendingPermissions,
 		Blocked:                c.Blocked,
 		BlockSource:            c.BlockSource,
@@ -398,7 +317,6 @@ func captureResultToDTO(c CaptureResult) daemon.MuxCaptureResponse {
 		ExternalAgentState:     c.ExternalAgentState,
 		ExternalAgentUpdatedMs: c.ExternalAgentUpdatedMs,
 		State:                  c.State,
-		Agent:                  agentCaptureToDTO(c.Agent),
 		Hash:                   c.Hash,
 		Changed:                c.Changed,
 		Text:                   c.Text,
@@ -596,7 +514,6 @@ func (h *IOHandler) Prompt(ctx context.Context, req daemon.MuxPromptRequest) (da
 		Target:          req.Target,
 		Prompt:          req.Prompt,
 		FocusPaths:      req.FocusPaths,
-		Attachments:     req.Attachments,
 		Wait:            req.Wait,
 		TimeoutMs:       req.TimeoutMs,
 		StallMs:         req.StallMs,

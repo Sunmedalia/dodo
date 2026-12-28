@@ -227,7 +227,6 @@ func TestRootFlagDiagnostics(t *testing.T) {
 		diagnostic string
 	}{
 		{"--invalid", 2, "flag provided but not defined"},
-		{"--agent-max-steps=abc", 2, "invalid value"},
 		{"--help", 0, "Usage: dodo"},
 	} {
 		var stderr bytes.Buffer

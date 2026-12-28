@@ -118,33 +118,7 @@ func (s *Service) enrichMembers(groupID string, members []group.Member) []group.
 		}
 		mem.PaneRef = info.Ref
 		mem.Hidden = info.Hidden
-		if info.Kind == PaneKindAgent && info.Agent != nil {
-			as := info.Agent.Summary()
-			mem.Hooked = true
-			if as.ActiveTool != "" {
-				mem.Tool = as.ActiveTool
-			}
-			mem.InputTokens = as.InputTokens
-			mem.OutputTokens = as.OutputTokens
-			if as.Model != "" {
-				mem.EffectiveModel = as.Model
-			}
-			if as.ReasoningEffort != "" {
-				mem.EffectiveEffort = as.ReasoningEffort
-			}
-			if mem.Status == "" {
-				switch {
-				case len(as.Permissions) > 0:
-					mem.Status = "permission"
-				case as.TurnActive:
-					mem.Status = "working"
-				case as.State == "error":
-					mem.Status = "error"
-				default:
-					mem.Status = "idle"
-				}
-			}
-		} else if info.Kind == PaneKindTerminal {
+		if info.Kind == PaneKindTerminal {
 			if info.TerminalExited || bindings[mem.ID].Session == nil || bindings[mem.ID].Session != info.TerminalSession {
 				if mem.Status == "" {
 					mem.Status = "offline"
@@ -201,7 +175,6 @@ func (s *Service) ListGroupCandidates(groupRef string) ([]group.AgentCandidate, 
 	cfg := s.ws.Config()
 	root := s.ws.Root()
 	extraPaths := append([]string(nil), cfg.ExtraPaths...)
-	nativeEnabled := cfg.NativeAgent.Enabled == nil || *cfg.NativeAgent.Enabled
 	targetOS := s.ws.TargetOS()
 
 	var out []group.AgentCandidate
@@ -223,17 +196,6 @@ func (s *Service) ListGroupCandidates(groupRef string) ([]group.AgentCandidate, 
 				AlreadyInGroup: boundByPane[cand.PaneUID],
 			})
 		}
-	}
-
-	if nativeEnabled {
-		out = append(out, group.AgentCandidate{
-			Kind:           "native",
-			AgentID:        config.NativeAgentID,
-			DisplayName:    "Dodo (Built-in)",
-			SuggestedAlias: config.NativeAgentID,
-			SupportsHook:   true,
-			Hooked:         true,
-		})
 	}
 
 	lookPath := func(name string) (string, error) {
@@ -283,16 +245,14 @@ func (s *Service) ListGroupCandidates(groupRef string) ([]group.AgentCandidate, 
 			c := &out[i]
 			switch c.Kind {
 			case "running_pane":
-				if c.AgentID != config.NativeAgentID {
-					var sess *terminal.Session
-					if s.panes != nil {
-						if info, ok := s.panes.ResolvePane(c.PaneUID); ok {
-							sess = info.TerminalSession
-						}
+				var sess *terminal.Session
+				if s.panes != nil {
+					if info, ok := s.panes.ResolvePane(c.PaneUID); ok {
+						sess = info.TerminalSession
 					}
-					if sess == nil || sess.InspectForeground().InputProcessID() <= 0 {
-						c.Unavailable = windowsGroupRequirement
-					}
+				}
+				if sess == nil || sess.InspectForeground().InputProcessID() <= 0 {
+					c.Unavailable = windowsGroupRequirement
 				}
 			case "installed_cli":
 				if !windowsAgentExecutable(c.BinaryPath, c.AgentID) {

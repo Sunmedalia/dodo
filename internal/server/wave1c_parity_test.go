@@ -13,7 +13,7 @@ import (
 	"dodo/internal/server"
 )
 
-func TestWave1CServerConfigEcosystemPrefsAndTrustParentRemoval(t *testing.T) {
+func TestWave1CServerConfigEcosystemBotAndTrustParentRemoval(t *testing.T) {
 	ctx := context.Background()
 	parentDir := t.TempDir()
 	repoDir := filepath.Join(parentDir, "repo")
@@ -73,98 +73,32 @@ func TestWave1CServerConfigEcosystemPrefsAndTrustParentRemoval(t *testing.T) {
 		t.Fatalf("SessionRestore = %q, want auto", snap.SessionRestore)
 	}
 
-	// 2. upsert_mcp stores redacted Env/Headers while preserving secret refs and TimeoutSec.
-	eco, err := svc.WorkbenchMutateEcosystem(ctx, appport.EcosystemMutationRequest{
-		Op:         "upsert_mcp",
-		Key:        "gh",
-		Secondary:  "stdio",
-		Value:      "npx",
-		Args:       []string{"-y", "mcp-gh"},
-		Env:        map[string]string{"GH_TOKEN": "${secret:gh}", "RAW_KEY": "plain-secret-val"},
-		EnvSet:     true,
+	// 2. Bot headers redaction and roundtrip preservation.
+	kind := "openai-chat"
+	model := "gpt-4.1-mini"
+	botInfo, err := svc.WorkbenchUpdateBotConfig(ctx, appport.BotConfigUpdateRequest{
+		Kind:       &kind,
+		Model:      &model,
 		Headers:    map[string]string{"Authorization": "Bearer topsecret", "X-Env": "${env:MY_VAR}"},
 		HeadersSet: true,
-		IntVal:     45,
+		Persist:    true,
 	})
 	if err != nil {
-		t.Fatalf("upsert_mcp: %v", err)
+		t.Fatalf("WorkbenchUpdateBotConfig: %v", err)
 	}
-	if len(eco.MCPServers) != 1 {
-		t.Fatalf("expected 1 MCP server, got %d", len(eco.MCPServers))
+	if botInfo.Headers["X-Env"] != "${env:MY_VAR}" || botInfo.Headers["Authorization"] != "[REDACTED]" {
+		t.Fatalf("unexpected redacted bot headers: %+v", botInfo.Headers)
 	}
-	srv := eco.MCPServers[0]
-	if srv.TimeoutSec != 45 || srv.Env["GH_TOKEN"] != "${secret:gh}" || srv.Env["RAW_KEY"] == "plain-secret-val" {
-		t.Fatalf("unexpected redacted MCP env/timeout: %+v", srv)
-	}
-	if srv.Headers["X-Env"] != "${env:MY_VAR}" || srv.Headers["Authorization"] == "Bearer topsecret" {
-		t.Fatalf("unexpected redacted MCP headers: %+v", srv)
-	}
-
-	// Updating command again with redacted placeholder preserves underlying raw Env/Headers!
-	eco, err = svc.WorkbenchMutateEcosystem(ctx, appport.EcosystemMutationRequest{
-		Op:         "upsert_mcp",
-		Key:        "gh",
-		Secondary:  "stdio",
-		Value:      "npx",
-		Args:       []string{"-y", "mcp-gh-v2"},
-		Env:        srv.Env,
-		EnvSet:     true,
-		Headers:    srv.Headers,
+	// Updating again with redacted placeholder must preserve the raw secret header.
+	_, err = svc.WorkbenchUpdateBotConfig(ctx, appport.BotConfigUpdateRequest{
+		Headers:    botInfo.Headers,
 		HeadersSet: true,
-		IntVal:     45,
+		Persist:    true,
 	})
 	if err != nil {
-		t.Fatalf("upsert_mcp redacted roundtrip: %v", err)
+		t.Fatalf("WorkbenchUpdateBotConfig redacted roundtrip: %v", err)
 	}
-	if mgr.Kernel().Config().NativeAgent.MCPServers["gh"].Env["RAW_KEY"] != "plain-secret-val" {
-		t.Fatalf("redacted roundtrip clobbered secret env: %+v", mgr.Kernel().Config().NativeAgent.MCPServers["gh"].Env)
-	}
-
-	// 3. All extended set_agent_pref keys roundtrip cleanly.
-	prefCases := []struct {
-		req appport.EcosystemMutationRequest
-	}{
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "enabled", BoolVal: true}},
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "show_timestamps", BoolVal: true}},
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "compaction_threshold", Value: "0.82"}},
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "context_window", Value: "256000"}},
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "max_output_tokens", Value: "16384"}},
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "max_steps", Value: "40"}},
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "max_cost", Value: "2.5"}},
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "goal_max_iters", Value: "12"}},
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "loop_max_iters", Value: "8"}},
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "permission_timeout", Value: "120"}},
-		{appport.EcosystemMutationRequest{Op: "set_agent_pref", Key: "subagent_model", Value: "anthropic/claude-sonnet"}},
-	}
-	for _, tc := range prefCases {
-		eco, err = svc.WorkbenchMutateEcosystem(ctx, tc.req)
-		if err != nil {
-			t.Fatalf("set_agent_pref %+v: %v", tc.req, err)
-		}
-	}
-	if !eco.NativeAgentEnabled || !eco.ShowTimestamps || eco.ContextWindowOverride != 256000 ||
-		eco.MaxOutputTokensOverride != 16384 || eco.MaxStepsPerTurn != 40 || eco.MaxCostUSDPerTurn != 2.5 ||
-		eco.GoalMaxIterations != 12 || eco.LoopDefaultMaxIters != 8 || eco.PermissionTimeoutSec != 120 ||
-		eco.SubagentModel != "anthropic/claude-sonnet" || eco.CompactionThreshold != 0.82 {
-		t.Fatalf("unexpected EcosystemSnapshot prefs: %+v", eco)
-	}
-
-	// 4. UpsertProvider preserves full RemoteModelInfo metadata & provider defaults.
-	_, err = svc.WorkbenchUpsertProvider(ctx, appport.ProviderUpsertRequest{
-		ID:              "custom",
-		Kind:            "openai-chat",
-		BaseURL:         "https://example.invalid/v1",
-		ContextWindow:   128000,
-		MaxOutputTokens: 8192,
-		Models: []appport.RemoteModelInfo{
-			{ID: "m1", Name: "Model One", ContextWindow: 200000, MaxOutputTokens: 32768},
-		},
-	})
-	if err != nil {
-		t.Fatalf("WorkbenchUpsertProvider: %v", err)
-	}
-	prov := mgr.Kernel().Config().NativeAgent.Providers["custom"]
-	if prov.ContextWindow != 128000 || prov.MaxOutputTokens != 8192 || len(prov.Models) != 1 || prov.Models[0].MaxOutputTokens != 32768 {
-		t.Fatalf("provider/model metadata not preserved: %+v", prov)
+	if mgr.Kernel().Config().Bot.Headers["Authorization"] != "Bearer topsecret" {
+		t.Fatalf("redacted roundtrip clobbered secret header: %+v", mgr.Kernel().Config().Bot.Headers)
 	}
 }

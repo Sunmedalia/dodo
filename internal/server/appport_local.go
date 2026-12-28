@@ -2,15 +2,14 @@ package server
 
 import (
 	"context"
-	"slices"
-	"strings"
+	"sync"
 
 	"dodo/internal/appport"
 	"dodo/internal/core"
 	"dodo/internal/server/muxrpc"
 )
 
-var _ appport.AgentParityPort = (*localAppClient)(nil)
+var _ appport.BotPort = (*localAppClient)(nil)
 
 type localAppClient struct {
 	m    *core.WorkspaceManager
@@ -25,12 +24,19 @@ func NewLocalAppClient(m *core.WorkspaceManager) appport.WorkbenchClient {
 	if m != nil {
 		disp = NewControlDispatcher(m)
 	}
+	return NewLocalAppClientWithDispatcher(m, disp)
+}
+
+// NewLocalAppClientWithDispatcher binds a local WorkbenchClient to an explicit
+// ControlDispatcher so callers (e.g. standalone mode) can Close() it on exit.
+func NewLocalAppClientWithDispatcher(m *core.WorkspaceManager, disp *ControlDispatcher) appport.WorkbenchClient {
+	if disp == nil && m != nil {
+		disp = NewControlDispatcher(m)
+	}
 	ad := &localAppClient{m: m, disp: disp}
 	return appport.WorkbenchClient{
 		Queries:        ad,
 		Layout:         ad,
-		Agent:          ad,
-		Approvals:      ad,
 		Review:         ad,
 		Tasks:          ad,
 		Terminal:       ad,
@@ -45,8 +51,8 @@ func NewLocalAppClient(m *core.WorkspaceManager) appport.WorkbenchClient {
 		Git:            ad,
 		Config:         ad,
 		TerminalStream: ad,
-		AgentStream:    ad,
 		Surface:        ad,
+		Bot:            ad,
 	}
 }
 
@@ -75,206 +81,49 @@ func mapOrchLocalErr(err error) error {
 	return appport.MapControlError(err, appport.CodeInvalidArgument)
 }
 
-func (c *localAppClient) AgentSnapshot(ctx context.Context, target string) (appport.AgentTranscriptSnapshot, error) {
+// --- BotPort ---
+
+func (c *localAppClient) BotSnapshot(ctx context.Context) (appport.BotSnapshot, error) {
 	if err := c.requireReady(ctx); err != nil {
-		return appport.AgentTranscriptSnapshot{}, err
+		return appport.BotSnapshot{}, err
 	}
-	snap, err := c.disp.AgentTranscriptSnapshot(target)
-	if err != nil {
-		return appport.AgentTranscriptSnapshot{}, mapControlErr(err)
-	}
-	return snap, nil
+	res, err := c.disp.bot.BotSnapshot(ctx)
+	return res, mapControlErr(err)
 }
 
-func (c *localAppClient) SendPrompt(ctx context.Context, req appport.PromptRequest) error {
+func (c *localAppClient) BotSend(ctx context.Context, req appport.BotSendRequest) (appport.BotActionResult, error) {
 	if err := c.requireReady(ctx); err != nil {
-		return err
+		return appport.BotActionResult{}, err
 	}
-	resp, err := c.disp.PromptPaneDomain(ctx, muxrpc.PromptRequest{
-		Target:      req.Target,
-		Prompt:      req.Prompt,
-		FocusPaths:  append([]string(nil), req.FocusPaths...),
-		Attachments: append([]appport.PromptAttachment(nil), req.Attachments...),
-		Wait:        req.Wait,
-	})
-	if err != nil {
-		return mapControlErr(err)
-	}
-	if req.Wait && !resp.OK {
-		if resp.State == "timeout" {
-			return appport.NewError(appport.CodeTimeout, "prompt wait timed out")
-		}
-		msg := strings.TrimSpace(resp.ErrorMessage)
-		if msg == "" {
-			msg = "prompt ended in state " + resp.State
-		}
-		return appport.NewError(appport.CodeBusy, msg)
-	}
-	return nil
+	res, err := c.disp.bot.BotSend(ctx, req)
+	return res, mapControlErr(err)
 }
 
-func agentOpResultToAppPort(resp muxrpc.AgentOpResult) appport.AgentActionResult {
-	return appport.AgentActionResult{
-		OK:          resp.OK,
-		WorkspaceID: resp.WorkspaceID,
-		PaneID:      resp.PaneID,
-		Op:          resp.Op,
-		Mode:        resp.Mode,
-		Model:       resp.Model,
-		AgentID:     resp.AgentID,
-		Message:     resp.Message,
-	}
-}
-
-func (c *localAppClient) agentAction(ctx context.Context, req muxrpc.AgentOpRequest) (appport.AgentActionResult, error) {
+func (c *localAppClient) BotCancel(ctx context.Context) (appport.BotActionResult, error) {
 	if err := c.requireReady(ctx); err != nil {
-		return appport.AgentActionResult{}, err
+		return appport.BotActionResult{}, err
 	}
-	resp, err := c.disp.ExecuteAgentOp(ctx, req)
-	if err != nil {
-		return appport.AgentActionResult{}, mapControlErr(err)
-	}
-	return agentOpResultToAppPort(resp), nil
+	res, err := c.disp.bot.BotCancel(ctx)
+	return res, mapControlErr(err)
 }
 
-func (c *localAppClient) CancelAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "cancel"})
-}
-
-func (c *localAppClient) SetAgentMode(ctx context.Context, target, mode string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "mode", Value: mode})
-}
-
-func (c *localAppClient) SetAgentModel(ctx context.Context, target, providerID, model string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "model", ProviderID: providerID, Value: model})
-}
-
-func (c *localAppClient) QueuePrompt(ctx context.Context, target, prompt string, followUp bool) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp})
-}
-
-func (c *localAppClient) QueuePromptWithFocus(ctx context.Context, target, prompt string, focusPaths []string, followUp bool) (appport.AgentActionResult, error) {
-	req := muxrpc.AgentOpRequest{Target: target, Op: "queue", Value: prompt, FollowUp: followUp}
-	if len(focusPaths) > 0 {
-		req.RunMode = &appport.AgentRunModeRequest{FocusPaths: slices.Clone(focusPaths)}
-	}
-	return c.agentAction(ctx, req)
-}
-
-func (c *localAppClient) TakeDraft(ctx context.Context, target string) (string, error) {
-	res, err := c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "take_draft"})
-	if err != nil {
-		return "", err
-	}
-	return res.Message, nil
-}
-
-func (c *localAppClient) SetThinkingDisplay(ctx context.Context, target, mode string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "thinking_display", Value: mode})
-}
-
-func (c *localAppClient) ToggleLatestThinking(ctx context.Context, target string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "toggle_latest_thinking"})
-}
-
-func (c *localAppClient) ClearAgent(ctx context.Context, target string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "clear"})
-}
-
-func (c *localAppClient) CompactAgent(ctx context.Context, target, focus string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "compact", Value: focus})
-}
-
-func (c *localAppClient) ListRewindPoints(ctx context.Context, target string) ([]appport.RewindPointInfo, error) {
+func (c *localAppClient) BotClear(ctx context.Context) (appport.BotActionResult, error) {
 	if err := c.requireReady(ctx); err != nil {
-		return nil, err
+		return appport.BotActionResult{}, err
 	}
-	resp, err := c.disp.ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "list_rewinds"})
-	if err != nil {
-		return nil, mapControlErr(err)
-	}
-	if resp.RewindPoints == nil {
-		return []appport.RewindPointInfo{}, nil
-	}
-	return resp.RewindPoints, nil
+	res, err := c.disp.bot.BotClear(ctx)
+	return res, mapControlErr(err)
 }
 
-func (c *localAppClient) RewindAgent(ctx context.Context, target, checkpointID string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "rewind", Value: checkpointID})
-}
-
-func (c *localAppClient) ListAgentSessions(ctx context.Context, target string) ([]appport.AgentSessionSummary, error) {
+func (c *localAppClient) BotConfirm(ctx context.Context, req appport.BotConfirmRequest) (appport.BotActionResult, error) {
 	if err := c.requireReady(ctx); err != nil {
-		return nil, err
+		return appport.BotActionResult{}, err
 	}
-	resp, err := c.disp.ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "list_sessions"})
-	if err != nil {
-		return nil, mapControlErr(err)
-	}
-	if resp.Sessions == nil {
-		return []appport.AgentSessionSummary{}, nil
-	}
-	return resp.Sessions, nil
+	res, err := c.disp.bot.BotConfirm(ctx, req)
+	return res, mapControlErr(err)
 }
 
-func (c *localAppClient) ResumeAgentSession(ctx context.Context, target, sessionID string) (appport.AgentActionResult, error) {
-	return c.agentAction(ctx, muxrpc.AgentOpRequest{Target: target, Op: "resume", Value: sessionID})
-}
-
-func (c *localAppClient) AgentCapabilities(ctx context.Context, target string) (appport.AgentCapabilities, error) {
-	if err := c.requireReady(ctx); err != nil {
-		return appport.AgentCapabilities{}, err
-	}
-	resp, err := c.disp.ExecuteAgentOp(ctx, muxrpc.AgentOpRequest{Target: target, Op: "capabilities"})
-	if err != nil {
-		return appport.AgentCapabilities{}, mapControlErr(err)
-	}
-	if resp.Capabilities == nil {
-		return appport.AgentCapabilities{}, nil
-	}
-	return *resp.Capabilities, nil
-}
-
-func (c *localAppClient) ListPermissions(ctx context.Context, target string) ([]appport.PermissionItem, error) {
-	if err := c.requireReady(ctx); err != nil {
-		return nil, err
-	}
-	perms, err := c.disp.ListPermissions(target)
-	if err != nil {
-		return nil, mapControlErr(err)
-	}
-	if perms == nil {
-		return []appport.PermissionItem{}, nil
-	}
-	return perms, nil
-}
-
-func (c *localAppClient) ResolvePermission(ctx context.Context, dec appport.ApprovalDecision) (appport.ApprovalResult, error) {
-	if err := c.requireReady(ctx); err != nil {
-		return appport.ApprovalResult{}, err
-	}
-	clientID := strings.TrimSpace(dec.ClientID)
-	if clientID == "" {
-		clientID = "local-client"
-	}
-	res, err := c.disp.ResolveApproval(appport.ApprovalDecision{
-		Target:       dec.Target,
-		PermissionID: dec.PermissionID,
-		Decision:     dec.Decision,
-		ClientID:     clientID,
-	})
-	if err != nil {
-		return appport.ApprovalResult{}, mapControlErr(err)
-	}
-	if res.AlreadyResolved {
-		msg := "permission already resolved"
-		if res.ResolvedBy != "" {
-			msg += " by " + res.ResolvedBy
-		}
-		return res, appport.NewError(appport.CodeAlreadyResolved, msg)
-	}
-	return res, nil
-}
+// --- EventStreamPort ---
 
 func (c *localAppClient) SubscribeEvents(ctx context.Context, req appport.SubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
 	if err := c.requireManager(); err != nil {
@@ -298,35 +147,78 @@ func (c *localAppClient) subscribeStream(ctx context.Context, subReq muxrpc.Subs
 		return nil, func() {}, mapControlErr(err)
 	}
 	subCtx, cancel := context.WithCancel(ctx)
-	ch := make(chan appport.EventEnvelope, 128)
+	const evBufCap = 128
+	ch := make(chan appport.EventEnvelope)
 	ready := make(chan error, 1)
 	readySent := false
-	pushEv := func(env appport.EventEnvelope) error {
+
+	var (
+		qMu     sync.Mutex
+		q       []appport.EventEnvelope
+		qClosed bool
+		qWake   = make(chan struct{}, 1)
+	)
+	wakeDelivery := func() {
 		select {
-		case ch <- env:
-			return nil
-		case <-subCtx.Done():
-			return subCtx.Err()
+		case qWake <- struct{}{}:
 		default:
-			select {
-			case <-ch:
-			default:
-			}
-			env.ResyncRequired = true
-			if env.ResyncReason == "" {
-				env.ResyncReason = "client_buffer_overflow"
-			}
-			select {
-			case ch <- env:
-			case <-subCtx.Done():
-				return subCtx.Err()
-			default:
-			}
-			return nil
 		}
+	}
+	pushEv := func(env appport.EventEnvelope) error {
+		if err := subCtx.Err(); err != nil {
+			return err
+		}
+		qMu.Lock()
+		if len(q) >= evBufCap {
+			copy(q, q[1:])
+			q[len(q)-1] = env
+			q[0].ResyncRequired = true
+			if q[0].ResyncReason == "" {
+				q[0].ResyncReason = appport.ResyncReasonBufferOverflow
+			}
+		} else {
+			q = append(q, env)
+		}
+		qMu.Unlock()
+		wakeDelivery()
+		return nil
 	}
 	go func() {
 		defer close(ch)
+		for {
+			qMu.Lock()
+			if len(q) == 0 {
+				done := qClosed
+				qMu.Unlock()
+				if done {
+					return
+				}
+				select {
+				case <-qWake:
+				case <-subCtx.Done():
+					return
+				}
+				continue
+			}
+			ev := q[0]
+			copy(q, q[1:])
+			q[len(q)-1] = appport.EventEnvelope{}
+			q = q[:len(q)-1]
+			qMu.Unlock()
+			select {
+			case ch <- ev:
+			case <-subCtx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		defer func() {
+			qMu.Lock()
+			qClosed = true
+			qMu.Unlock()
+			wakeDelivery()
+		}()
 		err := c.disp.SubscribeStream(subCtx, 0, subReq, func() error {
 			if !readySent {
 				readySent = true

@@ -28,9 +28,6 @@ func TestAgentConfigDefaultsAndMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if cfg.DefaultAgent != NativeAgentID {
-		t.Fatalf("expected legacy defaultAgent normalized to %q, got %q", NativeAgentID, cfg.DefaultAgent)
-	}
 	cl, ok := cfg.Agents["claude"]
 	if !ok {
 		t.Fatalf("expected claude entry loaded")
@@ -80,10 +77,10 @@ func TestAgentConfigValidationErrors(t *testing.T) {
 func TestDoctorOmitsRemovedACPAgents(t *testing.T) {
 	cfg := Default()
 	report := Doctor(cfg)
-	if !strings.Contains(report, "dodo (built-in agent):") {
-		t.Fatalf("expected Doctor report to include built-in dodo agent section, got:\n%s", report)
+	if !strings.Contains(report, "Dodo Operator Bot:") {
+		t.Fatalf("expected Doctor report to include Dodo Operator Bot section, got:\n%s", report)
 	}
-	if strings.Contains(report, "External ACP Agents:") {
-		t.Fatalf("expected Doctor report to omit removed External ACP Agents section, got:\n%s", report)
+	if strings.Contains(report, "External ACP Agents:") || strings.Contains(report, "dodo (built-in agent):") {
+		t.Fatalf("expected Doctor report to omit removed agent sections, got:\n%s", report)
 	}
 }

@@ -6,7 +6,6 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/config"
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/events"
 	"dodo/internal/core/reviewctrl"
 	"dodo/internal/core/session"
@@ -112,12 +111,6 @@ func NewSessionAutoSaverWithCallback(saveFn func(ui *WorkbenchUIState) error, ui
 			OnSaveError: onSaveErr,
 		}),
 	}
-}
-
-// PermissionToAppPort converts a pending native agent permission into the
-// transport-free appport representation.
-func PermissionToAppPort(wsID, paneID int, p *PendingPermission) appport.PermissionItem {
-	return agentctrl.PermissionToAppPort(wsID, paneID, p)
 }
 
 // --- Identity, Metadata, Counters, Config, Backend ---

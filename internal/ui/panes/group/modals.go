@@ -234,7 +234,7 @@ func (m *Model) openGoalModal(ctx pane.Context) {
 	}
 	coord := m.members[0].Alias
 	for _, mem := range m.members {
-		if mem.Admin || strings.EqualFold(mem.AgentID, "dodo") {
+		if mem.Admin {
 			coord = mem.Alias
 		}
 	}
@@ -247,7 +247,7 @@ func (m *Model) openGoalModalWith(coord string, maxWaves int, objective string) 
 		opts = append(opts, mem.Alias)
 	}
 	if len(opts) == 0 {
-		opts = []string{"dodo"}
+		opts = []string{"codex"}
 	}
 	if coord == "" {
 		coord = opts[0]
@@ -281,7 +281,7 @@ func (m *Model) openCouncilModal(ctx pane.Context) {
 	}
 	chairIdx := len(m.members) - 1
 	for i, mem := range m.members {
-		if strings.EqualFold(mem.Alias, "dodo") || strings.EqualFold(mem.AgentID, "dodo") {
+		if mem.Admin {
 			chairIdx = i
 			break
 		}
@@ -306,7 +306,7 @@ func (m *Model) openCouncilModalWith(reviewers []string, chair string, anonymous
 		opts = append(opts, mem.Alias)
 	}
 	if len(opts) == 0 {
-		opts = []string{"dodo"}
+		opts = []string{"codex"}
 	}
 	if chair == "" {
 		chair = opts[0]
@@ -336,12 +336,12 @@ func (m *Model) openCouncilModalWith(reviewers []string, chair string, anonymous
 }
 
 func (m *Model) openTaskModal(agentID, spec string) {
-	if agentID == "" {
-		agentID = "dodo"
+	if agentID == "" || !supportsWorkerAgent(agentID) {
+		agentID = "codex"
 	}
 	fm := kit.NewFormModal(m.paneUID+":task", "Launch Worktree Task")
 	fm.Open("Start Group Task", "Launch Task", []kit.FormField{
-		{ID: "agent", Label: "Worker Agent", Kind: kit.FieldSelect, Value: agentID, Options: []string{"dodo", "codex", "claude", "gemini"}},
+		{ID: "agent", Label: "Worker Agent", Kind: kit.FieldSelect, Value: agentID, Options: []string{"codex", "claude", "gemini"}},
 		{ID: "title", Label: "Task Title (optional)", Kind: kit.FieldText, Placeholder: "Short task label"},
 		{ID: "spec", Label: "Instructions / Spec", Kind: kit.FieldMultiline, Required: true, Value: spec, Placeholder: "Concrete coding/verification instructions…"},
 	}, nil)

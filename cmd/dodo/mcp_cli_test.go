@@ -60,21 +60,12 @@ func TestMCPGroupEndToEndAndAuth(t *testing.T) {
 		t.Fatalf("create beta: %v", err)
 	}
 
-	// Grab a real running native pane UID for alice.
-	cands, err := mgr.ListGroupCandidates(alpha.ID)
-	if err != nil {
-		t.Fatalf("ListGroupCandidates: %v", err)
+	// Grab the active workspace terminal pane UID for alice.
+	alicePane := mgr.ActiveWorkspace().ActivePane()
+	if alicePane == nil || alicePane.UID == "" {
+		t.Fatalf("expected active workspace pane")
 	}
-	alicePaneUID := ""
-	for _, c := range cands {
-		if c.Kind == "running_pane" && c.PaneUID != "" {
-			alicePaneUID = c.PaneUID
-			break
-		}
-	}
-	if alicePaneUID == "" {
-		t.Fatalf("expected running pane candidate, got %+v", cands)
-	}
+	alicePaneUID := alicePane.UID
 
 	// Register alice (bound to real pane) and bob (synthetic peer pane for handoff).
 	if _, err := store.AddMember(group.Member{

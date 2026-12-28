@@ -102,3 +102,53 @@ func checkLegacyTUIRetired(root string) ([]Violation, error) {
 	})
 	return out, walkErr
 }
+
+var retiredNativeAgentDirs = []string{
+	"cmd/dodo-agent",
+	"sdk/agent",
+	"internal/agent",
+	"internal/agentbackend/native",
+	"internal/agentport",
+	"internal/acp",
+	"internal/core/agentctrl",
+	"internal/ui/panes/agent",
+}
+
+// checkNativeAgentRetired guarantees the retired built-in Go coding agent trees
+// cannot be resurrected after separation into external CLIs + Dodo Operator Bot.
+func checkNativeAgentRetired(root string) ([]Violation, error) {
+	var out []Violation
+	for _, relDir := range retiredNativeAgentDirs {
+		dir := filepath.Join(root, filepath.FromSlash(relDir))
+		info, err := os.Stat(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		if !info.IsDir() {
+			continue
+		}
+		walkErr := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") {
+				return nil
+			}
+			out = append(out, Violation{
+				Rule:        "native-agent-retired",
+				File:        relFile(root, path),
+				Line:        1,
+				Target:      "retired built-in coding agent package " + relDir,
+				Recommended: "external CLI agent hosting or internal/bot for Dodo framework operations",
+			})
+			return nil
+		})
+		if walkErr != nil {
+			return nil, walkErr
+		}
+	}
+	return out, nil
+}

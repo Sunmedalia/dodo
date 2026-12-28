@@ -321,7 +321,10 @@ func (k *Kernel) resolvePredicateTargetRLocked(t string) (*Workspace, *Pane, boo
 						return ws, p, true, nil
 					}
 				case "agent":
-					if strings.EqualFold(info.AgentID, val) || strings.Contains(strings.ToLower(info.Title), valLow) {
+					if strings.EqualFold(info.ExternalAgent, val) ||
+						strings.EqualFold(info.AgentID, val) ||
+						(info.DetectedAgent != nil && (strings.EqualFold(info.DetectedAgent.Agent, val) || strings.EqualFold(info.DetectedAgent.AgentName, val))) ||
+						strings.Contains(strings.ToLower(info.Title), valLow) {
 						return ws, p, true, nil
 					}
 				case "state":

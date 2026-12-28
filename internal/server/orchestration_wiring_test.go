@@ -100,7 +100,7 @@ func TestOrchestrationVerificationPayloadStaleAutoCollectAndActionParity(t *test
 	if err != nil {
 		t.Fatalf("run.create: %v", err)
 	}
-	if _, err := eng.Do(ctx, o.Request{Op: "task.create", Run: runRes.RunID, ID: "t1", Title: "Add feature", Spec: "add feature", Agent: "dodo", Worktree: "new"}); err != nil {
+	if _, err := eng.Do(ctx, o.Request{Op: "task.create", Run: runRes.RunID, ID: "t1", Title: "Add feature", Spec: "add feature", Agent: "codex", Worktree: "new"}); err != nil {
 		t.Fatalf("task.create: %v", err)
 	}
 	show, err := eng.Do(ctx, o.Request{Op: "run.show", ID: runRes.RunID})
@@ -255,7 +255,7 @@ func TestWorkerDoneIdempotencyRetryAfterWorktreeModification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run.create: %v", err)
 	}
-	if _, err := eng.Do(ctx, o.Request{Op: "task.create", Run: runRes.RunID, ID: "t1", Title: "Task 1", Spec: "do it", Agent: "dodo", Worktree: "new"}); err != nil {
+	if _, err := eng.Do(ctx, o.Request{Op: "task.create", Run: runRes.RunID, ID: "t1", Title: "Task 1", Spec: "do it", Agent: "codex", Worktree: "new"}); err != nil {
 		t.Fatalf("task.create: %v", err)
 	}
 	show, err := eng.Do(ctx, o.Request{Op: "run.show", ID: runRes.RunID})

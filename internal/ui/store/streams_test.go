@@ -168,39 +168,6 @@ func (f *fakeTerminalIOPort) FollowPane(ctx context.Context, req appport.Termina
 	return ch, func() {}, nil
 }
 
-type fakeAgentStreamPort struct {
-	mu        sync.Mutex
-	calls     map[string]int
-	sinceRevs map[string][]uint64
-	active    map[string]chan appport.AgentStreamEvent
-	canceled  map[string]chan struct{}
-}
-
-func newFakeAgentStreamPort() *fakeAgentStreamPort {
-	return &fakeAgentStreamPort{
-		calls:     make(map[string]int),
-		sinceRevs: make(map[string][]uint64),
-		active:    make(map[string]chan appport.AgentStreamEvent),
-		canceled:  make(map[string]chan struct{}),
-	}
-}
-
-func (f *fakeAgentStreamPort) StreamAgent(ctx context.Context, target string, sinceRevision uint64) (<-chan appport.AgentStreamEvent, func(), error) {
-	f.mu.Lock()
-	f.calls[target]++
-	f.sinceRevs[target] = append(f.sinceRevs[target], sinceRevision)
-	ch := make(chan appport.AgentStreamEvent, 16)
-	done := make(chan struct{})
-	f.active[target] = ch
-	f.canceled[target] = done
-	f.mu.Unlock()
-
-	var once sync.Once
-	return ch, func() {
-		once.Do(func() { close(done) })
-	}, nil
-}
-
 type fakeLayoutPort struct {
 	mu        sync.Mutex
 	lastCall  string
@@ -372,12 +339,10 @@ func TestBuildSubsDiffingVisibleVsHiddenPanes(t *testing.T) {
 		},
 	}
 	termPort := newFakeTerminalStreamPort()
-	agentPort := newFakeAgentStreamPort()
 
 	client := appport.WorkbenchClient{
 		Events:         evPort,
 		TerminalStream: termPort,
-		AgentStream:    agentPort,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -391,35 +356,40 @@ func TestBuildSubsDiffingVisibleVsHiddenPanes(t *testing.T) {
 
 	visible1 := []appport.PaneInfo{
 		{UID: "term-1", Kind: "terminal", Width: 80, Height: 24},
-		{UID: "agent-1", Kind: "agent"},
+		{UID: "term-keep", Kind: "terminal", Width: 80, Height: 24},
 		{UID: "diff-1", Kind: "diff"},
 		{UID: "term-collapsed", Kind: "terminal", Collapsed: true},
 	}
 	sizes := map[string][2]int{
-		"term-1": {120, 36},
-		"term-2": {100, 30},
+		"term-1":    {120, 36},
+		"term-keep": {80, 24},
+		"term-2":    {100, 30},
 	}
 
 	mgr.Sync(BuildSubs(client, visible1, sizes))
-	wantKeys1 := []string{"agent:agent-1", "events", "term:term-1"}
+	wantKeys1 := []string{"events", "term:term-1", "term:term-keep"}
 	if got := mgr.ActiveKeys(); !reflect.DeepEqual(got, wantKeys1) {
 		t.Fatalf("ActiveKeys = %v, want %v", got, wantKeys1)
 	}
 
-	// Wait for terminal and agent streams to start, then push data through them.
+	// Wait for terminal streams to start, then push data through them.
 	waitCond(t, time.Second, func() bool {
 		termPort.mu.Lock()
 		_, hasTerm := termPort.active["term-1"]
+		_, hasKeep := termPort.active["term-keep"]
 		termPort.mu.Unlock()
-		agentPort.mu.Lock()
-		_, hasAgent := agentPort.active["agent-1"]
-		agentPort.mu.Unlock()
-		return hasTerm && hasAgent
-	}, "initial term-1 and agent-1 streams")
+		return hasTerm && hasKeep
+	}, "initial term-1 and term-keep streams")
 
 	termPort.mu.Lock()
-	if len(termPort.reqs) != 1 || termPort.reqs[0].Width != 120 || termPort.reqs[0].Height != 36 || termPort.reqs[0].MaxFPS != DefaultTerminalMaxFPS {
-		t.Fatalf("unexpected TerminalStreamRequest: %+v", termPort.reqs)
+	var term1Req appport.TerminalStreamRequest
+	for _, r := range termPort.reqs {
+		if r.Target == "term-1" {
+			term1Req = r
+		}
+	}
+	if term1Req.Width != 120 || term1Req.Height != 36 || term1Req.MaxFPS != DefaultTerminalMaxFPS {
+		t.Fatalf("unexpected TerminalStreamRequest for term-1: %+v", term1Req)
 	}
 	term1Ch := termPort.active["term-1"]
 	term1Canceled := termPort.canceled["term-1"]
@@ -434,25 +404,13 @@ func TestBuildSubsDiffingVisibleVsHiddenPanes(t *testing.T) {
 		t.Fatalf("unexpected TerminalFrameMsg: %+v", frameMsg)
 	}
 
-	agentPort.mu.Lock()
-	agent1Ch := agentPort.active["agent-1"]
-	agentPort.mu.Unlock()
-	agent1Ch <- appport.AgentStreamEvent{Revision: 3, Kind: "delta", AppendText: "hello"}
-	agentMsg := waitMsg(t, msgs, time.Second, func(m runtime.Msg) bool {
-		_, ok := m.(AgentStreamMsg)
-		return ok
-	}).(AgentStreamMsg)
-	if agentMsg.PaneUID != "agent-1" || agentMsg.Event.AppendText != "hello" {
-		t.Fatalf("unexpected AgentStreamMsg: %+v", agentMsg)
-	}
-
-	// Diff visibility: hide term-1, keep agent-1, show term-2.
+	// Diff visibility: hide term-1, keep term-keep, show term-2.
 	visible2 := []appport.PaneInfo{
-		{UID: "agent-1", Kind: "agent"},
+		{UID: "term-keep", Kind: "terminal"},
 		{UID: "term-2", Kind: "terminal"},
 	}
 	mgr.Sync(BuildSubs(client, visible2, sizes))
-	wantKeys2 := []string{"agent:agent-1", "events", "term:term-2"}
+	wantKeys2 := []string{"events", "term:term-2", "term:term-keep"}
 	if got := mgr.ActiveKeys(); !reflect.DeepEqual(got, wantKeys2) {
 		t.Fatalf("ActiveKeys after diff = %v, want %v", got, wantKeys2)
 	}
@@ -464,12 +422,12 @@ func TestBuildSubsDiffingVisibleVsHiddenPanes(t *testing.T) {
 		t.Fatalf("hidden pane term-1 stream was not canceled")
 	}
 
-	// Unchanged agent-1 must NOT have been restarted.
-	agentPort.mu.Lock()
-	agentCalls := agentPort.calls["agent-1"]
-	agentPort.mu.Unlock()
-	if agentCalls != 1 {
-		t.Fatalf("expected agent-1 to stay running with 1 call, got %d", agentCalls)
+	// Unchanged term-keep must NOT have been restarted.
+	termPort.mu.Lock()
+	keepCalls := termPort.callCount["term-keep"]
+	termPort.mu.Unlock()
+	if keepCalls != 1 {
+		t.Fatalf("expected term-keep to stay running with 1 call, got %d", keepCalls)
 	}
 
 	// Newly visible term-2 must start.
@@ -988,76 +946,6 @@ func TestRefreshCmdAndLayoutSurfaceCommands(t *testing.T) {
 	lp.err = errors.New("split denied")
 	if res := ClosePaneCmd(client, "p1")(ctx).(ActionResultMsg); !errors.Is(res.Err, lp.err) {
 		t.Fatalf("expected propagated error, got %+v", res)
-	}
-}
-
-func TestAgentStreamRevisionTrackingAndResyncReset(t *testing.T) {
-	agentPort := newFakeAgentStreamPort()
-	client := appport.WorkbenchClient{AgentStream: agentPort}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	msgs := make(chan runtime.Msg, 32)
-	mgr := runtime.NewSubManager(ctx, func(_ context.Context, msg runtime.Msg) {
-		msgs <- msg
-	})
-	defer mgr.StopAll()
-
-	policy := ReconnectPolicy{BaseDelay: 5 * time.Millisecond, MaxDelay: 10 * time.Millisecond}
-	mgr.Sync(BuildSubsWithOptions(client, []appport.PaneInfo{
-		{UID: "ag-1", Kind: "agent"},
-	}, nil, StreamOptions{
-		Reconnect:      policy,
-		AgentRevisions: map[string]uint64{"ag-1": 2},
-	}))
-
-	waitCond(t, time.Second, func() bool {
-		agentPort.mu.Lock()
-		defer agentPort.mu.Unlock()
-		return agentPort.calls["ag-1"] == 1
-	}, "initial StreamAgent call")
-
-	agentPort.mu.Lock()
-	ch1 := agentPort.active["ag-1"]
-	agentPort.mu.Unlock()
-
-	ch1 <- appport.AgentStreamEvent{Revision: 6, Kind: "delta", AppendText: "hi"}
-	waitMsg(t, msgs, time.Second, func(m runtime.Msg) bool {
-		am, ok := m.(AgentStreamMsg)
-		return ok && am.Event.Revision == 6
-	})
-	// Drop stream -> must reconnect with sinceRevision=6.
-	close(ch1)
-
-	waitCond(t, time.Second, func() bool {
-		agentPort.mu.Lock()
-		defer agentPort.mu.Unlock()
-		return agentPort.calls["ag-1"] == 2
-	}, "second StreamAgent reconnect")
-
-	agentPort.mu.Lock()
-	ch2 := agentPort.active["ag-1"]
-	agentPort.mu.Unlock()
-
-	// Emit resync_required then drop -> next reconnect must reset sinceRevision to 0.
-	ch2 <- appport.AgentStreamEvent{Kind: "resync_required", ResyncRequired: true, ResyncReason: appport.ResyncReasonSeqGap}
-	waitMsg(t, msgs, time.Second, func(m runtime.Msg) bool {
-		am, ok := m.(AgentStreamMsg)
-		return ok && am.Event.ResyncRequired
-	})
-	close(ch2)
-
-	waitCond(t, time.Second, func() bool {
-		agentPort.mu.Lock()
-		defer agentPort.mu.Unlock()
-		return agentPort.calls["ag-1"] == 3
-	}, "third StreamAgent resync reconnect")
-
-	agentPort.mu.Lock()
-	revs := append([]uint64(nil), agentPort.sinceRevs["ag-1"]...)
-	agentPort.mu.Unlock()
-	if !reflect.DeepEqual(revs, []uint64{2, 6, 0}) {
-		t.Fatalf("StreamAgent sinceRevisions = %v, want [2 6 0]", revs)
 	}
 }
 

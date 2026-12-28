@@ -6,68 +6,21 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
-	"dodo/internal/agent/contract"
 	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
 	"dodo/internal/daemon"
 )
 
-// --- Config & Model Catalog Domain Operations ---
+// --- Config & Theme Domain Operations ---
 
-const redactedHeaderValue = "[REDACTED]"
+const redactedHeaderValue = config.RedactedHeaderValue
 
-func isSensitiveHeaderName(name string) bool {
-	low := strings.ToLower(strings.TrimSpace(name))
-	if low == "" {
-		return false
-	}
-	if low == "authorization" || low == "proxy-authorization" || low == "cookie" || low == "set-cookie" {
-		return true
-	}
-	return low == "key" || strings.HasSuffix(low, "_key") || strings.HasSuffix(low, "-key") ||
-		strings.Contains(low, "api-key") || strings.Contains(low, "apikey") ||
-		strings.Contains(low, "api_key") || strings.Contains(low, "password") ||
-		strings.Contains(low, "passwd") || strings.Contains(low, "credential") ||
-		strings.Contains(low, "private") || strings.Contains(low, "token") ||
-		strings.Contains(low, "secret") || strings.Contains(low, "auth")
-}
-
-func isPlaceholderHeaderValue(v string) bool {
-	t := strings.TrimSpace(v)
-	return (strings.HasPrefix(t, "${env:") && strings.HasSuffix(t, "}")) ||
-		(strings.HasPrefix(t, "${secret:") && strings.HasSuffix(t, "}"))
-}
-
-func redactProviderHeaders(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		if isSensitiveHeaderName(k) && strings.TrimSpace(v) != "" && !isPlaceholderHeaderValue(v) {
-			out[k] = redactedHeaderValue
-		} else {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-func reloadSecretsFromStore(cfgPath, backend string, fallbackProviders map[string]string, fallbackMCP map[string]config.BoundMCPSecret) (map[string]string, map[string]config.BoundMCPSecret) {
-	if strings.TrimSpace(cfgPath) == "" {
-		return fallbackProviders, fallbackMCP
-	}
-	config.InvalidateSecretStoreCache()
-	store, _ := config.OpenSecretStore(cfgPath, backend)
-	if bundle, _, err := store.Load(); err == nil {
-		return bundle.Providers, bundle.MCPSecrets
-	}
-	return fallbackProviders, fallbackMCP
+func redactHeaders(in map[string]string) map[string]string {
+	return config.RedactHeaders(in)
 }
 
 func notifySiblingDaemonsConfigChanged(cfgPath, excludeDaemonID string) {
@@ -121,77 +74,6 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		themes = append(themes, "auto")
 	}
 
-	if cfg.FilePath != "" && s.m != nil && s.m.Catalog() != nil {
-		s.m.Catalog().WarmMetadataCache(filepath.Dir(cfg.FilePath))
-	}
-
-	provIDs := config.SortedProviderIDs(cfg.NativeAgent.Providers)
-	providers := make([]appport.ProviderSummary, 0, len(provIDs))
-	models := make([]appport.ModelSummary, 0, len(provIDs)*2)
-	for _, pid := range provIDs {
-		p := cfg.NativeAgent.Providers[pid]
-		pModels := cfg.NativeAgent.ModelsForProvider(pid)
-		resolvedKey, keySrc := config.ResolveProviderAPIKey(pid, p, cfg.AgentSecrets)
-		hdrs := redactProviderHeaders(p.Headers)
-		providers = append(providers, appport.ProviderSummary{
-			ID:                pid,
-			Name:              p.EffectiveName(pid),
-			Kind:              p.Kind,
-			BaseURL:           p.BaseURL,
-			APIKeyEnv:         p.APIKeyEnv,
-			HasAPIKey:         strings.TrimSpace(resolvedKey) != "",
-			KeySource:         keySrc,
-			IsLocal:           config.ProviderIsLocal(p),
-			NeedsAPIKey:       config.ProviderNeedsAPIKey(p),
-			AllowInsecureHTTP: p.AllowInsecureHTTP,
-			TimeoutSec:        p.TimeoutSec,
-			ContextWindow:     p.ContextWindow,
-			MaxInputTokens:    p.MaxInputTokens,
-			MaxOutputTokens:   p.MaxOutputTokens,
-			Headers:           hdrs,
-			Disabled:          p.Disabled,
-			ModelCount:        len(pModels),
-		})
-		for _, mc := range pModels {
-			isDef := strings.EqualFold(pid, cfg.NativeAgent.DefaultProvider) &&
-				strings.EqualFold(mc.ID, cfg.NativeAgent.DefaultModel)
-			thinkMode := ""
-			if mc.SupportsThinking != nil {
-				if *mc.SupportsThinking {
-					thinkMode = "on"
-				} else {
-					thinkMode = "off"
-				}
-			}
-			var eff contract.ModelInfo
-			if s.m != nil && s.m.Catalog() != nil {
-				eff = s.m.Catalog().ResolveModelInfoFull(pid, mc.ID, p, cfg.NativeAgent.ContextWindow, cfg.NativeAgent.MaxInputTokens, cfg.NativeAgent.MaxOutputTokens)
-			} else {
-				eff = contract.ResolveModelInfoFull(pid, mc.ID, p, cfg.NativeAgent.ContextWindow, cfg.NativeAgent.MaxInputTokens, cfg.NativeAgent.MaxOutputTokens)
-			}
-			models = append(models, appport.ModelSummary{
-				ProviderID:                pid,
-				ModelID:                   mc.ID,
-				Name:                      mc.EffectiveName(),
-				ContextWindow:             mc.ContextWindow,
-				MaxInputTokens:            mc.MaxInputTokens,
-				MaxOutputTokens:           mc.MaxOutputTokens,
-				EffectiveContextWindow:    eff.ContextWindow,
-				EffectiveMaxInputTokens:   eff.EffectiveMaxInputTokens(),
-				EffectiveMaxOutputTokens:  eff.MaxOutputTokens,
-				SupportsThinking:          mc.SupportsThinking != nil && *mc.SupportsThinking,
-				EffectiveSupportsThinking: eff.SupportsThinking,
-				ThinkingMode:              thinkMode,
-				SupportsTools:             mc.SupportsTools == nil || *mc.SupportsTools,
-				InputPricePerMTok:         eff.InputPricePerMTok,
-				OutputPricePerMTok:        eff.OutputPricePerMTok,
-				MetadataSource:            eff.MetadataSource,
-				Disabled:                  mc.Disabled || p.Disabled,
-				IsDefault:                 isDef,
-			})
-		}
-	}
-
 	var themeOverrides map[string]string
 	if len(cfg.Theme.Overrides) > 0 {
 		themeOverrides = make(map[string]string, len(cfg.Theme.Overrides))
@@ -215,23 +97,14 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		maps.Copy(kb, cfg.Keybindings)
 	}
 	termInbox := cfg.TerminalNotificationsInbox == nil || *cfg.TerminalNotificationsInbox
-	secretBackend := strings.TrimSpace(cfg.SecretBackend)
-	if secretBackend == "" {
-		secretBackend = "file"
-	}
-
 	trusted, trustDirect, trustParent := workspaceTrustDetail(cfg.TrustedFolders, root)
+
 	return appport.ConfigSnapshot{
 		ConfigPath:                 cfg.FilePath,
 		ProjectConfigPath:          cfg.ProjectFilePath,
 		ConfigWatchError:           s.k.ConfigWatchError(),
 		UserName:                   cfg.EffectiveUserName(),
 		UserNameConfigured:         cfg.HasConfiguredUserName(),
-		DefaultAgent:               cfg.DefaultAgent,
-		DefaultProvider:            cfg.NativeAgent.DefaultProvider,
-		DefaultModel:               cfg.NativeAgent.DefaultModel,
-		DefaultMode:                cfg.NativeAgent.EffectiveMode(),
-		ReasoningEffort:            cfg.NativeAgent.ReasoningEffort,
 		ThemeName:                  cfg.Theme.Name,
 		ThemeMode:                  cfg.Theme.Mode,
 		ThemeDark:                  cfg.Theme.EffectiveDark(),
@@ -250,7 +123,6 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		TerminalScrollback:         cfg.TerminalScrollback,
 		SessionRestore:             cfg.SessionRestore,
 		ReviewDefaultViewMode:      cfg.AgentReview.EffectiveViewMode(),
-		SecretBackend:              secretBackend,
 		Shell:                      cfg.Shell,
 		ShellArgs:                  append([]string(nil), cfg.ShellArgs...),
 		WorkspaceRoot:              root,
@@ -263,8 +135,7 @@ func (s *WorkbenchDomainService) WorkbenchGetConfig(ctx context.Context) (apppor
 		Keybindings:                kb,
 		AvailableThemes:            themes,
 		ThemePresets:               presetSummaries,
-		Providers:                  providers,
-		Models:                     models,
+		Bot:                        s.buildBotConfigInfo(cfg),
 	}, nil
 }
 
@@ -278,7 +149,6 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 	cfg := s.k.Config()
 	root := s.k.Root()
 
-	// Single-setting reset to default path (e.g. "userName", "theme.accent", "shell").
 	if key := strings.TrimSpace(req.ResetSettingKey); key != "" {
 		if req.Persist && strings.TrimSpace(cfg.FilePath) != "" {
 			path := strings.Split(key, ".")
@@ -296,6 +166,7 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 
 	next := cfg
 	next.Theme = cfg.Theme.Clone()
+	next.Bot = cfg.Bot.Clone()
 
 	if req.UserName != nil {
 		if err := config.ValidateUserName(*req.UserName); err != nil {
@@ -316,7 +187,6 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 		if !ok {
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("unknown theme %q", name))
 		}
-		// Preserve user's auto pairs, transparent/opaque background choice, and fine-grained overrides.
 		prevDark, prevLight := next.Theme.Dark, next.Theme.Light
 		prevBG := next.Theme.Background
 		prevOverrides := next.Theme.Overrides
@@ -498,50 +368,16 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 		}
 		next.AgentReview.DefaultViewMode = vm
 	}
-	if req.SecretBackend != nil {
-		sb := strings.ToLower(strings.TrimSpace(*req.SecretBackend))
-		if sb != "" && sb != "file" && sb != "keychain" {
-			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "secretBackend must be file or keychain")
-		}
-		if sb == "keychain" {
-			if avail, detail := config.KeychainAvailable(); !avail {
-				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "keychain unavailable: "+detail)
-			}
-		}
-		next.SecretBackend = sb
-		next.AgentSecrets, next.AgentMCPSecrets = reloadSecretsFromStore(cfg.FilePath, sb, next.AgentSecrets, next.AgentMCPSecrets)
-	}
 	if req.Shell != nil {
 		next.Shell = strings.TrimSpace(*req.Shell)
 	}
 	if req.ShellArgs != nil {
 		next.ShellArgs = append([]string(nil), (*req.ShellArgs)...)
 	}
-	if req.DefaultProvider != nil {
-		pid := strings.TrimSpace(*req.DefaultProvider)
-		if pid != "" && len(cfg.NativeAgent.Providers) > 0 {
-			if _, ok := cfg.NativeAgent.Providers[pid]; !ok {
-				return appport.ConfigSnapshot{}, appport.NewError(appport.CodeNotFound, "provider not found: "+pid)
-			}
+	if req.Bot != nil {
+		if err := applyBotConfigPatch(&next.Bot, *req.Bot); err != nil {
+			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
-		next.NativeAgent.DefaultProvider = pid
-	}
-	if req.DefaultModel != nil {
-		next.NativeAgent.DefaultModel = strings.TrimSpace(*req.DefaultModel)
-	}
-	if req.DefaultMode != nil {
-		mode, ok := config.NormalizeAgentMode(*req.DefaultMode)
-		if !ok {
-			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid agent mode %q", *req.DefaultMode))
-		}
-		next.NativeAgent.DefaultMode = mode
-	}
-	if req.ReasoningEffort != nil {
-		eff, ok := config.NormalizeReasoningEffort(*req.ReasoningEffort)
-		if !ok {
-			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid reasoning effort %q", *req.ReasoningEffort))
-		}
-		next.NativeAgent.ReasoningEffort = eff
 	}
 	if req.TrustWorkspace != nil && root != "" {
 		cleanRoot := filepath.Clean(root)
@@ -579,6 +415,12 @@ func (s *WorkbenchDomainService) WorkbenchUpdateConfig(ctx context.Context, req 
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
 	}
+	if req.Bot != nil {
+		if err := s.applyBotAPIKeyUpdate(cfg.FilePath, *req.Bot, req.Persist); err != nil {
+			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+		}
+		next.BotAPIKey = s.storedBotAPIKey(cfg.FilePath)
+	}
 
 	s.k.UpdateConfig(next)
 	if req.Persist && strings.TrimSpace(cfg.FilePath) != "" {
@@ -606,11 +448,11 @@ func (s *WorkbenchDomainService) WorkbenchReloadConfig(ctx context.Context) (app
 		if err != nil {
 			return appport.ConfigSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 		}
+		s.clearMemBotAPIKeyOverride()
 		s.k.ReloadConfig(fresh)
 	} else {
 		s.k.ReloadConfig(cfg)
 	}
-	// ReloadConfig already emits config.updated via WorkspaceManager.updateConfig.
 	return s.WorkbenchGetConfig(ctx)
 }
 
@@ -659,6 +501,3 @@ func workspaceTrustDetail(trustedFolders []string, wsRoot string) (trusted, dire
 	}
 	return true, false, parent
 }
-
-var _ = os.Getenv
-var _ = slices.Clone[[]string]

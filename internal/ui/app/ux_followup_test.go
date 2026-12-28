@@ -25,8 +25,9 @@ func TestChromeDeDupNarrowSidebarDropdownAndSpaceButton(t *testing.T) {
 	snap.Version++
 	for i := range snap.Panes {
 		if snap.Panes[i].UID == "pn_agent" {
-			snap.Panes[i].AgentTurnActive = true
-			snap.Panes[i].AgentState = "thinking"
+			snap.Panes[i].ExternalAgent = "codex"
+			snap.Panes[i].ExternalState = "running"
+			snap.Panes[i].PendingPermissions = 0
 		}
 		if snap.Panes[i].UID == "pn_term" {
 			snap.Panes[i].ExternalAgent = "claude"
@@ -143,7 +144,7 @@ func TestStackedSidebarLayoutSectionsCollapseAddAndToggle(t *testing.T) {
 		t.Fatalf("expected default sidebarLayoutStacked, got %v", m.sidebarLayout)
 	}
 	view := h.ViewText()
-	for _, want := range []string{"▾ Spaces", "▾ Agents", "▾ Groups", "#arch", "Dodo Agent", "├─ 1:Code ▾"} {
+	for _, want := range []string{"▾ Spaces", "▾ Agents", "▾ Groups", "#arch", "claude", "├─ 1:Code ▾"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected stacked sidebar to display %q:\n%s", want, view)
 		}
@@ -329,13 +330,12 @@ func TestLiveRunningStatusDetectionAndEventRefresh(t *testing.T) {
 		}
 	}
 
-	// 2. Real-time AgentStreamMsg updates TopBar running & approval counts without waiting for snapshot refresh,
-	//    and never double-counts a permission-blocked agent as simultaneously running.
+	// 2. External CLI agent transitions update TopBar running & approval counts cleanly
+	//    and never double-count a permission-blocked agent as simultaneously running.
 	fb := newFakeBackend()
 	for i := range fb.snap.Panes {
 		fb.snap.Panes[i].PendingPermissions = 0
-		fb.snap.Panes[i].AgentTurnActive = false
-		fb.snap.Panes[i].AgentState = "idle"
+		fb.snap.Panes[i].ExternalState = "idle"
 	}
 	m, h, _ := newTestWorkbench(t, fb, nil)
 	h.Draw()
@@ -344,18 +344,14 @@ func TestLiveRunningStatusDetectionAndEventRefresh(t *testing.T) {
 		t.Fatalf("expected 0 perms and 0 running at idle rest, got perms=%d running=%d", perms, running)
 	}
 
-	// Turn starts via stream meta (State="thinking", TurnActive=true).
-	h.Send(store.AgentStreamMsg{
-		PaneUID: "pn_agent",
-		Event: appport.AgentStreamEvent{
-			PaneUID:  "pn_agent",
-			Revision: 2,
-			Kind:     "meta",
-			Meta:     &appport.AgentMetaDelta{TurnActive: true, State: "thinking"},
-		},
-	})
+	snap := m.Store().Snapshot
+	snap.Panes = append([]appport.PaneInfo(nil), snap.Panes...)
+	snap.Version++
+	snap.Panes[0].ExternalAgent = "claude"
+	snap.Panes[0].ExternalState = "running"
+	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snap})
 	if perms, running, _, _ := m.globalLiveCounts(); perms != 0 || running != 1 {
-		t.Fatalf("after turn start meta: got perms=%d running=%d, want 0, 1", perms, running)
+		t.Fatalf("after external agent start: got perms=%d running=%d, want 0, 1", perms, running)
 	}
 	h.Draw()
 	hasWorkingPill := false
@@ -365,9 +361,8 @@ func TestLiveRunningStatusDetectionAndEventRefresh(t *testing.T) {
 		}
 	}
 	if !hasWorkingPill {
-		t.Fatalf("expected topbar:working pill when agent turn starts via stream:\n%s", h.RowText(0))
+		t.Fatalf("expected topbar:working pill when external agent starts:\n%s", h.RowText(0))
 	}
-	// Sidebar pane row must mark running native agent even when AgentState=="thinking".
 	rows := m.buildSidebarRows()
 	foundRunningRow := false
 	for _, r := range rows {
@@ -376,49 +371,37 @@ func TestLiveRunningStatusDetectionAndEventRefresh(t *testing.T) {
 		}
 	}
 	if !foundRunningRow {
-		t.Fatalf("expected sidebar row for running native agent to have PaneState='running', got %+v", rows)
+		t.Fatalf("expected sidebar row for running external agent to have PaneState='running', got %+v", rows)
 	}
 
-	// Permission arrives while TurnActive is still true -> transitions cleanly from working -> approval (no double count).
-	h.Send(store.AgentStreamMsg{
-		PaneUID: "pn_agent",
-		Event: appport.AgentStreamEvent{
-			PaneUID:  "pn_agent",
-			Revision: 3,
-			Kind:     "permissions",
-			Permissions: []appport.PermissionItem{{
-				ID: "p1", ToolName: "execute", Title: "Run tests",
-			}},
-		},
-	})
+	// Permission arrives -> transitions cleanly from working -> approval (no double count).
+	snap2 := snap
+	snap2.Panes = append([]appport.PaneInfo(nil), snap.Panes...)
+	snap2.Version++
+	snap2.Panes[0].ExternalState = "permission"
+	snap2.Panes[0].PendingPermissions = 1
+	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snap2})
 	if perms, running, _, _ := m.globalLiveCounts(); perms != 1 || running != 0 {
 		t.Fatalf("while waiting on permission: got perms=%d running=%d, want 1, 0", perms, running)
 	}
 
 	// Permission resolved -> resumes working cleanly.
-	h.Send(store.AgentStreamMsg{
-		PaneUID: "pn_agent",
-		Event: appport.AgentStreamEvent{
-			PaneUID:     "pn_agent",
-			Revision:    4,
-			Kind:        "permissions",
-			Permissions: nil,
-		},
-	})
+	snap3 := snap2
+	snap3.Panes = append([]appport.PaneInfo(nil), snap2.Panes...)
+	snap3.Version++
+	snap3.Panes[0].ExternalState = "running"
+	snap3.Panes[0].PendingPermissions = 0
+	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snap3})
 	if perms, running, _, _ := m.globalLiveCounts(); perms != 0 || running != 1 {
 		t.Fatalf("after permission resolved: got perms=%d running=%d, want 0, 1", perms, running)
 	}
 
 	// Turn ends -> returns cleanly to 0 running.
-	h.Send(store.AgentStreamMsg{
-		PaneUID: "pn_agent",
-		Event: appport.AgentStreamEvent{
-			PaneUID:  "pn_agent",
-			Revision: 5,
-			Kind:     "meta",
-			Meta:     &appport.AgentMetaDelta{TurnActive: false, State: "ready"},
-		},
-	})
+	snap4 := snap3
+	snap4.Panes = append([]appport.PaneInfo(nil), snap3.Panes...)
+	snap4.Version++
+	snap4.Panes[0].ExternalState = "completed"
+	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snap4})
 	if perms, running, _, _ := m.globalLiveCounts(); perms != 0 || running != 0 {
 		t.Fatalf("after turn end: got perms=%d running=%d, want 0, 0", perms, running)
 	}
@@ -444,35 +427,12 @@ func TestReviewRegressionsStaleSnapshotScreenOSC99SidebarHoverAndOpsFilter(t *te
 	fb := newFakeBackend()
 	for i := range fb.snap.Panes {
 		fb.snap.Panes[i].PendingPermissions = 0
-		fb.snap.Panes[i].AgentTurnActive = false
-		fb.snap.Panes[i].AgentState = "idle"
+		fb.snap.Panes[i].ExternalState = "idle"
 	}
 	m, h, _ := newTestWorkbench(t, fb, nil)
 	h.Draw()
 
-	// 1. Live stream marks pn_agent TurnActive=true, then a stale in-flight snapshot (Seq=1 < minSeq)
-	//    arrives with TurnActive=false: must NOT flip back to idle or fire a false "Completed" alert!
-	staleSeq := m.store.NextRefreshSeq()
-	h.Send(store.AgentStreamMsg{
-		PaneUID: "pn_agent",
-		Event: appport.AgentStreamEvent{
-			PaneUID:  "pn_agent",
-			Revision: 5,
-			Kind:     "meta",
-			Meta:     &appport.AgentMetaDelta{TurnActive: true, State: "thinking"},
-		},
-	})
-	staleSnap := fb.snap
-	staleSnap.Version++
-	h.Send(store.WorkspaceSnapshotMsg{Seq: staleSeq, Snapshot: staleSnap})
-	if _, running, _, _ := m.globalLiveCounts(); running != 1 {
-		t.Fatalf("stale snapshot must not clobber live TurnActive=true, got running=%d", running)
-	}
-	if len(m.unreadDone) != 0 {
-		t.Fatalf("stale snapshot must not fire false Completed alert, got %+v", m.unreadDone)
-	}
-
-	// 2. GNU screen passthrough for Kitty OSC 99 must use BEL (\x07), never ESC\ inside DCS.
+	// 1. GNU screen passthrough for Kitty OSC 99 must use BEL (\x07), never ESC\ inside DCS.
 	t.Setenv("TMUX", "")
 	t.Setenv("STY", "12345.pts-0.host")
 	t.Setenv("KITTY_WINDOW_ID", "1")

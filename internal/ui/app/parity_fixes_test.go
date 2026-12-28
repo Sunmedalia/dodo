@@ -48,7 +48,9 @@ func TestKeybindingsLegacyAliasesLeafOverridesCanonicalizationAndWarnings(t *tes
 		"app.hooks":                 "open_hooks",
 		"project.prev":              "project_prev",
 		"project.next":              "project_next",
-		"agent.toggle_thinking":     "toggle_thinking",
+		"app.bot":                   "open_bot",
+		"pane.agent":                "unbind",
+		"agent.toggle_thinking":     "unbind",
 		"agent.jumpPermission":      "jump_permission",
 		"workspace.3":               "switch_workspace_3",
 		"tab.5":                     "switch_tab_5",
@@ -114,11 +116,11 @@ func TestThreeStatePaneToggleHidesOpenAndRestoresCollapsed(t *testing.T) {
 	m, h, _ := newTestWorkbench(t, fb, nil)
 	ctx := context.Background()
 
-	// Focused on pn_agent (in a 2-pane tab with pn_term): ^B a hides pn_agent instead of no-op!
-	sendPrefix(h, tcell.KeyRune, 'a', tcell.ModNone)
+	// Focused on pn_agent (a terminal pane in a 2-pane tab with pn_term): ^B t hides it instead of no-op!
+	sendPrefix(h, tcell.KeyRune, 't', tcell.ModNone)
 	h.DrainCmds(ctx)
 	if len(fb.hides) != 1 || fb.hides[0] != "pn_agent" {
-		t.Fatalf("expected ^B a on focused agent pane to hide it, hides=%v", fb.hides)
+		t.Fatalf("expected ^B t on focused terminal pane to hide it, hides=%v", fb.hides)
 	}
 
 	// ^B f when a collapsed files pane exists restores it via ShowPaneCmd instead of splitting a duplicate!
@@ -147,11 +149,12 @@ func TestThreeStatePaneToggleHidesOpenAndRestoresCollapsed(t *testing.T) {
 
 func TestShellSelectionDeferredClickViewportClippingAndExemptHits(t *testing.T) {
 	fb := newFakeBackend()
+	fb.snap.Panes[0].Kind = "group"
 	m, h, recs := newTestWorkbench(t, fb, nil)
 	h.Draw()
 
 	agentRect := m.paneRects["pn_agent"]
-	// Inject a CodeView :line button and an agent:toggle: header plus a composer area inside pn_agent.
+	// Inject a CodeView :line button and an agent:toggle: header plus a composer area inside pn_agent (group pane).
 	m.hits.Add(render.HitTarget{
 		Rect:   layout.Rect{X: agentRect.X, Y: agentRect.Y + 1, W: agentRect.W, H: 1},
 		Kind:   render.HitButton,
@@ -167,7 +170,7 @@ func TestShellSelectionDeferredClickViewportClippingAndExemptHits(t *testing.T) 
 	m.hits.Add(render.HitTarget{
 		Rect:   layout.Rect{X: agentRect.X, Y: agentRect.Y + agentRect.H - 2, W: agentRect.W, H: 2},
 		Kind:   render.HitPane,
-		ID:     "agent-composer:pn_agent",
+		ID:     "group-composer:pn_agent",
 		ZIndex: 6,
 	})
 
@@ -178,7 +181,7 @@ func TestShellSelectionDeferredClickViewportClippingAndExemptHits(t *testing.T) 
 		t.Fatal("agent:toggle: hit target must be exempt from blocking shell drag-selection")
 	}
 
-	// Viewport clipping excludes composer rows at bottom of agent pane.
+	// Viewport clipping excludes composer rows at bottom of group pane.
 	vp := m.selectionViewportRect("pn_agent", agentRect.Y+1)
 	if vp.Y+vp.H > agentRect.Y+agentRect.H-2 {
 		t.Fatalf("expected viewport clipped above composer, got vp=%+v agentRect=%+v", vp, agentRect)
@@ -201,7 +204,8 @@ func TestTerminalLockGatingLiteralPrefixAndSyntheticKey(t *testing.T) {
 	fb := newFakeBackend()
 	m, h, recs := newTestWorkbench(t, fb, nil)
 
-	// Focused on pn_agent (non-terminal): ^B G refuses to lock.
+	// Focused on pn_files (non-terminal): ^B G refuses to lock.
+	m.store.FocusPane("pn_files")
 	sendPrefix(h, tcell.KeyRune, 'G', tcell.ModShift)
 	if m.termLocked {
 		t.Fatal("Terminal Lock must not engage when focused pane is not a terminal")
@@ -459,11 +463,12 @@ func TestCrossDomainFixesAgentConfigThemeDedupInboxGroupFormAndTerminalNotify(t 
 		t.Fatalf("expected Config pane to receive section:hooks, got %+v", cfgRec)
 	}
 
-	// 2. HostAction open_agent_config dispatches open_agent_config:<tab> to Agent pane.
-	m.handlePaneHostAction(pane.HostAction{Kind: "open_agent_config", Target: "mcp"})
-	if agRec := recs["pn_agent"]; agRec == nil || len(agRec.actions) == 0 || agRec.actions[len(agRec.actions)-1] != "open_agent_config:mcp" {
-		t.Fatalf("expected Agent pane to receive open_agent_config:mcp, got %+v", agRec)
+	// 2. HostAction open_bot opens the Dodo Bot modal overlay.
+	m.handlePaneHostAction(pane.HostAction{Kind: "open_bot"})
+	if m.ActiveOverlay() != "bot" {
+		t.Fatalf("expected open_bot HostAction to open bot overlay, got %q", m.ActiveOverlay())
 	}
+	m.closeOverlay()
 
 	// 3. ctx.ApplyTheme from Config pane is the single themeName persistence path.
 	var themeCmds []runtime.Cmd

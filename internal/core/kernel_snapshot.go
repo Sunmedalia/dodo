@@ -489,20 +489,6 @@ func (k *Kernel) paneInfoRLocked(ws *Workspace, p *Pane, withMetaSnap bool) Kern
 		Worktree:       ws.IsWorktree,
 	}
 	switch p.Kind {
-	case PaneAgent:
-		if p.Agent != nil {
-			snap := p.Agent.Snapshot()
-			info.Title = snap.AgentName
-			info.AgentID = snap.AgentID
-			info.AgentState = snap.State
-			info.AgentTurnActive = snap.TurnActive
-			info.PendingPermissions = len(snap.Permissions)
-			info.FeedSeq = p.Agent.Revision()
-			idle := !snap.TurnActive
-			info.Idle = &idle
-		} else {
-			info.Title = "agent"
-		}
 	case PaneTerminal:
 		info.ActiveTermTab, info.TermTabs = terminalTabsSnapshotRLocked(p)
 		if t := p.ActiveTerminal(); t != nil {
@@ -620,14 +606,6 @@ func (k *Kernel) paneInfoRLocked(ws *Workspace, p *Pane, withMetaSnap bool) Kern
 		info.Title = "Group"
 		info.GroupID = p.GroupID
 	}
-	if p.Kind == PaneAgent && info.PendingPermissions > 0 {
-		if blocked, src, kind, summary, _, _ := paneBlockStatus(p); blocked {
-			info.Blocked = true
-			info.BlockSource = src
-			info.BlockKind = kind
-			info.BlockSummary = summary
-		}
-	}
 	if ct := strings.TrimSpace(p.CustomTitle); ct != "" {
 		info.Title = ct
 	}
@@ -660,17 +638,6 @@ func kernelComputeUnifiedPaneState(info KernelPaneInfo) string {
 			return "idle"
 		}
 		return "busy"
-	case PaneAgent:
-		if info.AgentTurnActive {
-			return "running"
-		}
-		if info.Blocked || info.PendingPermissions > 0 {
-			return "blocked"
-		}
-		if info.AgentState != "" {
-			return info.AgentState
-		}
-		return "idle"
 	default:
 		return ""
 	}

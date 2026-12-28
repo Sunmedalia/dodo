@@ -167,13 +167,12 @@ func (m *WorkspaceManager) ReloadConfigWithTerminalColors(cfg config.Config, tc 
 	m.updateConfig(cfg, true, &tc)
 }
 
-func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile bool, explicitTC *TerminalThemeColors) {
+func (m *WorkspaceManager) updateConfig(cfg config.Config, forceEmitEvent bool, explicitTC *TerminalThemeColors) {
 	if m.backend != nil {
 		if r := m.backend.ToolResolver(); r != nil {
 			r.Configure(cfg.ToolResolverConfig(m.skipTermPTY))
 		}
 	}
-	var agents []*AgentController
 	m.mu.Lock()
 	m.configWatchError = ""
 	scrollbackChanged := cfg.TerminalScrollback > 0 && cfg.TerminalScrollback != m.cfg.TerminalScrollback
@@ -204,9 +203,6 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 	}
 	for _, ws := range m.workspaces {
 		for _, p := range ws.Panes {
-			if p.Agent != nil {
-				agents = append(agents, p.Agent)
-			}
 			if !syncTerminals && !scrollbackChanged {
 				continue
 			}
@@ -230,15 +226,8 @@ func (m *WorkspaceManager) updateConfig(cfg config.Config, forceMCPReconcile boo
 		}
 	}
 	m.mu.Unlock()
-	for _, ag := range agents {
-		if forceMCPReconcile {
-			ag.ReloadConfig(cfg)
-		} else {
-			ag.UpdateConfig(cfg)
-		}
-	}
 	m.emitChange()
-	if forceMCPReconcile {
+	if forceEmitEvent {
 		m.publishEvent(events.Event{Type: "config.updated", Detail: "reloaded"})
 	}
 }

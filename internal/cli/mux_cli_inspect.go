@@ -20,7 +20,7 @@ func muxCmdList(g muxGlobalOpts, args []string, env muxCLIEnv, view string) (int
 	var listDaemonsOnly bool
 	fs.StringVar(&wsFilter, "w", "", "filter by workspace (e.g. w1, title, or branch)")
 	fs.StringVar(&wsFilter, "workspace", "", "filter by workspace (e.g. w1, title, or branch)")
-	fs.StringVar(&kindFilter, "kind", "", "filter by pane kind (terminal|agent|code|review)")
+	fs.StringVar(&kindFilter, "kind", "", "filter by pane kind (terminal|files|diff|group|inbox|config)")
 	fs.BoolVar(&listDaemonsOnly, "daemons", false, "list running daemons instead of panes")
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return 1, err

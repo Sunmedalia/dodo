@@ -3,11 +3,9 @@ package inboxsvc
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
-	"dodo/internal/agentport"
 	"dodo/internal/appport"
 	"dodo/internal/core/events"
 	"dodo/internal/core/layout"
@@ -557,134 +555,4 @@ func (s *InboxService) SweepDeadPanes() int {
 		s.emitChange()
 	}
 	return n
-}
-
-// HandleAgentTool executes a built-in native agent's Inbox tool request through
-// the exact same delivery, ack, event-publishing, and change-notification path
-// used by CLI RPC and TUI.
-func (s *InboxService) HandleAgentTool(_ context.Context, wsID, paneID int, agentName string, req agentport.InboxRequest) (string, error) {
-	if s == nil || s.store == nil {
-		return "", fmt.Errorf("shared inbox is unavailable")
-	}
-	reader := inbox.NormalizeRecipient(agentName)
-	if reader == "" {
-		reader = "dodo"
-	}
-	var aliases []string
-	if s.locator != nil {
-		_, aliases = s.locator.PaneAliases(wsID, paneID)
-	}
-	switch req.Action {
-	case "send":
-		title, body, kind, err := inbox.PrepareToolSend(req.Title, req.Message, req.Kind)
-		if err != nil {
-			return "", err
-		}
-		saved, err := s.PostErr(inbox.Message{
-			WorkspaceID:    wsID,
-			PaneID:         paneID,
-			ReplyTo:        req.ReplyTo,
-			ReplyToCode:    strings.TrimSpace(req.ReplyToRef),
-			Supersedes:     req.Supersedes,
-			SupersedesCode: strings.TrimSpace(req.SupersedesRef),
-			From:           reader,
-			To:             req.To,
-			Kind:           kind,
-			Title:          title,
-			Body:           body,
-		})
-		if err != nil {
-			if saved.ID != 0 {
-				return err.Error(), nil
-			}
-			return "", err
-		}
-		return fmt.Sprintf("Posted inbox %s (%s -> %s): %s", saved.DisplayID(), saved.From, saved.To, saved.Summary()), nil
-
-	case "ack":
-		ids, upToID, err := inbox.ResolveToolTargets(s, req.IDs, req.IDRefs, req.UpToID, req.UpToRef, req.MessageID, req.MessageRef)
-		if err != nil {
-			return "", err
-		}
-		n, err := s.SetReadWithEvents(inbox.ReadChange{
-			Reader:      reader,
-			Aliases:     aliases,
-			WorkspaceID: wsID,
-			UpTo:        upToID,
-			IDs:         ids,
-		}, true)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Marked %d message(s) read for %s (%d remaining unread)", n, reader, s.UnreadCount(reader, wsID)), nil
-
-	case "unack":
-		ids, _, err := inbox.ResolveToolTargets(s, req.IDs, req.IDRefs, 0, "", req.MessageID, req.MessageRef)
-		if err != nil {
-			return "", err
-		}
-		if len(ids) == 0 {
-			return "", fmt.Errorf("Inbox unack requires ids or message_id")
-		}
-		n, err := s.SetReadWithEvents(inbox.ReadChange{
-			Reader:      reader,
-			Aliases:     aliases,
-			WorkspaceID: wsID,
-			IDs:         ids,
-			Unread:      true,
-		}, false)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Marked %d message(s) unread for %s (%d unread)", n, reader, s.UnreadCount(reader, wsID)), nil
-
-	case "delete":
-		ids, _, err := inbox.ResolveToolTargets(s, req.IDs, req.IDRefs, 0, "", req.MessageID, req.MessageRef)
-		if err != nil {
-			return "", err
-		}
-		if len(ids) == 0 {
-			return "", fmt.Errorf("Inbox delete requires ids or message_id")
-		}
-		n, err := s.DeleteErr(ids)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Deleted %d inbox message(s)", n), nil
-
-	case "list":
-		f, normReader, err := inbox.BuildToolListFilter(s, inbox.ToolListParams{
-			Reader:            reader,
-			Aliases:           aliases,
-			WorkspaceID:       wsID,
-			AllWorkspaces:     req.AllWorkspaces,
-			To:                req.To,
-			Kind:              req.Kind,
-			UnreadOnly:        req.UnreadOnly,
-			IncludeBroadcasts: req.IncludeBroadcasts,
-			IncludeSuperseded: req.IncludeSuperseded,
-			SinceID:           req.SinceID,
-			SinceRef:          req.SinceRef,
-			Limit:             req.Limit,
-		})
-		if err != nil {
-			return "", err
-		}
-		msgs, total, truncated := s.ListWithMeta(f)
-		return inbox.FormatToolList(normReader, msgs, total, truncated), nil
-
-	case "get":
-		id, err := inbox.ResolveToolGetID(s, req.MessageID, req.MessageRef, req.IDs, req.IDRefs)
-		if err != nil {
-			return "", err
-		}
-		m, ok := s.Get(id)
-		if !ok {
-			return "", fmt.Errorf("inbox message %s not found", inbox.FormatMessageID(id))
-		}
-		return inbox.FormatToolMessage(m), nil
-
-	default:
-		return "", fmt.Errorf("unknown Inbox action %q (expected list|get|send|ack|unack|delete)", req.Action)
-	}
 }

@@ -408,13 +408,6 @@ func TestGroupClearResetsSpawnedPanesAndStopSendsEscape(t *testing.T) {
 	attachedPane.SetExternalAgent(&ExternalAgentStatus{Agent: "claude", State: "idle", UpdatedAt: time.Now(), SessionID: "s-claude"})
 	m.Groups().Dispatcher().BindTerminal(attachedMem.ID, grouporch.TerminalBinding{UID: attachedPane.UID, Session: attachedSess})
 
-	// Spawned Native Agent pane.
-	nativePane, _ := m.Layouts().newTabIn(wsID, PaneAgent, false, terminalSpawnOpts{})
-	nativePane.Agent.AppendSystem("old native message")
-	if _, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "dodo1", AgentID: config.NativeAgentID, Source: group.SourceSpawned, PaneUID: nativePane.UID}, false); err != nil {
-		t.Fatal(err)
-	}
-
 	// Post a message and verify ClearGroup resets spawned panes but not attached panes.
 	post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@codex1 test working"})
 	if err != nil {
@@ -427,14 +420,11 @@ func TestGroupClearResetsSpawnedPanesAndStopSendsEscape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resetN != 2 {
-		t.Fatalf("expected 2 spawned members reset (codex + native), got %d", resetN)
+	if resetN != 1 {
+		t.Fatalf("expected 1 spawned member reset (codex), got %d", resetN)
 	}
 	if msgs, _ := e.Store().ListMessages(g.ID, 0, 10); len(msgs) != 0 {
 		t.Fatalf("expected group history cleared, got %d", len(msgs))
-	}
-	if snap := nativePane.Agent.Snapshot(); len(snap.Items) != 0 {
-		t.Fatalf("expected native agent cleared, got %d items", len(snap.Items))
 	}
 	if out := codexBackend.String(); !strings.Contains(out, "\x1b\x1b[200~/new") && !strings.Contains(out, "\x1b/") && !hasStandaloneEsc(out) {
 		t.Fatalf("expected standalone Esc (from Stop) and /new (from ClearGroup) sent to codex, got %q", out)
@@ -628,21 +618,6 @@ func TestGroupCodexStopClearCompactAndRestoreOwner(t *testing.T) {
 	}
 	if m.Groups().GroupSessionOwnerID(attachedPane.ID) != "" {
 		t.Fatalf("expected attached pane OwnerGroupID to stay empty, got %q", m.Groups().GroupSessionOwnerID(attachedPane.ID))
-	}
-
-	// Verify manual AgentController.Clear() invalidates native member digest.
-	nativePane, _ := m.Layouts().newTabIn(wsID, PaneAgent, false, terminalSpawnOpts{})
-	nativeMem, err := e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "nat", AgentID: config.NativeAgentID, Source: group.SourceSpawned, PaneUID: nativePane.UID}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	grouporch.BindGroupSession(e.Store(), d, nativeMem, nativePane.UID, paneKindToGroupOrch(nativePane.Kind), nativePane.Agent)
-	d.RecordSettledSession(g.ID, nativeMem.ID, nativePane.UID, "ns", "nd")
-	if err := nativePane.Agent.Clear(); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := d.SessionDigest(nativeMem.ID, nativePane.UID); ok {
-		t.Fatal("expected manual native Agent.Clear() to invalidate session digest")
 	}
 
 	// Verify parseMarkedGroupReply handles collapsed prompt echoes and wrapped closing tags.

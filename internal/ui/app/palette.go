@@ -13,11 +13,9 @@ import (
 
 func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 	items := []kit.PickerItem{
+		{ID: "open_bot", Title: "Dodo Bot (Framework Operator)", Category: "Bot", CategoryTone: kit.ToneAccent, Shortcut: "Alt+B", Keywords: "bot dodo assistant operator mux orchestration group inbox"},
 		{ID: "split_right_terminal", Title: "Split Right (Terminal)", Category: "Split", CategoryTone: kit.ToneSuccess, Shortcut: "^B %", Keywords: "horizontal vertical pane shell"},
-		{ID: "split_right_agent", Title: "Split Right (Agent)", Category: "Split", CategoryTone: kit.ToneAccent, Shortcut: "^B V", Keywords: "ai chat pane"},
 		{ID: "split_down_terminal", Title: "Split Down (Terminal)", Category: "Split", CategoryTone: kit.ToneSuccess, Shortcut: "^B \"", Keywords: "horizontal shell pane"},
-		{ID: "split_down_agent", Title: "Split Down (Agent)", Category: "Split", CategoryTone: kit.ToneAccent, Shortcut: "^B S", Keywords: "ai chat pane"},
-		{ID: "pane_agent", Title: "Focus or Split Agent Pane", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B a", Keywords: "new agent ai"},
 		{ID: "pane_terminal", Title: "Focus or Split Terminal Pane", Category: "Pane", CategoryTone: kit.ToneSuccess, Shortcut: "^B t", Keywords: "new terminal shell"},
 		{ID: "pane_files", Title: "Focus or Split Files Pane", Category: "Pane", CategoryTone: kit.ToneInfo, Shortcut: "^B f", Keywords: "new files tree viewer"},
 		{ID: "pane_diff", Title: "Focus or Split Diff & Git Review Pane", Category: "Pane", CategoryTone: kit.ToneWarning, Shortcut: "^B g", Keywords: "new review diff git"},
@@ -36,14 +34,8 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 		{ID: "pane_group", Title: "Open or Focus Group Chat Tab", Category: "Pane", CategoryTone: kit.ToneAccent, Shortcut: "^B M", Keywords: "group room discuss"},
 		{ID: "pane_config", Title: "Open or Focus Settings / Config Tab", Category: "Pane", CategoryTone: kit.ToneNeutral, Shortcut: "^B C", Keywords: "settings config preferences theme"},
 		{ID: "open_hooks", Title: "Settings: External Agent Hooks", Category: "Config", CategoryTone: kit.ToneInfo, Keywords: "hooks claude codex gemini external cli"},
+		{ID: "open_bot_settings", Title: "Settings: Dodo Bot LLM Config", Category: "Bot", CategoryTone: kit.ToneAccent, Keywords: "bot settings config model api key protocol"},
 		{ID: "reload_config", Title: "Reload Configuration", Category: "Config", CategoryTone: kit.ToneInfo, Keywords: "config reload refresh settings keybindings theme"},
-		{ID: "agent_cfg:providers", Title: "Agent Config: Providers", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config providers anthropic openai gemini ollama"},
-		{ID: "agent_cfg:models", Title: "Agent Config: Models", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config models llm catalog"},
-		{ID: "agent_cfg:apikeys", Title: "Agent Config: API Keys", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config api keys credentials"},
-		{ID: "agent_cfg:mcp", Title: "Agent Config: MCP Servers", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config mcp model context protocol tools"},
-		{ID: "agent_cfg:skills", Title: "Agent Config: Skills", Category: "Agent", CategoryTone: kit.ToneAccent, Keywords: "agent config skills prompts"},
-		{ID: "agent_cfg:safety", Title: "Agent Config: Safety & Permissions", Category: "Agent", CategoryTone: kit.ToneWarning, Keywords: "agent config safety permissions sandbox"},
-		{ID: "toggle_thinking", Title: "Agent: Toggle Thinking Display", Category: "Agent", CategoryTone: kit.ToneInfo, Keywords: "thinking reasoning collapse expand"},
 		{ID: "toggle_mouse_capture", Title: "Toggle Mouse Capture", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "mouse capture native selection setting"},
 		{ID: "toggle_sidebar_show_panes", Title: "Toggle Sidebar Show Panes", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "sidebar tree panes setting"},
 		{ID: "toggle_sidebar_layout", Title: "Toggle Sidebar Layout (stacked/tabs)", Category: "Config", CategoryTone: kit.ToneNeutral, Keywords: "sidebar layout stacked tabs sections spaces agents groups"},
@@ -137,23 +129,18 @@ func (m *WorkbenchModel) commandPaletteItems() []kit.PickerItem {
 }
 
 func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
-	if tab, ok := strings.CutPrefix(id, "agent_cfg:"); ok {
-		return m.openAgentConfigTab(tab)
-	}
 	if scName, ok := strings.CutPrefix(id, "script:"); ok && scName != "" {
 		return m.runPaletteScript(scName)
 	}
 	switch id {
+	case "open_bot":
+		return m.openBotModal()
+	case "open_bot_settings":
+		return m.openSettingsSection("bot")
 	case "split_right_terminal":
 		return m.splitFocused("right", "terminal")
-	case "split_right_agent":
-		return m.splitFocused("right", "agent")
 	case "split_down_terminal":
 		return m.splitFocused("down", "terminal")
-	case "split_down_agent":
-		return m.splitFocused("down", "agent")
-	case "pane_agent":
-		return m.togglePaneKind("agent")
 	case "pane_terminal":
 		return m.togglePaneKind("terminal")
 	case "pane_files":
@@ -170,8 +157,6 @@ func (m *WorkbenchModel) executePaletteAction(id string) runtime.Cmd {
 		return m.openSettingsSection("hooks")
 	case "reload_config":
 		return m.reloadConfigAction()
-	case "toggle_thinking":
-		return m.dispatchFocusAction(pane.FocusActionMsg{Action: "toggle_thinking"})
 	case "toggle_mouse_capture":
 		return m.toggleMouseCaptureSetting()
 	case "toggle_sidebar_show_panes":

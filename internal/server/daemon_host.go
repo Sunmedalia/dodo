@@ -49,6 +49,12 @@ func (a *managerWorkbenchAdapter) HandleSubscribeRPC(ctx context.Context, payloa
 	return a.disp.HandleSubscribeRPC(ctx, payload, emit)
 }
 
+func (a *managerWorkbenchAdapter) CloseDispatcher() {
+	if a != nil && a.disp != nil {
+		a.disp.Close()
+	}
+}
+
 var _ ManagedWorkbench = (*managerWorkbenchAdapter)(nil)
 
 // ConfigReloader abstracts loading and watching layered configuration files.
@@ -218,6 +224,16 @@ func NewDaemonHost(opts DaemonHostOptions) *DaemonHost {
 		quitCh:           make(chan struct{}),
 		termSignals:      opts.TermSignals,
 		ui:               opts.UI,
+	}
+}
+
+// Close cancels background control-plane services (such as Dodo Bot turns) owned by h.
+func (h *DaemonHost) Close() {
+	if h == nil || h.wb == nil {
+		return
+	}
+	if closer, ok := h.wb.(interface{ CloseDispatcher() }); ok {
+		closer.CloseDispatcher()
 	}
 }
 
@@ -638,6 +654,9 @@ func (h *DaemonHost) RunHeadless(ctx context.Context) (retErr error) {
 	h.InstallHandlers()
 	h.StartSessionAutoSave()
 	defer func() {
+		if closer, ok := h.wb.(interface{ CloseDispatcher() }); ok {
+			closer.CloseDispatcher()
+		}
 		if bs, ok := h.srv.(interface{ BeginShutdown() }); ok {
 			bs.BeginShutdown()
 		}

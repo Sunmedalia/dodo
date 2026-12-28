@@ -167,23 +167,27 @@ func TestKernelIdentityConfigEventsAndEnv(t *testing.T) {
 	if saved.Load() == 0 {
 		t.Fatal("expected NewSessionAutoSaverWithCallback to invoke saveFn on flush")
 	}
-	permItem := PermissionToAppPort(1, rp.PaneID, &PendingPermission{ID: "perm-1", Title: "Allow shell"})
-	if permItem.ID != "perm-1" || permItem.WorkspaceID != 1 || permItem.PaneID != rp.PaneID {
-		t.Fatalf("unexpected PermissionToAppPort: %+v", permItem)
-	}
 }
 
 func TestKernelTargetResolution(t *testing.T) {
 	t.Parallel()
 	_, k := newKernelTestManager(t)
 
-	agentPane, err := k.ResolvePaneTarget("")
+	firstPane, err := k.ResolvePaneTarget("")
 	if err != nil {
 		t.Fatalf("ResolvePaneTarget active: %v", err)
 	}
+	filesInfo, err := k.SplitPane(KernelSplitOptions{
+		Target: firstPane.StableTarget(),
+		Axis:   SplitHorizontal,
+		Kind:   PaneFiles,
+	})
+	if err != nil {
+		t.Fatalf("SplitPane files: %v", err)
+	}
 	termInfo, err := k.SplitPane(KernelSplitOptions{
-		Target:   agentPane.StableTarget(),
-		Axis:     SplitHorizontal,
+		Target:   filesInfo.UID,
+		Axis:     SplitVertical,
 		Kind:     PaneTerminal,
 		TermOpts: KernelTerminalSpawnOpts{Title: "build-shell"},
 	})
@@ -201,15 +205,15 @@ func TestKernelTargetResolution(t *testing.T) {
 		{"active", termInfo.PaneID},
 		{termInfo.UID, termInfo.PaneID},
 		{termInfo.Ref, termInfo.PaneID},
-		{"uid:" + agentPane.PaneUID, agentPane.PaneID},
-		{"ref:" + agentPane.PaneRef, agentPane.PaneID},
-		{"last", agentPane.PaneID},
-		{"next", agentPane.PaneID},
-		{"prev", agentPane.PaneID},
-		{"kind:agent", agentPane.PaneID},
-		{"kind:terminal", termInfo.PaneID},
+		{"uid:" + firstPane.PaneUID, firstPane.PaneID},
+		{"ref:" + firstPane.PaneRef, firstPane.PaneID},
+		{"last", filesInfo.PaneID},
+		{"next", firstPane.PaneID},
+		{"prev", filesInfo.PaneID},
+		{"kind:files", filesInfo.PaneID},
+		{"kind:terminal", firstPane.PaneID},
 		{"title:build-shell", termInfo.PaneID},
-		{"w1:term", termInfo.PaneID},
+		{"w1:term", firstPane.PaneID},
 		{"w1:build-shell", termInfo.PaneID},
 	}
 	for _, tc := range cases {
@@ -247,8 +251,8 @@ func TestKernelTargetResolution(t *testing.T) {
 	}
 
 	// ResolvePaneForIO and ResolveExecEnv.
-	ioPane, err := k.ResolvePaneForIO(agentPane.StableTarget())
-	if err != nil || ioPane.Agent == nil || ioPane.Pane.PaneID != agentPane.PaneID {
+	ioPane, err := k.ResolvePaneForIO(termInfo.UID)
+	if err != nil || ioPane.Pane.PaneID != termInfo.PaneID || ioPane.Pane.Kind != PaneTerminal {
 		t.Fatalf("ResolvePaneForIO failed: ioPane=%+v err=%v", ioPane, err)
 	}
 	execEnv, err := k.ResolveExecEnv(termInfo.Ref)
@@ -282,7 +286,7 @@ func TestKernelSnapshotsCaptureAndLayoutDump(t *testing.T) {
 		t.Fatalf("unexpected SnapshotWorkspaces: %+v", list)
 	}
 	onlyTerms := k.SnapshotWorkspaces("w1", PaneTerminal)
-	if len(onlyTerms.Workspaces) != 1 || len(onlyTerms.Workspaces[0].Panes) != 1 || onlyTerms.Workspaces[0].Panes[0].PaneID != term.PaneID {
+	if len(onlyTerms.Workspaces) != 1 || len(onlyTerms.Workspaces[0].Panes) != 2 {
 		t.Fatalf("unexpected kind-filtered snapshot: %+v", onlyTerms)
 	}
 	wsInfo, err := k.SnapshotWorkspaceByID(1)
@@ -302,20 +306,14 @@ func TestKernelSnapshotsCaptureAndLayoutDump(t *testing.T) {
 		t.Fatalf("SnapshotTabByID failed: tab=%+v pane=%+v err=%v", tabSnap, paneSnap, err)
 	}
 
-	// CapturePane across pane kinds + SinceSeq fast path.
-	agCap, err := k.CapturePane(KernelCaptureRequest{Target: "kind:agent"})
-	if err != nil || agCap.AgentSnapshot == nil {
-		t.Fatalf("CapturePane agent failed: cap=%+v err=%v", agCap, err)
+	// CapturePane across pane kinds.
+	termCap, err := k.CapturePane(KernelCaptureRequest{Target: term.UID})
+	if err != nil || termCap.Info.Kind != PaneTerminal {
+		t.Fatalf("CapturePane terminal failed: cap=%+v err=%v", termCap, err)
 	}
 	cfgCap, err := k.CapturePane(KernelCaptureRequest{Target: "kind:config"})
-	if err != nil || cfgCap.Text != "Native Agent Settings" {
+	if err != nil || cfgCap.Text == "" {
 		t.Fatalf("CapturePane config failed: cap=%+v err=%v", cfgCap, err)
-	}
-	if agCap.FeedSeq > 0 {
-		unchanged, err := k.CapturePane(KernelCaptureRequest{Target: "kind:agent", SinceSeq: agCap.FeedSeq})
-		if err != nil || !unchanged.UnchangedBySeq {
-			t.Fatalf("expected SinceSeq fast unchanged capture, got %+v err=%v", unchanged, err)
-		}
 	}
 
 	// SnapshotWorkspacePS & TerminalShellPIDs & DumpWorkspaceLayoutSpec.
@@ -421,13 +419,13 @@ func TestKernelMutationsEndToEnd(t *testing.T) {
 	if _, err := k.RespawnPaneTarget(second.UID, false); err != nil {
 		t.Fatalf("RespawnPaneTarget terminal: %v", err)
 	}
-	if _, err := k.RespawnPaneTarget(first.PaneUID, false); !appport.IsCode(err, appport.CodeInvalidArgument) {
-		t.Fatalf("expected CodeInvalidArgument respawning agent pane, got %v", err)
-	}
-
 	// OpenFileInPane.
-	if fp, rel, err := k.OpenFileInPane(ctx, "", "hello.txt"); err != nil || fp.Kind != PaneFiles || rel != "hello.txt" {
+	fp, rel, err := k.OpenFileInPane(ctx, "", "hello.txt")
+	if err != nil || fp.Kind != PaneFiles || rel != "hello.txt" {
 		t.Fatalf("OpenFileInPane: fp=%+v rel=%q err=%v", fp, rel, err)
+	}
+	if _, err := k.RespawnPaneTarget(fp.PaneUID, false); !appport.IsCode(err, appport.CodeInvalidArgument) {
+		t.Fatalf("expected CodeInvalidArgument respawning files pane, got %v", err)
 	}
 
 	// SetSyncInput & Popup.
@@ -517,7 +515,7 @@ func TestKernelMutationsEndToEnd(t *testing.T) {
 					Layout: &session.LayoutNodeSpec{
 						Axis:  "horizontal",
 						Ratio: 0.6,
-						Left:  &session.LayoutNodeSpec{Kind: "agent", Focused: true},
+						Left:  &session.LayoutNodeSpec{Kind: "terminal", Focused: true},
 						Right: &session.LayoutNodeSpec{Kind: "terminal", Title: "right-shell"},
 					},
 				},

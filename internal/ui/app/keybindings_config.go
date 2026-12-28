@@ -111,6 +111,7 @@ func defaultKeybindings() map[string]string {
 	b := map[string]string{
 		// Non-colliding direct global shortcuts.
 		"ctrl+p":    "quick_open",
+		"alt+b":     "open_bot",
 		"alt+space": "toggle_popup",
 		"alt+1":     "switch_workspace_1",
 		"alt+2":     "switch_workspace_2",
@@ -127,10 +128,8 @@ func defaultKeybindings() map[string]string {
 		"ctrl+b>escape":  "cancel_prefix",
 		"ctrl+b>%":       "split_right_terminal",
 		"ctrl+b>v":       "split_right_terminal",
-		"ctrl+b>shift+v": "split_right_agent",
 		"ctrl+b>\"":      "split_down_terminal",
 		"ctrl+b>s":       "split_down_terminal",
-		"ctrl+b>shift+s": "split_down_agent",
 		"ctrl+b>h":       "focus_left",
 		"ctrl+b>left":    "focus_left",
 		"ctrl+b>j":       "focus_down",
@@ -170,7 +169,7 @@ func defaultKeybindings() map[string]string {
 		"ctrl+b>$":       "rename_workspace",
 		"ctrl+b>e":       "toggle_sidebar",
 		"ctrl+b>0":       "focus_sidebar",
-		"ctrl+b>a":       "pane_agent",
+		"ctrl+b>b":       "open_bot",
 		"ctrl+b>t":       "pane_terminal",
 		"ctrl+b>shift+t": "new_term_tab",
 		"ctrl+b><":       "prev_term_tab",
@@ -398,6 +397,10 @@ func isValidKeyBase(base string) bool {
 func canonicalKeyAction(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	s = strings.ReplaceAll(s, "-", "_")
+	// Silently ignore retired built-in coding agent config actions.
+	if strings.HasPrefix(s, "agent_cfg:") {
+		return "unbind"
+	}
 	// Accept all legacy snake_case, camelCase, and dot-notation command IDs from cfg.Keybindings.
 	switch s {
 	case "app.commands", "app.palette", "workbench.command_palette", "workbench.commandpalette", "palette.open", "command_palette":
@@ -435,11 +438,11 @@ func canonicalKeyAction(raw string) string {
 	case "pane.split_right", "pane.splitright", "split.right":
 		return "split_right_terminal"
 	case "pane.split_right_agent", "pane.splitrightagent":
-		return "split_right_agent"
+		return "unbind"
 	case "pane.split_down", "pane.splitdown", "split.down":
 		return "split_down_terminal"
 	case "pane.split_down_agent", "pane.splitdownagent":
-		return "split_down_agent"
+		return "unbind"
 	case "pane.focus_left", "pane.focusleft", "pane.nav_left", "pane.navleft":
 		return "focus_left"
 	case "pane.focus_right", "pane.focusright", "pane.nav_right", "pane.navright":
@@ -484,8 +487,11 @@ func canonicalKeyAction(raw string) string {
 		return "join_pane"
 	case "pane.search", "terminal.search", "terminal.copy_search", "terminal.copysearch":
 		return "pane_search"
-	case "pane.toggle_agent", "pane.toggleagent", "pane.focus_agent", "pane.focusagent", "pane.agent":
-		return "pane_agent"
+	case "pane.toggle_agent", "pane.toggleagent", "pane.focus_agent", "pane.focusagent", "pane.agent",
+		"split_right_agent", "split_down_agent", "agent.toggle_thinking", "agent.togglethinking", "toggle_thinking":
+		return "unbind"
+	case "app.bot", "bot.open", "workbench.bot", "open_bot", "bot":
+		return "open_bot"
 	case "pane.toggle_term", "pane.toggleterm", "pane.toggle_terminal", "pane.toggleterminal", "pane.terminal", "pane.term":
 		return "pane_terminal"
 	case "pane.toggle_files", "pane.togglefiles", "pane.files":
@@ -580,8 +586,6 @@ func canonicalKeyAction(raw string) string {
 		return "agent_switcher"
 	case "agent.jump_permission", "agent.jumppermission", "permission.jump", "workbench.jump_permission":
 		return "jump_permission"
-	case "agent.toggle_thinking", "agent.togglethinking":
-		return "toggle_thinking"
 	case "ops.tasks", "app.tasks", "workbench.tasks", "workbench.dashboard", "app.dashboard":
 		return "open_tasks"
 	case "ops.scripts", "app.scripts", "workbench.scripts":
@@ -612,12 +616,12 @@ func isKnownKeyAction(action string) bool {
 	if strings.HasPrefix(action, "switch_tab_") || strings.HasPrefix(action, "switch_workspace_") {
 		return len(action) > 0 && action[len(action)-1] >= '1' && action[len(action)-1] <= '9'
 	}
-	if strings.HasPrefix(action, "agent_cfg:") || strings.HasPrefix(action, "script:") {
+	if strings.HasPrefix(action, "script:") {
 		return true
 	}
 	switch action {
 	case "literal_prefix", "literal_ctrl_b", "cancel_prefix",
-		"split_right_terminal", "split_right_agent", "split_down_terminal", "split_down_agent",
+		"split_right_terminal", "split_down_terminal",
 		"focus_left", "focus_down", "focus_up", "focus_right",
 		"resize_left", "resize_down", "resize_up", "resize_right",
 		"toggle_zoom", "close_pane", "hide_pane", "restore_hidden", "rename_pane", "jump_pane",
@@ -628,13 +632,14 @@ func isKnownKeyAction(action string) bool {
 		"new_tab", "next_tab", "prev_tab", "rename_tab", "close_tab",
 		"switch_workspace", "new_workspace", "new_worktree", "rename_workspace", "close_workspace",
 		"toggle_sidebar", "focus_sidebar",
-		"pane_agent", "pane_terminal", "pane_files", "pane_diff", "pane_inbox", "pane_group", "pane_config",
+		"pane_terminal", "pane_files", "pane_diff", "pane_inbox", "pane_group", "pane_config",
+		"open_bot", "open_bot_settings",
 		"new_term_tab", "prev_term_tab", "next_term_tab", "close_term_tab", "restart_term_tab",
 		"toggle_popup", "run_popup_cmd", "copy_mode", "pane_search", "quick_hints",
 		"open_palette", "show_help", "cycle_theme", "open_theme_picker", "toggle_theme_transparent",
 		"theme_dark", "theme_light", "theme_hc", "theme_auto",
 		"detach", "quit_modal", "toggle_term_lock", "jump_permission", "quick_open",
-		"agent_switcher", "toggle_sync_input", "toggle_thinking",
+		"agent_switcher", "toggle_sync_input",
 		"open_tasks", "open_scripts", "open_diagnostics", "open_restore", "open_worktrees", "open_todos", "open_toasts",
 		"open_hooks", "reload_config", "inbox_send", "new_group",
 		"toggle_zen", "switch_project", "project_prev", "project_next", "jump_back",

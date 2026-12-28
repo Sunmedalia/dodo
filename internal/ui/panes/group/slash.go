@@ -567,7 +567,7 @@ func (m *Model) applyFilterArg(arg string, ctx pane.Context) runtime.Cmd {
 func (m *Model) parseTaskArgs(arg string) (agentID, spec string) {
 	fields := strings.Fields(arg)
 	if len(fields) == 0 {
-		return "dodo", ""
+		return "codex", ""
 	}
 	if strings.HasPrefix(fields[0], "@") {
 		alias := strings.TrimPrefix(fields[0], "@")
@@ -579,7 +579,7 @@ func (m *Model) parseTaskArgs(arg string) (agentID, spec string) {
 		spec = strings.TrimSpace(strings.Join(fields[1:], " "))
 		return agentID, spec
 	}
-	return "dodo", strings.TrimSpace(arg)
+	return "codex", strings.TrimSpace(arg)
 }
 
 func (m *Model) memberByAlias(alias string) (appport.GroupMemberSummary, bool) {

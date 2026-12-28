@@ -55,9 +55,6 @@ func TestLoadIgnoresLegacyIDEKeys(t *testing.T) {
 	if c.TerminalScrollback != 20000 {
 		t.Fatalf("expected scrollback 20000, got %d", c.TerminalScrollback)
 	}
-	if c.DefaultAgent != NativeAgentID {
-		t.Fatalf("expected legacy defaultAgent normalized to %q, got %q", NativeAgentID, c.DefaultAgent)
-	}
 }
 
 func TestLoadRejectsInvalidScrollback(t *testing.T) {
@@ -76,10 +73,10 @@ func TestDoctorOutput(t *testing.T) {
 	if !strings.Contains(out, "dodo environment check") {
 		t.Fatalf("unexpected doctor output: %s", out)
 	}
-	if !strings.Contains(out, "dodo (built-in agent):") || !strings.Contains(out, "Configured LLM Providers:") {
+	if !strings.Contains(out, "Dodo Operator Bot:") || !strings.Contains(out, "External Agent Hooks:") {
 		t.Fatalf("missing expected doctor sections: %s", out)
 	}
-	if strings.Contains(out, "External ACP Agents:") {
-		t.Fatalf("expected External ACP Agents section removed from doctor output: %s", out)
+	if strings.Contains(out, "External ACP Agents:") || strings.Contains(out, "Configured LLM Providers:") {
+		t.Fatalf("expected retired agent/provider sections removed from doctor output: %s", out)
 	}
 }

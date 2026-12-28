@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/acp"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
 	"dodo/internal/daemon"
@@ -35,17 +34,11 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	// Verify agent self-orchestration env was injected on initial Agent pane.
+	// Verify initial pane is Terminal with workspace/pane metadata.
 	ws1 := mgr.ActiveWorkspace()
-	ag1 := ws1.ActivePane()
-	if ag1 == nil || ag1.Agent == nil {
-		t.Fatal("expected initial agent pane")
-	}
-	envJoined := strings.Join(ag1.Agent.MuxEnv(), ";")
-	for _, want := range []string{"DODO_DAEMON_ID=d-test", "DODO_DAEMON_SOCK=/tmp/d-test.sock", "DODO_WORKSPACE_ID=1", "DODO_WORKSPACE_REF=w1", fmt.Sprintf("DODO_PANE_REF=%s", ag1.ScopeRef(ws1.ID)), fmt.Sprintf("DODO_PANE_UID=%s", ag1.UID)} {
-		if !strings.Contains(envJoined, want) {
-			t.Fatalf("expected %q in agent muxEnv %q", want, envJoined)
-		}
+	p1 := ws1.ActivePane()
+	if p1 == nil || p1.Kind != core.PaneTerminal {
+		t.Fatal("expected initial terminal pane")
 	}
 
 	// Split terminal with custom dir & title.
@@ -69,13 +62,13 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 		t.Fatal("expected error for nonexistent split dir")
 	}
 
-	// Hide terminal and verify `-t term` still resolves the hidden keep-alive pane!
+	// Hide terminal and verify `state:hidden` / `title:runner` still resolve the hidden keep-alive pane!
 	if _, err := mgr.muxHide(daemon.MuxTargetRequest{Target: termRef}); err != nil {
 		t.Fatalf("muxHide failed: %v", err)
 	}
-	resolvedHidden, err := mgr.Kernel().ResolvePaneTarget("term")
+	resolvedHidden, err := mgr.Kernel().ResolvePaneTarget("title:runner")
 	if err != nil || resolvedHidden.PaneID != termID {
-		t.Fatalf("expected -t term to find hidden terminal p%d, got %+v err=%v", termID, resolvedHidden, err)
+		t.Fatalf("expected title:runner to find hidden terminal p%d, got %+v err=%v", termID, resolvedHidden, err)
 	}
 
 	// Test "active", "state:hidden", "title:runner", "cwd:submod", "main:runner", and "w1:t1.runner".
@@ -83,7 +76,7 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 		spec   string
 		wantID int
 	}{
-		{"active", ag1.ID},
+		{"active", p1.ID},
 		{"state:hidden", termID},
 		{"title:runner", termID},
 		{"cwd:submod", termID},
@@ -97,13 +90,13 @@ func TestMuxTargetResolutionV2AndPredicates(t *testing.T) {
 		}
 	}
 
-	// Restore and focus term -> "last" should resolve back to ag1.
+	// Restore and focus term -> "last" should resolve back to p1.
 	if _, err := mgr.muxShow(daemon.MuxTargetRequest{Target: termRef}); err != nil {
 		t.Fatalf("muxShow failed: %v", err)
 	}
 	lastP, err := mgr.Kernel().ResolvePaneTarget("last")
-	if err != nil || lastP.PaneID != ag1.ID {
-		t.Fatalf("expected 'last' to resolve to %%%d, got %+v err=%v", ag1.ID, lastP, err)
+	if err != nil || lastP.PaneID != p1.ID {
+		t.Fatalf("expected 'last' to resolve to %%%d, got %+v err=%v", p1.ID, lastP, err)
 	}
 }
 
@@ -183,101 +176,29 @@ func TestMuxTabsHideSwapRenameAndBusyKillGuard(t *testing.T) {
 	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: sp.Pane.Ref, Title: "build"}); err != nil {
 		t.Fatalf("muxRenamePane: %v", err)
 	}
-	if _, err := mgr.muxSwapPane(daemon.MuxSwapPaneRequest{Source: "agent", Target: sp.Pane.Ref}); err != nil {
+	ws := mgr.ActiveWorkspace()
+	p0Ref := mgr.PaneRefByID(ws.Layout.LeafIDs()[0])
+	if _, err := mgr.muxSwapPane(daemon.MuxSwapPaneRequest{Source: p0Ref, Target: sp.Pane.Ref}); err != nil {
 		t.Fatalf("muxSwapPane: %v", err)
 	}
 
-	// Busy Agent pane kill guard: mark agent turn active -> kill-pane without force MUST fail with CodeControlBusy.
-	ws := mgr.ActiveWorkspace()
-	agPane := ws.FindPaneByKindAny(core.PaneAgent)
-	agRef := mgr.PaneRefByID(agPane.ID)
-	agPane.Agent.SetTurnActiveForTest(true)
+	// Busy external-agent Terminal pane kill guard: mark external agent running -> kill-pane without force MUST fail with CodeControlBusy.
+	busyPane := ws.Panes[sp.Pane.PaneID]
+	busyPane.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "running"})
 
-	_, err = mgr.muxKillPane(daemon.MuxTargetRequest{Target: agRef})
+	_, err = mgr.muxKillPane(daemon.MuxTargetRequest{Target: sp.Pane.Ref})
 	var ce *daemon.ControlError
 	if !errors.As(err, &ce) || ce.Code != daemon.CodeControlBusy {
-		t.Fatalf("expected CodeControlBusy when killing busy agent without force, got %v", err)
+		t.Fatalf("expected CodeControlBusy when killing busy pane without force, got %v", err)
 	}
 	// With Force: true -> succeeds.
-	if _, err := mgr.muxKillPane(daemon.MuxTargetRequest{Target: agRef, Force: true}); err != nil {
+	if _, err := mgr.muxKillPane(daemon.MuxTargetRequest{Target: sp.Pane.Ref, Force: true}); err != nil {
 		t.Fatalf("expected kill-pane --force to succeed, got %v", err)
 	}
 
 	// Kill tab 2 cleanly.
 	if _, err := mgr.muxKillTab(daemon.MuxKillTabRequest{Tab: "server"}); err != nil {
 		t.Fatalf("muxKillTab: %v", err)
-	}
-}
-
-func TestMuxAgentPermissionsWaitAndStructuredCapture(t *testing.T) {
-	mgr := newTestManager(core.ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
-	defer mgr.Close()
-
-	ws := mgr.ActiveWorkspace()
-	agPane := ws.ActivePane()
-
-	// Trigger a blocking permission request in background goroutine.
-	permDone := make(chan acp.RequestPermissionResult, 1)
-	go func() {
-		res, _ := agPane.Agent.RequestPermission(context.Background(), acp.RequestPermissionParams{
-			ToolCall: acp.ToolCallSummary{
-				Title: "Run rm -rf /tmp/foo",
-				Kind:  "bash",
-			},
-			Options: []acp.PermissionOption{
-				{OptionID: "allow-once", Kind: acp.PermissionAllowOnce, Name: "Allow once"},
-				{OptionID: "reject-once", Kind: acp.PermissionRejectOnce, Name: "Reject"},
-			},
-		})
-		permDone <- res
-	}()
-
-	// Event-driven wait --permission should wake up immediately!
-	wRes, err := mgr.muxWait(context.Background(), daemon.MuxWaitRequest{
-		Target:     "agent",
-		Permission: true,
-		TimeoutMs:  3000,
-		Capture:    true,
-	})
-	if err != nil || !wRes.Matched || wRes.Reason != "permission" {
-		t.Fatalf("expected permission wait wakeup, got %+v err=%v", wRes, err)
-	}
-	if wRes.Capture == nil || wRes.Capture.Agent == nil || len(wRes.Capture.Agent.Permissions) != 1 {
-		t.Fatalf("expected structured agent capture with 1 permission, got %+v", wRes.Capture)
-	}
-
-	// List permissions via muxPermissions.
-	perms, err := mgr.muxPermissions(daemon.MuxPermissionsRequest{})
-	if err != nil || len(perms.Permissions) != 1 || perms.Permissions[0].Title != "Run rm -rf /tmp/foo" {
-		t.Fatalf("unexpected permissions response: %+v err=%v", perms, err)
-	}
-
-	// Approve via muxApprove.
-	appRes, err := mgr.muxApprove(daemon.MuxApproveRequest{
-		PermissionID: perms.Permissions[0].ID,
-		Decision:     "allow",
-	})
-	if err != nil || !appRes.OK || appRes.Decision != "allow_once" {
-		t.Fatalf("muxApprove failed: %+v err=%v", appRes, err)
-	}
-
-	select {
-	case res := <-permDone:
-		if res.Outcome.OptionID != "allow-once" {
-			t.Fatalf("expected allow-once outcome, got %+v", res)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for permission goroutine to unblock")
-	}
-
-	// Test muxAgent mode switch.
-	agRes, err := mgr.muxAgent(context.Background(), daemon.MuxAgentRequest{
-		Target: "agent",
-		Op:     "mode",
-		Value:  "plan",
-	})
-	if err != nil || agRes.Mode != "plan" {
-		t.Fatalf("muxAgent mode plan failed: %+v err=%v", agRes, err)
 	}
 }
 
@@ -506,9 +427,9 @@ func TestMuxReviewRegressions(t *testing.T) {
 
 	// 3. Cross-tab swap clears stale ZoomedPaneID and updates both tabs' ActivePaneID.
 	tab1 := ws.WorkspaceTab
-	agPane := ws.FindPaneByKindAny(core.PaneAgent)
-	tab1.ActivePaneID = agPane.ID
-	tab1.ZoomedPaneID = agPane.ID
+	p1 := ws.ActivePane()
+	tab1.ActivePaneID = p1.ID
+	tab1.ZoomedPaneID = p1.ID
 
 	nt, err := mgr.muxNewTab(daemon.MuxNewTabRequest{Kind: "files", Title: "tab2"})
 	if err != nil {
@@ -516,7 +437,7 @@ func TestMuxReviewRegressions(t *testing.T) {
 	}
 	tab2 := ws.WorkspaceTab
 	if _, err := mgr.muxSwapPane(daemon.MuxSwapPaneRequest{
-		Source: mgr.PaneRefByID(agPane.ID),
+		Source: mgr.PaneRefByID(p1.ID),
 		Target: nt.Pane.Ref,
 	}); err != nil {
 		t.Fatalf("cross-tab swap failed: %v", err)
@@ -524,7 +445,7 @@ func TestMuxReviewRegressions(t *testing.T) {
 	if tab1.ZoomedPaneID != 0 {
 		t.Fatalf("expected tab1 ZoomedPaneID cleared after moving zoomed pane out, got %d", tab1.ZoomedPaneID)
 	}
-	if tab1.ActivePaneID != nt.Pane.PaneID || tab2.ActivePaneID != agPane.ID {
+	if tab1.ActivePaneID != nt.Pane.PaneID || tab2.ActivePaneID != p1.ID {
 		t.Fatalf("expected tab ActivePaneIDs updated after cross-tab swap: tab1=%d tab2=%d", tab1.ActivePaneID, tab2.ActivePaneID)
 	}
 
@@ -554,15 +475,14 @@ func TestMuxReviewRegressions(t *testing.T) {
 
 	// 6. ApplyLayout respects busy guard on existing workspace unless Force=true,
 	//    and does NOT try to recreate a worktree when NewWorkspace=false.
-	agPane2 := ws.FindPaneByKindAny(core.PaneAgent)
-	agPane2.Agent.SetTurnActiveForTest(true)
+	p1.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "running"})
 
 	_, err = mgr.ApplyLayout(context.Background(), daemon.MuxApplyLayoutRequest{
 		Spec: daemon.MuxLayoutSpec{
 			Version:  1,
 			Worktree: "dodo/existing-branch",
 			Tabs: []daemon.MuxTabLayoutSpec{
-				{Layout: &daemon.MuxLayoutNodeSpec{Kind: "agent"}},
+				{Layout: &daemon.MuxLayoutNodeSpec{Kind: "terminal"}},
 			},
 		},
 	})
@@ -576,7 +496,7 @@ func TestMuxReviewRegressions(t *testing.T) {
 			Version:  1,
 			Worktree: "dodo/existing-branch",
 			Tabs: []daemon.MuxTabLayoutSpec{
-				{Layout: &daemon.MuxLayoutNodeSpec{Kind: "agent"}},
+				{Layout: &daemon.MuxLayoutNodeSpec{Kind: "terminal"}},
 			},
 		},
 	})
@@ -715,6 +635,8 @@ func TestMuxWaitExternalStateReadyUnifiedStateAndKillPaneGuard(t *testing.T) {
 	mgr := newTestManager(core.ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
 	defer mgr.Close()
 
+	// Ensure a second pane exists so kill-pane can close termPane.
+	_ = mgr.NewWorkspaceTabWithKind(core.PaneFiles)
 	termPane := mgr.FocusKind(core.PaneTerminal)
 	termRef := mgr.PaneRefByID(termPane.ID)
 
@@ -919,6 +841,8 @@ func TestKillPaneRefusesStaleCompletedWhenForegroundIsOtherCommand(t *testing.T)
 	mgr := newTestManager(core.ManagerOptions{Root: t.TempDir(), Config: config.Default(), SkipTermPTY: true})
 	defer mgr.Close()
 
+	// Ensure a second pane exists so kill-pane can close termPane.
+	_ = mgr.NewWorkspaceTabWithKind(core.PaneFiles)
 	termPane := mgr.FocusKind(core.PaneTerminal)
 	termRef := mgr.PaneRefByID(termPane.ID)
 	sess, err := terminal.StartBackendWithOptions(newStubTermBackend(), terminal.StartOptions{Width: 80, Height: 24})

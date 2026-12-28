@@ -111,11 +111,6 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		if ev.paneUID == m.paneUID {
 			m.handleMemberModelsLoaded(ev)
 		}
-	case groupNativeModelsLoadedMsg:
-		if ev.paneUID == m.paneUID && ev.err == nil {
-			m.nativeModels = ev.models
-			m.applyNativeModelsToOpenForm()
-		}
 	case groupFilesLoadedMsg:
 		if ev.paneUID == m.paneUID && ev.seq == m.filesSeq && ev.err == nil {
 			m.fileEntries = ev.res.Entries

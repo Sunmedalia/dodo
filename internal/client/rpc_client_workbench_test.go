@@ -64,11 +64,16 @@ func TestRPCClientWorkbenchDomainActionsAndErrors(t *testing.T) {
 			case daemon.ActionMuxConfigGet, daemon.ActionMuxConfigUpdate, daemon.ActionMuxConfigReload:
 				payload, _ = json.Marshal(daemon.MuxConfigSnapshot{
 					UserName:        "alice",
-					DefaultProvider: "openai",
-					DefaultModel:    "gpt-5",
 					AvailableThemes: []string{"dodo"},
-					Providers:       []daemon.MuxProviderSummary{{ID: "openai", HasAPIKey: true, ModelCount: 1}},
-					Models:          []daemon.MuxModelSummary{{ProviderID: "openai", ModelID: "gpt-5", IsDefault: true}},
+					Bot: appport.BotConfigInfo{
+						Enabled:            true,
+						Kind:               "openai-chat",
+						Model:              "gpt-4.1-mini",
+						HasAPIKey:          true,
+						ConfirmDestructive: true,
+						MaxSteps:           20,
+						TimeoutSec:         120,
+					},
 				})
 			case daemon.ActionMuxGroup:
 				rawReq, _ := json.Marshal(req)
@@ -154,7 +159,7 @@ func TestRPCClientWorkbenchDomainActionsAndErrors(t *testing.T) {
 	if _, err := wb.Git.RemoveWorktree(ctx, appport.WorktreeRemoveRequest{Target: "w2"}); err != nil {
 		t.Fatalf("RemoveWorktree: %v", err)
 	}
-	if cfg, err := wb.Config.GetConfig(ctx); err != nil || cfg.DefaultModel != "gpt-5" {
+	if cfg, err := wb.Config.GetConfig(ctx); err != nil || cfg.Bot.Model != "gpt-4.1-mini" {
 		t.Fatalf("GetConfig: %+v err=%v", cfg, err)
 	}
 	if _, err := wb.Config.UpdateConfig(ctx, appport.ConfigUpdateRequest{}); err != nil {
@@ -229,20 +234,14 @@ func TestRPCClientWorkbenchEmptySliceNormalization(t *testing.T) {
 	if res, err := wb.Git.ListWorktrees(ctx, appport.GitTargetRequest{}); err != nil || res.Worktrees == nil {
 		t.Fatalf("ListWorktrees empty slice: %#v err=%v", res.Worktrees, err)
 	}
-	if res, err := wb.Config.GetConfig(ctx); err != nil || res.AvailableThemes == nil || res.Providers == nil || res.Models == nil {
-		t.Fatalf("GetConfig empty slices: themes=%#v providers=%#v models=%#v err=%v", res.AvailableThemes, res.Providers, res.Models, err)
+	if res, err := wb.Config.GetConfig(ctx); err != nil || res.AvailableThemes == nil {
+		t.Fatalf("GetConfig empty slices: themes=%#v err=%v", res.AvailableThemes, err)
 	}
 	if cands, err := wb.GroupMembers.ListGroupCandidates(ctx, "grp_1"); err != nil || cands == nil {
 		t.Fatalf("ListGroupCandidates empty slice: %#v err=%v", cands, err)
 	}
-	if res, err := wb.Agent.ListRewindPoints(ctx, "p1"); err != nil || res == nil {
-		t.Fatalf("ListRewindPoints empty slice: %#v err=%v", res, err)
-	}
-	if res, err := wb.Agent.ListAgentSessions(ctx, "p1"); err != nil || res == nil {
-		t.Fatalf("ListAgentSessions empty slice: %#v err=%v", res, err)
-	}
-	if res, err := wb.Approvals.ListPermissions(ctx, "p1"); err != nil || res == nil {
-		t.Fatalf("ListPermissions empty slice: %#v err=%v", res, err)
+	if snap, err := wb.Bot.BotSnapshot(ctx); err != nil || snap.Messages == nil {
+		t.Fatalf("BotSnapshot empty slice: %#v err=%v", snap.Messages, err)
 	}
 	if res, err := wb.Inbox.PendingInboxRetries(ctx); err != nil || res.Deliveries == nil {
 		t.Fatalf("PendingInboxRetries empty slice: %#v err=%v", res.Deliveries, err)
@@ -255,7 +254,7 @@ func TestRPCClientWorkbenchEmptySliceNormalization(t *testing.T) {
 	}
 }
 
-func TestRPCClientFetchModelsExtAndLookupMetadata(t *testing.T) {
+func TestRPCClientBotConfigRPCs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -266,22 +265,15 @@ func TestRPCClientFetchModelsExtAndLookupMetadata(t *testing.T) {
 			seenActions = append(seenActions, action)
 			var payload []byte
 			switch action {
-			case daemon.ActionMuxConfigFetchModelsExt:
-				payload, _ = json.Marshal(daemon.MuxFetchModelsResult{
-					ProviderID:   "openai",
-					LatencyMs:    28,
-					EnrichedFrom: "provider+models.dev",
-					Models: []appport.RemoteModelInfo{
-						{ID: "gpt-5.4", Name: "GPT-5.4", ContextWindow: 1050000, MaxInputTokens: 922000, MaxOutputTokens: 128000},
-					},
-				})
-			case daemon.ActionMuxConfigLookupModelMeta:
-				payload, _ = json.Marshal(daemon.MuxRemoteModelInfo{
-					ID:              "gpt-5.2",
-					ContextWindow:   400000,
-					MaxInputTokens:  272000,
-					MaxOutputTokens: 128000,
-					MetadataSource:  "catalog",
+			case daemon.ActionMuxBotConfigGet, daemon.ActionMuxBotConfigUpdate, daemon.ActionMuxBotKeySet, daemon.ActionMuxBotKeyDelete:
+				payload, _ = json.Marshal(daemon.MuxBotConfigInfo{
+					Enabled:            true,
+					Kind:               "anthropic",
+					Model:              "claude-sonnet-4-5",
+					HasAPIKey:          action != daemon.ActionMuxBotKeyDelete,
+					ConfirmDestructive: true,
+					MaxSteps:           15,
+					TimeoutSec:         90,
 				})
 			}
 			if resp != nil && len(payload) > 0 {
@@ -294,18 +286,21 @@ func TestRPCClientFetchModelsExtAndLookupMetadata(t *testing.T) {
 	if !ok {
 		t.Fatal("expected RPCClient.Config to implement appport.ConfigAdvancedPort")
 	}
-	res, err := adv.FetchProviderModelsWithOptions(ctx, appport.FetchModelsRequest{
-		Draft:                &appport.ProviderUpsertRequest{ID: "openai", Kind: "openai-responses", BaseURL: "https://api.openai.com/v1"},
-		ForceRefreshMetadata: true,
-	})
-	if err != nil || len(res.Models) != 1 || res.Models[0].MaxInputTokens != 922000 || res.Models[0].MaxOutputTokens != 128000 || res.LatencyMs != 28 {
-		t.Fatalf("FetchProviderModelsWithOptions = (%+v, %v)", res, err)
+	if info, err := adv.GetBotConfig(ctx); err != nil || info.Kind != "anthropic" || info.Model != "claude-sonnet-4-5" {
+		t.Fatalf("GetBotConfig = (%+v, %v)", info, err)
 	}
-	meta, err := adv.LookupModelMetadata(ctx, appport.ModelMetadataLookupRequest{ProviderID: "openai", ModelID: "gpt-5.2"})
-	if err != nil || meta.ContextWindow != 400000 || meta.MaxInputTokens != 272000 || meta.MaxOutputTokens != 128000 {
-		t.Fatalf("LookupModelMetadata = (%+v, %v)", meta, err)
+	model := "claude-sonnet-4-5"
+	if info, err := adv.UpdateBotConfig(ctx, appport.BotConfigUpdateRequest{Model: &model, Persist: true}); err != nil || info.Model != model {
+		t.Fatalf("UpdateBotConfig = (%+v, %v)", info, err)
 	}
-	if len(seenActions) != 2 || seenActions[0] != daemon.ActionMuxConfigFetchModelsExt || seenActions[1] != daemon.ActionMuxConfigLookupModelMeta {
+	if info, err := adv.SetBotAPIKey(ctx, "sk-test"); err != nil || !info.HasAPIKey {
+		t.Fatalf("SetBotAPIKey = (%+v, %v)", info, err)
+	}
+	if info, err := adv.DeleteBotAPIKey(ctx); err != nil || info.HasAPIKey {
+		t.Fatalf("DeleteBotAPIKey = (%+v, %v)", info, err)
+	}
+	if len(seenActions) != 4 || seenActions[0] != daemon.ActionMuxBotConfigGet || seenActions[1] != daemon.ActionMuxBotConfigUpdate ||
+		seenActions[2] != daemon.ActionMuxBotKeySet || seenActions[3] != daemon.ActionMuxBotKeyDelete {
 		t.Fatalf("unexpected RPC actions: %v", seenActions)
 	}
 }

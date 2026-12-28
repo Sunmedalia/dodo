@@ -2,8 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -77,65 +75,33 @@ Working (esc to interrupt)`
 	}
 }
 
-func TestBuiltinAndRepoGroupSkillsInSync(t *testing.T) {
-	a, err := os.ReadFile("../../.agents/skills/dodo-groups/SKILL.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile("../agent/skills/builtin/dodo-groups/SKILL.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(a) != string(b) {
-		t.Fatal("builtin dodo-groups SKILL.md is out of sync with .agents/skills/dodo-groups/SKILL.md")
-	}
-}
-
-func TestGroupNativeToolsPassClaimAndRPC(t *testing.T) {
+func TestGroupPassClaimAndRPC(t *testing.T) {
 	m, e, g := groupFixture(t)
 	race, err := e.PostMessage(group.PostInput{GroupRef: g.ID, SenderType: group.SenderHuman, Any: true, Body: "@all handle this"})
 	if err != nil || len(race.Dispatches) != 2 {
 		t.Fatal(race, err)
 	}
-	aliceTools := m.Groups().groupTools("pn_alice")
-	var claimTool, passTool func(json.RawMessage) string
-	for _, tl := range aliceTools {
-		switch tl.Name() {
-		case "GroupClaim":
-			tcopy := tl
-			claimTool = func(raw json.RawMessage) string {
-				out := tcopy.Execute(context.Background(), nil, raw)
-				if out.IsError {
-					t.Fatalf("GroupClaim error: %s", out.Text)
-				}
-				return out.Text
-			}
-		case "GroupPass":
-			tcopy := tl
-			passTool = func(raw json.RawMessage) string {
-				out := tcopy.Execute(context.Background(), nil, raw)
-				if out.IsError {
-					t.Fatalf("GroupPass error: %s", out.Text)
-				}
-				return out.Text
-			}
-		}
+	claimRes, err := m.Groups().Group(context.Background(), group.Request{
+		Op:            "group.claim",
+		Group:         g.ID,
+		DispatchID:    race.Dispatches[0].ID,
+		CallerPaneUID: "pn_alice",
+	})
+	if err != nil || !claimRes.Claimed {
+		t.Fatalf("group.claim failed: %+v err=%v", claimRes, err)
 	}
-	if claimTool == nil || passTool == nil {
-		t.Fatal("missing GroupClaim or GroupPass tool")
-	}
-	crRaw, _ := json.Marshal(map[string]any{"group": g.ID, "dispatch": race.Dispatches[0].ID})
-	crOut := claimTool(crRaw)
-	if !strings.Contains(crOut, `"claimed":true`) || !strings.Contains(crOut, `"bob"`) {
-		t.Fatalf("unexpected GroupClaim output: %s", crOut)
-	}
-	prRaw, _ := json.Marshal(map[string]any{"group": g.ID, "dispatch": race.Dispatches[0].ID, "reason": "deferring"})
-	prOut := passTool(prRaw)
-	if !strings.Contains(prOut, `"status":"skipped"`) || !strings.Contains(prOut, `"all_passed":true`) {
-		t.Fatalf("unexpected GroupPass output: %s", prOut)
+	passRes, err := m.Groups().Group(context.Background(), group.Request{
+		Op:            "group.pass",
+		Group:         g.ID,
+		DispatchID:    race.Dispatches[0].ID,
+		CallerPaneUID: "pn_alice",
+		Reason:        "deferring",
+	})
+	if err != nil || !passRes.OK || !passRes.AllPassed {
+		t.Fatalf("group.pass failed: %+v err=%v", passRes, err)
 	}
 
-	// Verify group.claim and group.pass RPCs and group.send --any --wait OK semantics.
+	// Verify group.claim and group.send --any --wait OK semantics.
 	doneCh := make(chan group.Response, 1)
 	errCh := make(chan error, 1)
 	go func() {
@@ -214,29 +180,24 @@ func TestGroupEnvelopePassClaimAndPeerSkipped(t *testing.T) {
 	if _, err := e.SettlePass(group.PassInput{DispatchID: race.Dispatches[0].ID, PaneUID: "pn_alice", Reason: "busy"}); err != nil {
 		t.Fatal(err)
 	}
-	// Native envelope for bob includes peer pass status, GroupClaim, and GroupPass.
-	envNative := m.Groups().Dispatcher().BuildContextEnvelope(g, members, members[1], race.Message, race.Dispatches[1], true)
-	for _, want := range []string{"Already passed on this message: @alice (busy).", "GroupClaim", "GroupPass"} {
-		if !strings.Contains(envNative, want) {
-			t.Fatalf("native envelope missing %q:\n%s", want, envNative)
-		}
-	}
 	// Codex marked envelope includes PASS-<id> and single-responder guidance.
 	codexMem := group.Member{ID: members[1].ID, Alias: "codex", AgentID: "codex", PaneUID: "pn_bob"}
 	envCodex := m.Groups().Dispatcher().BuildContextEnvelope(g, members, codexMem, race.Message, race.Dispatches[1], false)
 	if !strings.Contains(envCodex, "PASS-"+race.Dispatches[1].ID) || !strings.Contains(envCodex, "first reply wins") {
 		t.Fatalf("codex envelope missing pass/any hints:\n%s", envCodex)
 	}
-	// External CLI envelope includes dodo group claim & dodo group pass.
+	// External CLI envelope includes peer pass status, dodo group claim & dodo group pass.
 	envCLI := m.Groups().Dispatcher().BuildContextEnvelope(g, members, members[1], race.Message, race.Dispatches[1], false)
-	if !strings.Contains(envCLI, "dodo group claim") || !strings.Contains(envCLI, "dodo group pass") {
-		t.Fatalf("cli envelope missing claim/pass commands:\n%s", envCLI)
+	for _, want := range []string{"Already passed on this message: @alice (busy).", "dodo group claim", "dodo group pass"} {
+		if !strings.Contains(envCLI, want) {
+			t.Fatalf("cli envelope missing %q:\n%s", want, envCLI)
+		}
 	}
 	// Independent mode omits PASS and Claim hints.
 	indPol := group.DefaultPolicy()
 	indPol.DispatchMode = group.DispatchModeIndependent
-	envInd := m.Groups().Dispatcher().BuildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, members[1], race.Message, race.Dispatches[1], true)
-	if strings.Contains(envInd, "GroupPass") || strings.Contains(envInd, "Already passed") {
+	envInd := m.Groups().Dispatcher().BuildContextEnvelope(group.Group{ID: g.ID, Name: g.Name, Policy: indPol}, members, members[1], race.Message, race.Dispatches[1], false)
+	if strings.Contains(envInd, "dodo group pass") || strings.Contains(envInd, "Already passed") {
 		t.Fatalf("independent envelope must omit pass info:\n%s", envInd)
 	}
 }

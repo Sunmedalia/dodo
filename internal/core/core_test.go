@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,35 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/terminal"
 )
-
-type stubLLMProvider struct {
-	reply string
-}
-
-func (s *stubLLMProvider) ID() string   { return "stub" }
-func (s *stubLLMProvider) Kind() string { return "openai" }
-func (s *stubLLMProvider) Capabilities() llm.ProviderCapabilities {
-	return llm.ProviderCapabilities{}
-}
-func (s *stubLLMProvider) Stream(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
-	emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: s.reply})
-	return llm.Usage{InputTokens: 12, OutputTokens: 8}, "end_turn", nil
-}
-
-type noopCoreProvider struct{}
-
-func (noopCoreProvider) ID() string   { return "anthropic" }
-func (noopCoreProvider) Kind() string { return "anthropic" }
-func (noopCoreProvider) Capabilities() llm.ProviderCapabilities {
-	return llm.ProviderCapabilities{SupportsTools: true}
-}
-func (noopCoreProvider) Stream(_ context.Context, _ llm.StreamRequest, _ func(llm.StreamEvent)) (llm.Usage, string, error) {
-	return llm.Usage{}, "end_turn", nil
-}
 
 func TestLayoutBSPSplitResizeNavigateRemove(t *testing.T) {
 	root := &LayoutNode{PaneID: 1}
@@ -80,16 +53,19 @@ func TestWorkspaceTabsKeepPaneOperationsInTheirLayouts(t *testing.T) {
 	t.Cleanup(mgr.Close)
 	ws := mgr.ActiveWorkspace()
 	first := ws.WorkspaceTab
-	agent := ws.ActivePane()
+	primary := ws.ActivePane()
+	if primary == nil || primary.Kind != PaneTerminal {
+		t.Fatalf("expected default initial pane to be PaneTerminal, got %+v", primary)
+	}
 	term, err := mgr.SplitActive(SplitHorizontal, PaneTerminal)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mgr.ToggleZoom()
-	mgr.NewWorkspaceTabWithKind(PaneAgent)
+	mgr.NewWorkspaceTabWithKind(PaneTerminal)
 	second := ws.WorkspaceTab
-	if second == first || ws.ActivePane() == agent || len(ws.Layout.LeafIDs()) != 1 {
-		t.Fatal("expected an independent tab with its own Agent")
+	if second == first || ws.ActivePane() == primary || len(ws.Layout.LeafIDs()) != 1 {
+		t.Fatal("expected an independent tab with its own Terminal")
 	}
 	if !mgr.SwitchWorkspaceTab(ws.ID, first.ID) || ws.ActivePane() != term || ws.ZoomedPaneID != term.ID {
 		t.Fatal("returning to a tab should restore its focused pane and zoom")
@@ -99,10 +75,10 @@ func TestWorkspaceTabsKeepPaneOperationsInTheirLayouts(t *testing.T) {
 	mgr.mu.Lock()
 	err = mgr.closeTerminalTabLocked(ws, term, term.ActiveTerminal())
 	mgr.mu.Unlock()
-	if err != nil || ws.WorkspaceTab != second || first.ActivePaneID != agent.ID || first.ZoomedPaneID != 0 {
+	if err != nil || ws.WorkspaceTab != second || first.ActivePaneID != primary.ID || first.ZoomedPaneID != 0 {
 		t.Fatalf("closing a hidden terminal should only change its own layout, got %v", err)
 	}
-	target := mgr.PaneRefByID(agent.ID)
+	target := mgr.PaneRefByID(primary.ID)
 	if _, err := mgr.Kernel().SplitPane(KernelSplitOptions{Target: target, Kind: PaneFiles}); err != nil {
 		t.Fatal(err)
 	}
@@ -132,75 +108,75 @@ func TestHidePaneKeepsResourcesAndRestoresInPlace(t *testing.T) {
 	mgr := NewWorkspaceManager(ManagerOptions{Root: t.TempDir(), SkipTermPTY: true})
 	t.Cleanup(mgr.Close)
 	ws := mgr.ActiveWorkspace()
-	agent := ws.ActivePane()
+	primary := ws.ActivePane()
 
-	term := mgr.TogglePane(PaneTerminal)
-	diff := mgr.TogglePane(PaneDiff) // stacks below the terminal
-	if got := ws.Layout.LeafIDs(); len(got) != 3 || got[0] != agent.ID || got[1] != term.ID || got[2] != diff.ID {
+	files := mgr.TogglePane(PaneFiles)
+	diff := mgr.TogglePane(PaneDiff) // stacks below files
+	if got := ws.Layout.LeafIDs(); len(got) != 3 || got[0] != primary.ID || got[1] != files.ID || got[2] != diff.ID {
 		t.Fatalf("unexpected layout %v", got)
 	}
-	ResizePane(ws.Layout, agent.ID, DirRight, 0.1)
+	ResizePane(ws.Layout, primary.ID, DirRight, 0.1)
 	ratio := ws.Layout.Ratio
-	termTab := term.ActiveTerminal()
 
-	// Alt+T while terminal is unfocused focuses it; pressing again hides it.
-	if p := mgr.TogglePane(PaneTerminal); p != term || ws.ActivePaneID != term.ID {
-		t.Fatal("expected TogglePane to focus visible terminal first")
+	// Alt+F while files is unfocused focuses it; pressing again hides it.
+	if p := mgr.TogglePane(PaneFiles); p != files || ws.ActivePaneID != files.ID {
+		t.Fatal("expected TogglePane to focus visible files pane first")
 	}
-	mgr.TogglePane(PaneTerminal)
-	if mgr.Queries().PaneState(PaneTerminal) != PaneHidden || ws.Panes[term.ID] != term || ws.ActivePaneID != diff.ID {
-		t.Fatalf("terminal should be hidden but alive, focus on its sibling; active=%d", ws.ActivePaneID)
+	mgr.TogglePane(PaneFiles)
+	if mgr.Queries().PaneState(PaneFiles) != PaneHidden || ws.Panes[files.ID] != files || ws.ActivePaneID != diff.ID {
+		t.Fatalf("files should be hidden but alive, focus on its sibling; active=%d", ws.ActivePaneID)
 	}
 	if got := ws.Layout.LeafIDs(); len(got) != 2 {
 		t.Fatalf("hidden pane should leave the layout, got %v", got)
 	}
-	if st := mgr.GlobalStats(); st.Terminals != 1 {
-		t.Fatalf("hidden terminals still count as live, got %d", st.Terminals)
-	}
 
-	// Restore puts it back above the diff pane with the same session.
-	if p := mgr.TogglePane(PaneTerminal); p != term || term.ActiveTerminal() != termTab {
-		t.Fatal("restore should return the same pane and terminal session")
+	// Restore puts it back above the diff pane with the same pane instance.
+	if p := mgr.TogglePane(PaneFiles); p != files {
+		t.Fatal("restore should return the same files pane")
 	}
-	if got := ws.Layout.LeafIDs(); len(got) != 3 || got[1] != term.ID || got[2] != diff.ID {
+	if got := ws.Layout.LeafIDs(); len(got) != 3 || got[1] != files.ID || got[2] != diff.ID {
 		t.Fatalf("restore should return to original slot, got %v", got)
 	}
 	if ws.Layout.Ratio != ratio {
 		t.Fatalf("outer split ratio changed: %v -> %v", ratio, ws.Layout.Ratio)
 	}
 
-	// Hidden agent pane on the left restores to the left side.
-	if err := mgr.HidePane(agent.ID); err != nil {
+	// Hidden terminal pane on the left restores to the left side with its session intact.
+	termTab := primary.ActiveTerminal()
+	if err := mgr.HidePane(primary.ID); err != nil {
 		t.Fatal(err)
 	}
-	if mgr.FocusKind(PaneAgent) != agent || ws.Layout.LeafIDs()[0] != agent.ID {
-		t.Fatalf("agent should restore on the left, got %v", ws.Layout.LeafIDs())
+	if st := mgr.GlobalStats(); st.Terminals != 1 {
+		t.Fatalf("hidden terminals still count as live, got %d", st.Terminals)
+	}
+	if mgr.FocusKind(PaneTerminal) != primary || primary.ActiveTerminal() != termTab || ws.Layout.LeafIDs()[0] != primary.ID {
+		t.Fatalf("terminal should restore on the left, got %v", ws.Layout.LeafIDs())
 	}
 
 	// Sibling closed while hidden -> fall back to the default companion slot.
-	_ = mgr.HidePane(term.ID)
+	_ = mgr.HidePane(files.ID)
 	if err := mgr.ClosePane(diff.ID); err != nil {
 		t.Fatal(err)
 	}
-	mgr.Layouts().TogglePaneVisibility(PaneTerminal)
-	if got := ws.Layout.LeafIDs(); len(got) != 2 || got[1] != term.ID {
+	mgr.Layouts().TogglePaneVisibility(PaneFiles)
+	if got := ws.Layout.LeafIDs(); len(got) != 2 || got[1] != files.ID {
 		t.Fatalf("expected fallback placement, got %v", got)
 	}
 
 	// Closing a hidden pane destroys it; closing a tab releases hidden panes too.
-	_ = mgr.HidePane(term.ID)
-	if err := mgr.ClosePane(term.ID); err != nil || ws.Panes[term.ID] != nil || len(ws.Hidden) != 0 {
+	_ = mgr.HidePane(files.ID)
+	if err := mgr.ClosePane(files.ID); err != nil || ws.Panes[files.ID] != nil || len(ws.Hidden) != 0 {
 		t.Fatalf("closing a hidden pane should remove it, err=%v", err)
 	}
-	mgr.NewWorkspaceTabWithKind(PaneAgent)
+	mgr.NewWorkspaceTabWithKind(PaneTerminal)
 	second := ws.WorkspaceTab
 	mgr.TogglePane(PaneFiles)
-	files := ws.ActivePane()
+	files2 := ws.ActivePane()
 	mgr.TogglePane(PaneFiles)
-	if err := mgr.CloseWorkspaceTab(ws.ID, second.ID); err != nil || ws.Panes[files.ID] != nil {
+	if err := mgr.CloseWorkspaceTab(ws.ID, second.ID); err != nil || ws.Panes[files2.ID] != nil {
 		t.Fatalf("closing a tab should release its hidden panes, err=%v", err)
 	}
-	if err := mgr.HidePane(agent.ID); err == nil {
+	if err := mgr.HidePane(primary.ID); err == nil {
 		t.Fatal("the only visible pane must not be hidden")
 	}
 }
@@ -210,8 +186,8 @@ func TestWorkspaceTabTitlesAndCycling(t *testing.T) {
 	t.Cleanup(mgr.Close)
 	ws := mgr.ActiveWorkspace()
 	first := ws.WorkspaceTab
-	mgr.NewWorkspaceTabWithKind(PaneAgent)
-	mgr.NewWorkspaceTabWithKind(PaneAgent)
+	mgr.NewWorkspaceTabWithKind(PaneTerminal)
+	mgr.NewWorkspaceTabWithKind(PaneTerminal)
 	if mgr.CycleWorkspaceTab(1); ws.WorkspaceTab != first {
 		t.Fatal("next tab should wrap to the first")
 	}
@@ -262,62 +238,6 @@ func TestReviewControllerAcceptAndRejectHunk(t *testing.T) {
 	}
 }
 
-func testNativeConfig(defaultProvider, defaultModel string) config.Config {
-	cfg := config.Default()
-	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"anthropic": {Kind: "anthropic", Name: "Anthropic", BaseURL: "https://api.anthropic.com", APIKeyEnv: "ANTHROPIC_API_KEY"},
-		"openai":    {Kind: "openai-responses", Name: "OpenAI", BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY"},
-		"gemini":    {Kind: "gemini", Name: "Google Gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta", APIKeyEnv: "GEMINI_API_KEY"},
-		"ollama":    {Kind: "openai-chat", Name: "Ollama", BaseURL: "http://127.0.0.1:11434/v1"},
-	}
-	cfg.NativeAgent.DefaultProvider = defaultProvider
-	cfg.NativeAgent.DefaultModel = defaultModel
-	if defaultProvider != "" && defaultModel != "" {
-		cfg.NativeAgent.UpsertModel(config.ModelConfig{ID: defaultModel, Provider: defaultProvider})
-	}
-	return cfg
-}
-
-func TestNativeAgentControllerRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	cfg := testNativeConfig("openai", "gpt-5")
-	cfg.AgentSecrets = map[string]string{"openai": "sk-test"}
-
-	mgr := NewWorkspaceManager(ManagerOptions{
-		Root:        dir,
-		Config:      cfg,
-		SkipTermPTY: true,
-	})
-	defer mgr.Close()
-
-	ag := mgr.ActiveWorkspace().PrimaryAgent()
-	ag.SetProviderFactory(func(_ string, _ config.LLMProviderConfig, _, _ string) (llm.Provider, error) {
-		return &stubLLMProvider{reply: "Hello from dodo!"}, nil
-	})
-
-	if err := ag.Send("say hi", nil); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		snap := ag.Snapshot()
-		if !snap.TurnActive && len(snap.Items) >= 2 {
-			found := false
-			for _, it := range snap.Items {
-				if it.Kind == ItemAssistant && strings.Contains(it.Text, "Hello from dodo!") {
-					found = true
-				}
-			}
-			if found {
-				return
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for assistant reply; snapshot=%+v", ag.Snapshot())
-}
-
 func TestAddTerminalTabRestoresHiddenAndSpawnsNewTab(t *testing.T) {
 	mgr := NewWorkspaceManager(ManagerOptions{
 		Root:        t.TempDir(),
@@ -326,10 +246,13 @@ func TestAddTerminalTabRestoresHiddenAndSpawnsNewTab(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	termPane := mgr.TogglePane(PaneTerminal)
+	termPane := mgr.FocusKind(PaneTerminal)
 	if termPane == nil || len(termPane.Terms) != 1 {
 		t.Fatalf("expected 1 terminal tab initially, got %v", termPane)
 	}
+	// Open a companion pane so hiding the terminal pane is allowed.
+	mgr.TogglePane(PaneFiles)
+	mgr.FocusKind(PaneTerminal)
 	if err := mgr.Layouts().HideActivePane(); err != nil {
 		t.Fatalf("HideActivePane: %v", err)
 	}
@@ -361,7 +284,7 @@ func TestNewWorkspaceTabWithKind(t *testing.T) {
 		kind  PaneKind
 		title string
 	}{
-		{PaneTerminal, "Term"},
+		{PaneTerminal, "Term 2"},
 		{PaneFiles, "Files"},
 		{PaneDiff, "Diff"},
 		{PaneConfig, "Settings"},

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent/hooks"
 	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
+	"dodo/internal/hookrunner"
 	"dodo/internal/inbox"
 )
 
@@ -224,7 +224,7 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 			resp.Decision = "allow"
 		}
 		if cfgHooks := HooksForExternalAgent(cfg, agentName); len(cfgHooks) > 0 {
-			runner := hooks.NewHookRunner(wsRoot, false, false, cfgHooks)
+			runner := hookrunner.NewHookRunner(wsRoot, false, false, cfgHooks)
 			payload := map[string]any{
 				"agent":     agentName,
 				"rawEvent":  req.Event,

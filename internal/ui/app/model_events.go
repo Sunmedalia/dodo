@@ -40,7 +40,6 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 		m.restoreThemePreview()
 		m.clearTerminalProgressOnFocusChange()
 	}
-	m.reconcileLiveAgentOverlays(msg.Seq)
 	m.pruneClosedPanes()
 	wsChanged := false
 	if ws := m.store.ActiveWorkspace(); ws != nil {
@@ -58,7 +57,6 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	diffCmd := m.flushPendingDiffAction()
 	grpCmd := m.flushPendingGroupSelect()
 	cfgCmd := m.flushPendingConfigSection()
-	agCmd := m.flushPendingAgentAction()
 	var gitStatusCmd, scriptsCmd runtime.Cmd
 	if wsChanged {
 		gitStatusCmd = m.loadActiveWorkspaceGitStatusCmd()
@@ -70,7 +68,7 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 		m.pendingInitialFile = ""
 		initFileCmd = m.openFileInFilesPane(target, 0)
 	}
-	return runtime.Batch(geoCmd, bcastCmd, openCmd, diffCmd, grpCmd, cfgCmd, agCmd, gitStatusCmd, scriptsCmd, initFileCmd)
+	return runtime.Batch(geoCmd, bcastCmd, openCmd, diffCmd, grpCmd, cfgCmd, gitStatusCmd, scriptsCmd, initFileCmd)
 }
 
 func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {
@@ -89,6 +87,11 @@ func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime
 	}
 	if strings.HasPrefix(msg.Event.Type, "external_agent.") {
 		m.handleExternalAgentEvent(msg.Event)
+	}
+	if strings.HasPrefix(msg.Event.Type, "bot.") {
+		if bcmd := m.handleBotEvent(msg.Event); bcmd != nil {
+			cmds = append(cmds, bcmd)
+		}
 	}
 	if strings.HasPrefix(msg.Event.Type, "git.") {
 		if gcmd := m.loadActiveWorkspaceGitStatusCmd(); gcmd != nil {
@@ -142,29 +145,6 @@ func (m *WorkbenchModel) handleTerminalFrame(msg store.TerminalFrameMsg) runtime
 		cmds = append(cmds, cmd)
 	}
 	return runtime.Batch(cmds...)
-}
-
-func (m *WorkbenchModel) handleAgentStream(msg store.AgentStreamMsg) runtime.Cmd {
-	stale := false
-	if msg.PaneUID != "" {
-		if msg.Event.ResyncRequired || msg.Event.Kind == "resync_required" {
-			m.agentRevisions[msg.PaneUID] = 0
-		} else {
-			rev := msg.Event.Revision
-			if msg.Event.Snapshot != nil && msg.Event.Snapshot.Revision > rev {
-				rev = msg.Event.Snapshot.Revision
-			}
-			if rev > 0 && rev < m.agentRevisions[msg.PaneUID] {
-				stale = true
-			} else if rev > m.agentRevisions[msg.PaneUID] {
-				m.agentRevisions[msg.PaneUID] = rev
-			}
-		}
-	}
-	if !stale {
-		m.syncAgentStreamIntoStore(msg)
-	}
-	return m.forwardToPaneUID(msg.PaneUID, msg)
 }
 
 func (m *WorkbenchModel) handleActionResult(msg store.ActionResultMsg) runtime.Cmd {

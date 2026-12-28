@@ -88,14 +88,20 @@ func TestConfigParityFixesAllP0P1P2(t *testing.T) {
 		t.Fatalf("expected header Modified count badge:\n%s", th.ViewText())
 	}
 
-	// 2. Agent Config shortcut row in General emits open_agent_config HostAction.
-	for i := 0; i < 12; i++ {
-		th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	// 2. Bot section (7 / FocusActionMsg("section:bot")) configures Bot protocol & API key.
+	th.Send(pane.FocusActionMsg{PaneUID: "pn-cfg-par", Action: "section:bot"})
+	if !strings.Contains(th.ViewText(), "Bot Enabled") || !strings.Contains(th.ViewText(), "Protocol Kind") {
+		t.Fatalf("expected Bot settings section rendered:\n%s", th.ViewText())
 	}
-	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
-	if len(hostActions) != 1 || hostActions[0].Kind != "open_agent_config" || hostActions[0].Target != "providers" {
-		t.Fatalf("expected open_agent_config providers HostAction, got %+v", hostActions)
+	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone) // Protocol Kind
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)  // cycles openai-chat -> openai-responses
+	th.DrainCmds(ctx)
+	fp.mu.Lock()
+	if fp.snap.Bot.Kind != "openai-responses" {
+		t.Fatalf("expected Bot Kind cycled to openai-responses, got %q", fp.snap.Bot.Kind)
 	}
+	fp.mu.Unlock()
+	_ = hostActions
 
 	// 3. Workspace inherited parent trust displays "ON (parent)" and blocks direct toggle-off.
 	th.SendKey(tcell.KeyRune, '2', tcell.ModNone)

@@ -57,9 +57,7 @@ type (
 	MuxWorktreeRemoveRequest  = appport.WorktreeRemoveRequest
 	MuxGitActionResponse      = appport.GitActionResult
 
-	// --- Config & Model Catalog Wire DTOs ---
-	MuxProviderSummary     = appport.ProviderSummary
-	MuxModelSummary        = appport.ModelSummary
+	// --- Config Wire DTOs ---
 	MuxConfigSnapshot      = appport.ConfigSnapshot
 	MuxConfigUpdateRequest = appport.ConfigUpdateRequest
 )

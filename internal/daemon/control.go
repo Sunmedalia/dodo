@@ -38,9 +38,6 @@ const (
 	ActionMuxRenamePane      = "mux.rename_pane"
 	ActionMuxRespawnPane     = "mux.respawn_pane"
 	ActionMuxSwapPane        = "mux.swap_pane"
-	ActionMuxPermissions     = "mux.permissions"
-	ActionMuxApprove         = "mux.approve"
-	ActionMuxAgent           = "mux.agent"
 	ActionMuxOpen            = "mux.open"
 	ActionMuxDumpLayout      = "mux.dump_layout"
 	ActionMuxApplyLayout     = "mux.apply_layout"
@@ -231,86 +228,48 @@ type MuxCaptureRequest struct {
 	SinceSeq        uint64 `json:"sinceSeq,omitempty"`
 }
 
-// Permission wire DTO aliases keep daemon callers source-compatible while
-// canonical pure-stdlib definitions live in dodo/internal/appport.
-type (
-	MuxPermissionOption = appport.PermissionOption
-	MuxPermissionInfo   = appport.PermissionItem
-)
-
-type MuxAgentToolCallInfo struct {
-	ID         string `json:"id,omitempty"`
-	Name       string `json:"name,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Status     string `json:"status,omitempty"`
-	DurationMs int64  `json:"durationMs,omitempty"`
-}
-
-type MuxAgentCapture struct {
-	AgentID           string                 `json:"agentId,omitempty"`
-	AgentName         string                 `json:"agentName,omitempty"`
-	ProviderID        string                 `json:"providerId,omitempty"`
-	Model             string                 `json:"model,omitempty"`
-	Mode              string                 `json:"mode,omitempty"`
-	State             string                 `json:"state,omitempty"`
-	TurnActive        bool                   `json:"turnActive"`
-	LastAssistantText string                 `json:"lastAssistantText,omitempty"`
-	ToolCalls         []MuxAgentToolCallInfo `json:"toolCalls,omitempty"`
-	Permissions       []MuxPermissionInfo    `json:"permissions,omitempty"`
-	InputTokens       int                    `json:"inputTokens,omitempty"`
-	OutputTokens      int                    `json:"outputTokens,omitempty"`
-	CostUSD           float64                `json:"costUsd,omitempty"`
-	Verification      string                 `json:"verification,omitempty"`
-	LastError         string                 `json:"lastError,omitempty"`
-	Queued            []string               `json:"queued,omitempty"`
-}
-
 type MuxCaptureResponse struct {
-	DaemonID               string           `json:"daemonId,omitempty"`
-	WorkspaceRef           string           `json:"workspaceRef,omitempty"`
-	TabRef                 string           `json:"tabRef,omitempty"`
-	PaneRef                string           `json:"paneRef,omitempty"`
-	PaneUID                string           `json:"paneUid,omitempty"`
-	WorkspaceID            int              `json:"workspaceId"`
-	WorkspaceTitle         string           `json:"workspaceTitle"`
-	TabID                  int              `json:"tabId,omitempty"`
-	PaneID                 int              `json:"paneId"`
-	Kind                   string           `json:"kind"`
-	Focused                bool             `json:"focused"`
-	Width                  int              `json:"width"`
-	Height                 int              `json:"height"`
-	Cursor                 *MuxCursorInfo   `json:"cursor,omitempty"`
-	AltScreen              bool             `json:"altScreen,omitempty"`
-	BracketedPaste         bool             `json:"bracketedPaste,omitempty"`
-	CWD                    string           `json:"cwd,omitempty"`
-	Title                  string           `json:"title,omitempty"`
-	Foreground             string           `json:"foreground,omitempty"`
-	DetectedAgent          *MuxAgentBadge   `json:"detectedAgent,omitempty"`
-	Idle                   *bool            `json:"idle,omitempty"`
-	Exited                 bool             `json:"exited,omitempty"`
-	ExitCode               int              `json:"exitCode,omitempty"`
-	ScrollbackLen          int              `json:"scrollbackLen,omitempty"`
-	FeedSeq                uint64           `json:"feedSeq,omitempty"`
-	ShellState             string           `json:"shellState,omitempty"`
-	CmdSeq                 uint64           `json:"cmdSeq,omitempty"`
-	LastExitCode           *int             `json:"lastExitCode,omitempty"`
-	AgentID                string           `json:"agentId,omitempty"`
-	AgentState             string           `json:"agentState,omitempty"`
-	AgentTurnActive        bool             `json:"agentTurnActive,omitempty"`
-	PendingPermissions     int              `json:"pendingPermissions,omitempty"`
-	Blocked                bool             `json:"blocked,omitempty"`
-	BlockSource            string           `json:"blockSource,omitempty"`
-	BlockKind              string           `json:"blockKind,omitempty"`
-	BlockSummary           string           `json:"blockSummary,omitempty"`
-	ExternalAgent          string           `json:"externalAgent,omitempty"`
-	ExternalAgentState     string           `json:"externalAgentState,omitempty"`
-	ExternalAgentUpdatedMs int64            `json:"externalAgentUpdatedMs,omitempty"`
-	State                  string           `json:"state,omitempty"`
-	Agent                  *MuxAgentCapture `json:"agent,omitempty"`
-	Hash                   string           `json:"hash"`
-	Changed                bool             `json:"changed"`
-	Text                   string           `json:"text"`
-	Lines                  []string         `json:"lines"`
+	DaemonID               string         `json:"daemonId,omitempty"`
+	WorkspaceRef           string         `json:"workspaceRef,omitempty"`
+	TabRef                 string         `json:"tabRef,omitempty"`
+	PaneRef                string         `json:"paneRef,omitempty"`
+	PaneUID                string         `json:"paneUid,omitempty"`
+	WorkspaceID            int            `json:"workspaceId"`
+	WorkspaceTitle         string         `json:"workspaceTitle"`
+	TabID                  int            `json:"tabId,omitempty"`
+	PaneID                 int            `json:"paneId"`
+	Kind                   string         `json:"kind"`
+	Focused                bool           `json:"focused"`
+	Width                  int            `json:"width"`
+	Height                 int            `json:"height"`
+	Cursor                 *MuxCursorInfo `json:"cursor,omitempty"`
+	AltScreen              bool           `json:"altScreen,omitempty"`
+	BracketedPaste         bool           `json:"bracketedPaste,omitempty"`
+	CWD                    string         `json:"cwd,omitempty"`
+	Title                  string         `json:"title,omitempty"`
+	Foreground             string         `json:"foreground,omitempty"`
+	DetectedAgent          *MuxAgentBadge `json:"detectedAgent,omitempty"`
+	Idle                   *bool          `json:"idle,omitempty"`
+	Exited                 bool           `json:"exited,omitempty"`
+	ExitCode               int            `json:"exitCode,omitempty"`
+	ScrollbackLen          int            `json:"scrollbackLen,omitempty"`
+	FeedSeq                uint64         `json:"feedSeq,omitempty"`
+	ShellState             string         `json:"shellState,omitempty"`
+	CmdSeq                 uint64         `json:"cmdSeq,omitempty"`
+	LastExitCode           *int           `json:"lastExitCode,omitempty"`
+	PendingPermissions     int            `json:"pendingPermissions,omitempty"`
+	Blocked                bool           `json:"blocked,omitempty"`
+	BlockSource            string         `json:"blockSource,omitempty"`
+	BlockKind              string         `json:"blockKind,omitempty"`
+	BlockSummary           string         `json:"blockSummary,omitempty"`
+	ExternalAgent          string         `json:"externalAgent,omitempty"`
+	ExternalAgentState     string         `json:"externalAgentState,omitempty"`
+	ExternalAgentUpdatedMs int64          `json:"externalAgentUpdatedMs,omitempty"`
+	State                  string         `json:"state,omitempty"`
+	Hash                   string         `json:"hash"`
+	Changed                bool           `json:"changed"`
+	Text                   string         `json:"text"`
+	Lines                  []string       `json:"lines"`
 }
 
 type MuxBlockInfo struct {
@@ -374,17 +333,16 @@ type MuxWaitResponse struct {
 }
 
 type MuxPromptRequest struct {
-	Target          string                     `json:"target,omitempty"`
-	Prompt          string                     `json:"prompt"`
-	FocusPaths      []string                   `json:"focusPaths,omitempty"`
-	Attachments     []appport.PromptAttachment `json:"attachments,omitempty"`
-	Wait            bool                       `json:"wait,omitempty"`
-	TimeoutMs       int                        `json:"timeoutMs,omitempty"`
-	StallMs         int                        `json:"stallMs,omitempty"`
-	Capture         bool                       `json:"capture,omitempty"`
-	ScrollbackLines int                        `json:"scrollbackLines,omitempty"`
-	LastLines       int                        `json:"lastLines,omitempty"`
-	JoinWrapped     bool                       `json:"joinWrapped,omitempty"`
+	Target          string   `json:"target,omitempty"`
+	Prompt          string   `json:"prompt"`
+	FocusPaths      []string `json:"focusPaths,omitempty"`
+	Wait            bool     `json:"wait,omitempty"`
+	TimeoutMs       int      `json:"timeoutMs,omitempty"`
+	StallMs         int      `json:"stallMs,omitempty"`
+	Capture         bool     `json:"capture,omitempty"`
+	ScrollbackLines int      `json:"scrollbackLines,omitempty"`
+	LastLines       int      `json:"lastLines,omitempty"`
+	JoinWrapped     bool     `json:"joinWrapped,omitempty"`
 }
 
 type MuxPromptResponse struct {

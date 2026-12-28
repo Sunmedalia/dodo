@@ -77,14 +77,14 @@ func TestConfigWatcherHotReloadErrorRecoveryAndSelfWriteDedupe(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(wsRoot, ".dodo"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(wsRoot, ".dodo", "config.jsonc"), []byte(`{"nativeAgent":{"maxStepsPerTurn":33}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(wsRoot, ".dodo", "config.jsonc"), []byte(`{"terminalScrollback":25000}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	gotProject := false
 	for time.Now().Before(deadline) {
 		ev, ok := waitEvent(500 * time.Millisecond)
-		if ok && ev.Err == nil && ev.Config.NativeAgent.MaxStepsPerTurn == 33 {
+		if ok && ev.Err == nil && ev.Config.TerminalScrollback == 25000 {
 			gotProject = true
 			break
 		}
@@ -239,7 +239,7 @@ func TestConfigWatcherConcurrentWritesAndCloseNoDeadlockOrFDLeak(t *testing.T) {
 				default:
 				}
 				_ = os.WriteFile(cfgPath, []byte(fmt.Sprintf(`{"theme":{"name":"theme-%d"}}`, i%5)), 0o600)
-				_ = os.WriteFile(filepath.Join(wsRoot, ".dodo", "config.jsonc"), []byte(fmt.Sprintf(`{"nativeAgent":{"maxStepsPerTurn":%d}}`, 10+i%5)), 0o600)
+				_ = os.WriteFile(filepath.Join(wsRoot, ".dodo", "config.jsonc"), []byte(fmt.Sprintf(`{"terminalScrollback":%d}`, 10000+i%5*100)), 0o600)
 				scratch := filepath.Join(dir, fmt.Sprintf("tmp-%d.txt", i%4))
 				_ = os.WriteFile(scratch, []byte("x"), 0o600)
 				_ = os.Remove(scratch)

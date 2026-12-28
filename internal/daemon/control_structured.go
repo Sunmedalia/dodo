@@ -7,7 +7,6 @@ import (
 )
 
 const (
-	ActionMuxAgentSnapshot = "mux.agent.snapshot"
 	ActionMuxReviewList    = "mux.review.list"
 	ActionMuxReviewDecide  = "mux.review.decide"
 	ActionMuxReviewContext = "mux.review.context"
@@ -105,17 +104,6 @@ type MuxOrchestrationResponse struct {
 	Output       string                        `json:"output,omitempty"`
 	Verification *MuxOrchestrationVerification `json:"verification,omitempty"`
 }
-
-type MuxAgentSnapshotRequest struct {
-	Target string `json:"target,omitempty"`
-}
-
-// Structured transcript and review wire DTO aliases keep daemon callers
-// source-compatible while canonical pure-stdlib definitions live in dodo/internal/appport.
-type (
-	MuxTranscriptItem        = appport.TranscriptItem
-	MuxAgentSnapshotResponse = appport.AgentTranscriptSnapshot
-)
 
 type MuxReviewListRequest struct {
 	FileOffset       int    `json:"fileOffset,omitempty"`

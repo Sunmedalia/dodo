@@ -3,7 +3,6 @@ package group
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 
 	"dodo/internal/appport"
@@ -263,32 +262,6 @@ func (m *Model) loadMemberModelsCmd(groupID, agentID, binaryPath string) runtime
 		}
 		res, err := collab.GetGroupMemberModels(ctx, groupID, agentID, binaryPath)
 		return groupMemberModelsLoadedMsg{paneUID: paneUID, agentID: agentID, res: res, err: err}
-	}
-}
-
-func (m *Model) loadNativeModelsCmd() runtime.Cmd {
-	if m.configPort == nil {
-		return nil
-	}
-	paneUID := m.paneUID
-	port := m.configPort
-	return func(ctx context.Context) runtime.Msg {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		snap, err := port.GetConfig(ctx)
-		if err != nil {
-			return groupNativeModelsLoadedMsg{paneUID: paneUID, err: err}
-		}
-		var ids []string
-		for _, mdl := range snap.Models {
-			if mdl.Disabled || mdl.ProviderID == "" || mdl.ModelID == "" {
-				continue
-			}
-			ids = append(ids, mdl.ProviderID+"/"+mdl.ModelID)
-		}
-		sort.Strings(ids)
-		return groupNativeModelsLoadedMsg{paneUID: paneUID, models: ids}
 	}
 }
 

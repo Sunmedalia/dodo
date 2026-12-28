@@ -408,14 +408,14 @@ func (s *WorkbenchDomainService) WorkbenchCreateWorktree(ctx context.Context, re
 	if name == "" {
 		return appport.WorkspaceInfo{}, appport.NewError(appport.CodeInvalidArgument, "worktree name is required")
 	}
-	kind := core.PaneAgent
+	kind := core.PaneTerminal
 	switch strings.ToLower(strings.TrimSpace(req.InitialKind)) {
-	case "terminal":
+	case "", "terminal":
 		kind = core.PaneTerminal
 	case "files":
 		kind = core.PaneFiles
-	case "", "agent":
-		kind = core.PaneAgent
+	case "diff":
+		kind = core.PaneDiff
 	default:
 		return appport.WorkspaceInfo{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("unsupported initial pane kind %q", req.InitialKind))
 	}

@@ -53,22 +53,10 @@ func staleAgentHook(ext *ExternalAgentStatus, insp terminal.Inspection, before t
 }
 
 // paneBlockStatus returns the unified blocked/approval state for any pane,
-// strictly prioritizing Native > Hook > Screen signals.
+// strictly prioritizing Hook > Screen signals.
 func paneBlockStatus(p *Pane) (blocked bool, source, kind, summary, agentName, permID string) {
 	if p == nil {
 		return false, "", "", "", "", ""
-	}
-	var nativePerm *termctrl.NativePermissionSignal
-	if p.Agent != nil {
-		snap := p.Agent.Summary()
-		if len(snap.Permissions) > 0 {
-			perm := snap.Permissions[0]
-			nativePerm = &termctrl.NativePermissionSignal{
-				ID:        perm.ID,
-				Title:     perm.Title,
-				AgentName: snap.AgentName,
-			}
-		}
 	}
 	var extSig *termctrl.ExternalBlockSignal
 	if ext := p.ExternalAgentStatus(); ext != nil {
@@ -78,7 +66,7 @@ func paneBlockStatus(p *Pane) (blocked bool, source, kind, summary, agentName, p
 			Message: ext.Message,
 		}
 	}
-	st := termctrl.ResolveBlockStatus(p.ID, nativePerm, extSig, p.DetectedAgentStatus())
+	st := termctrl.ResolveBlockStatus(p.ID, nil, extSig, p.DetectedAgentStatus())
 	return st.Blocked, st.Source, st.Kind, st.Summary, st.AgentName, st.PermID
 }
 

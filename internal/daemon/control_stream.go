@@ -7,7 +7,6 @@ const (
 	SubscribeKindEvents   = "events"
 	SubscribeKindFollow   = "follow"
 	SubscribeKindTerminal = "terminal"
-	SubscribeKindAgent    = "agent"
 )
 
 // Control actions backing TerminalStreamPort and WorkbenchSurfacePort over the daemon RPC channel.
@@ -33,7 +32,6 @@ type (
 	MuxTerminalScrollbackPage    = appport.TerminalScrollbackPage
 	MuxTerminalMouseRequest      = appport.TerminalMouseRequest
 	MuxTerminalTabInfo           = appport.TerminalTabInfo
-	MuxAgentStreamEvent          = appport.AgentStreamEvent
 	MuxSetSplitRatioRequest      = appport.SetSplitRatioRequest
 	MuxMoveTabRequest            = appport.MoveTabRequest
 	MuxRootSplitMoveRequest      = appport.RootSplitMoveRequest

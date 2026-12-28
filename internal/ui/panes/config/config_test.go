@@ -78,8 +78,13 @@ func TestConfigSectionsToggleThemePersistAndReload(t *testing.T) {
 			DesktopNotifications: "auto",
 			ThemeName:            "dark",
 			AvailableThemes:      []string{"dark", "light", "high-contrast"},
-			Providers: []appport.ProviderSummary{
-				{ID: "anthropic", Name: "Anthropic", Kind: "anthropic", HasAPIKey: true, ModelCount: 2},
+			Bot: appport.BotConfigInfo{
+				Enabled:            true,
+				Kind:               "openai-chat",
+				Model:              "gpt-4o-mini",
+				ConfirmDestructive: true,
+				MaxSteps:           12,
+				TimeoutSec:         90,
 			},
 		},
 	}

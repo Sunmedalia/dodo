@@ -37,13 +37,11 @@ func TestLayoutCommandPortCompositionMethodSet(t *testing.T) {
 	}
 }
 
-// stubWorkbenchClient satisfies all 17 sub-port interfaces via embedded nil
+// stubWorkbenchClient satisfies all 18 sub-port interfaces via embedded nil
 // interfaces solely for testing WorkbenchClient completeness mechanics.
 type stubWorkbenchClient struct {
 	WorkspaceQueryPort
 	LayoutCommandPort
-	AgentSessionPort
-	ApprovalPort
 	ReviewPort
 	TaskPort
 	TerminalIOPort
@@ -58,8 +56,8 @@ type stubWorkbenchClient struct {
 	GitPort
 	ConfigPort
 	TerminalStreamPort
-	AgentStreamPort
 	WorkbenchSurfacePort
+	BotPort
 }
 
 func fullStubWorkbenchClient() WorkbenchClient {
@@ -67,8 +65,6 @@ func fullStubWorkbenchClient() WorkbenchClient {
 	return WorkbenchClient{
 		Queries:        s,
 		Layout:         s,
-		Agent:          s,
-		Approvals:      s,
 		Review:         s,
 		Tasks:          s,
 		Terminal:       s,
@@ -83,8 +79,8 @@ func fullStubWorkbenchClient() WorkbenchClient {
 		Git:            s,
 		Config:         s,
 		TerminalStream: s,
-		AgentStream:    s,
 		Surface:        s,
+		Bot:            s,
 	}
 }
 
@@ -92,8 +88,8 @@ func TestWorkbenchClientCompletenessAndPortInvariants(t *testing.T) {
 	t.Parallel()
 
 	wbType := reflect.TypeOf(WorkbenchClient{})
-	if wbType.NumField() != 20 {
-		t.Fatalf("WorkbenchClient field count = %d, want 20", wbType.NumField())
+	if wbType.NumField() != 18 {
+		t.Fatalf("WorkbenchClient field count = %d, want 18", wbType.NumField())
 	}
 
 	var expectedRequired []string
@@ -109,7 +105,6 @@ func TestWorkbenchClientCompletenessAndPortInvariants(t *testing.T) {
 		if f.Type.NumMethod() == 0 || f.Type.NumMethod() > 20 {
 			t.Fatalf("WorkbenchClient.%s method count = %d, want 1..20", f.Name, f.Type.NumMethod())
 		}
-		// Every port method must take context.Context as first argument and return error as final result.
 		for m := 0; m < f.Type.NumMethod(); m++ {
 			meth := f.Type.Method(m)
 			if meth.Type.NumIn() == 0 || meth.Type.In(0) != ctxType {
@@ -121,7 +116,6 @@ func TestWorkbenchClientCompletenessAndPortInvariants(t *testing.T) {
 		}
 	}
 
-	// Zero-value WorkbenchClient reports required fields in declaration order.
 	var empty WorkbenchClient
 	if empty.Complete() {
 		t.Fatal("empty WorkbenchClient must not report Complete()")
@@ -130,7 +124,6 @@ func TestWorkbenchClientCompletenessAndPortInvariants(t *testing.T) {
 		t.Fatalf("empty MissingPorts() = %v, want %v", got, expectedRequired)
 	}
 
-	// Fully populated WorkbenchClient reports Complete() == true and no missing ports.
 	full := fullStubWorkbenchClient()
 	if !full.Complete() {
 		t.Fatalf("full WorkbenchClient must report Complete(), missing=%v", full.MissingPorts())
@@ -139,7 +132,6 @@ func TestWorkbenchClientCompletenessAndPortInvariants(t *testing.T) {
 		t.Fatalf("full WorkbenchClient MissingPorts() = %v, want empty", missing)
 	}
 
-	// Clearing any single sub-port makes Complete() false and reports exactly that field.
 	for i := 0; i < wbType.NumField(); i++ {
 		fieldName := wbType.Field(i).Name
 		partial := fullStubWorkbenchClient()

@@ -27,8 +27,8 @@ func TestWorkspaceManagerCompanionAndMuxRPC(t *testing.T) {
 	disp := NewControlDispatcher(mgr)
 
 	ws := mgr.ActiveWorkspace()
-	if ws == nil || ws.ActivePane().Kind != core.PaneAgent {
-		t.Fatalf("expected initial agent pane")
+	if ws == nil || ws.ActivePane().Kind != core.PaneTerminal {
+		t.Fatalf("expected initial terminal pane")
 	}
 
 	fp := mgr.TogglePane(core.PaneFiles)
@@ -45,8 +45,8 @@ func TestWorkspaceManagerCompanionAndMuxRPC(t *testing.T) {
 	}
 
 	mgr.TogglePane(core.PaneFiles)
-	if len(ws.Layout.LeafIDs()) != 1 || ws.ActivePane().Kind != core.PaneAgent {
-		t.Fatalf("expected toggle to hide companion and return to agent")
+	if len(ws.Layout.LeafIDs()) != 1 || ws.ActivePane().Kind != core.PaneTerminal {
+		t.Fatalf("expected toggle to hide companion and return to terminal")
 	}
 	if ws.Panes[fp.ID] != fp || mgr.Queries().PaneState(core.PaneFiles) != core.PaneHidden {
 		t.Fatalf("hidden Files pane should stay alive")

@@ -7,7 +7,6 @@ build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo ./cmd/dodo
 
 build-all: build
-	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo-agent ./cmd/dodo-agent
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo-server ./cmd/dodo-server
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dodo-tui ./cmd/dodo-tui
 
@@ -37,7 +36,7 @@ check:
 	go vet ./...
 
 bench:
-	go test ./internal/agent/harness ./internal/agent/tools ./internal/review ./internal/search -run '^$$' -bench . -benchmem -count=3
+	go test ./internal/review ./internal/search ./internal/bot -run '^$$' -bench . -benchmem -count=3
 
 SOAK_ARGS ?= --quick
 
@@ -57,4 +56,4 @@ test-upgrade-compat:
 	python3 scripts/test_upgrade_compat.py --candidate-bin "$$bin" $(if $(BASELINE_BIN),--baseline-bin "$(BASELINE_BIN)") $(if $(BASELINE_TAG),--baseline-tag "$(BASELINE_TAG)")
 
 clean:
-	rm -f dodo dodo.exe dodo-agent dodo-server dodo-tui cmd/dodo/rsrc_windows_*.syso coverage.out
+	rm -f dodo dodo.exe dodo-server dodo-tui cmd/dodo/rsrc_windows_*.syso coverage.out

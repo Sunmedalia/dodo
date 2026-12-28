@@ -5,18 +5,6 @@ import (
 	"fmt"
 )
 
-type agentRestoreTask struct {
-	ag         *AgentController
-	agentID    string
-	sessionID  string
-	providerID string
-	model      string
-	mode       string
-	wsRoot     string
-	wsID       int
-	paneID     int
-}
-
 type fileOpenTask struct {
 	fc     *FilesController
 	path   string
@@ -28,7 +16,6 @@ func (w managerSessionWorkbench) runRestorePostTasks(
 	ctx context.Context,
 	createdWS []*Workspace,
 	fileTasks []fileOpenTask,
-	agentTasks []agentRestoreTask,
 	opts RestoreOptions,
 	res *WorkbenchRestoreResult,
 ) {
@@ -101,101 +88,6 @@ func (w managerSessionWorkbench) runRestorePostTasks(
 			}
 			if st, err := m.backend.GitReadStatus(taskCtx, ws.Root); err == nil && st.Branch != "" {
 				m.SetWorkspaceBranch(ws.ID, st.Branch)
-			}
-		}
-		for _, at := range agentTasks {
-			if m.termDrain.Closed() {
-				return
-			}
-			if at.agentID != "" && at.agentID != at.ag.Snapshot().AgentID {
-				if err := at.ag.SwitchAgent(at.agentID); err != nil && recordRes {
-					res.Warnings = append(res.Warnings, fmt.Sprintf("agent switch %q: %v", at.agentID, err))
-				}
-			}
-			if at.mode != "" {
-				_ = at.ag.SetMode(at.mode)
-			}
-			if at.providerID != "" && at.model != "" && at.ag.Snapshot().IsNative {
-				_ = at.ag.SetNativeProviderModel(at.providerID, at.model)
-			}
-			if at.sessionID != "" {
-				if at.ag.BackendCapabilities().SupportsResume {
-					exists, existErr := at.ag.SessionExists(at.sessionID)
-					if existErr != nil {
-						item := RestoreReportItem{
-							Category:    "session",
-							ID:          fmt.Sprintf("session-%d", at.paneID),
-							Label:       at.sessionID,
-							Status:      "failed",
-							Detail:      existErr.Error(),
-							Retryable:   true,
-							WorkspaceID: at.wsID,
-							PaneID:      at.paneID,
-							SessionID:   at.sessionID,
-						}
-						if recordRes {
-							res.Warnings = append(res.Warnings, fmt.Sprintf("check agent session %s: %v", at.sessionID, existErr))
-							res.Report.Add(item)
-						} else if m.sessionSvc != nil {
-							m.sessionSvc.RecordAsyncRestoreItem(restoreGen, item)
-						}
-						continue
-					}
-					if !exists {
-						item := RestoreReportItem{
-							Category:    "session",
-							ID:          fmt.Sprintf("session-%d", at.paneID),
-							Label:       at.sessionID,
-							Status:      "skipped",
-							Detail:      "saved agent session no longer exists in storage",
-							WorkspaceID: at.wsID,
-							PaneID:      at.paneID,
-							SessionID:   at.sessionID,
-						}
-						if recordRes {
-							res.Warnings = append(res.Warnings, fmt.Sprintf("agent session %s no longer exists in storage", at.sessionID))
-							res.Report.Add(item)
-						} else if m.sessionSvc != nil {
-							m.sessionSvc.RecordAsyncRestoreItem(restoreGen, item)
-						}
-						continue
-					}
-				}
-				if err := at.ag.ResumeSession(at.sessionID); err != nil {
-					item := RestoreReportItem{
-						Category:    "session",
-						ID:          fmt.Sprintf("session-%d", at.paneID),
-						Label:       at.sessionID,
-						Status:      "failed",
-						Detail:      err.Error(),
-						Retryable:   true,
-						WorkspaceID: at.wsID,
-						PaneID:      at.paneID,
-						SessionID:   at.sessionID,
-					}
-					if recordRes {
-						res.Warnings = append(res.Warnings, fmt.Sprintf("resume agent session %s: %v", at.sessionID, err))
-						res.Report.Add(item)
-					} else if m.sessionSvc != nil {
-						m.sessionSvc.RecordAsyncRestoreItem(restoreGen, item)
-					}
-				} else {
-					item := RestoreReportItem{
-						Category:    "session",
-						ID:          fmt.Sprintf("session-%d", at.paneID),
-						Label:       at.sessionID,
-						Status:      "succeeded",
-						WorkspaceID: at.wsID,
-						PaneID:      at.paneID,
-						SessionID:   at.sessionID,
-					}
-					if recordRes {
-						res.ResumedAgent++
-						res.Report.Add(item)
-					} else if m.sessionSvc != nil {
-						m.sessionSvc.RecordAsyncRestoreItem(restoreGen, item)
-					}
-				}
 			}
 		}
 		if !recordRes {
@@ -279,20 +171,6 @@ func (w managerSessionWorkbench) RetryFailedRestoreItems(ctx context.Context, re
 				err = fmt.Errorf("files controller unavailable for pane %d", item.PaneID)
 			} else {
 				err = fc.OpenFile(ctx, item.FilePath)
-			}
-		case item.Category == "session" && item.SessionID != "":
-			m.mu.RLock()
-			var ag *AgentController
-			if ws := wsByIDLocked(item.WorkspaceID); ws != nil {
-				if p := ws.Panes[item.PaneID]; p != nil {
-					ag = p.Agent
-				}
-			}
-			m.mu.RUnlock()
-			if ag == nil {
-				err = fmt.Errorf("agent pane %d unavailable", item.PaneID)
-			} else {
-				err = ag.ResumeSession(item.SessionID)
 			}
 		default:
 			updated.Add(item)

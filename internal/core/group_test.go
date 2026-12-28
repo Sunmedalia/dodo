@@ -13,6 +13,7 @@ import (
 	"dodo/internal/daemon"
 	"dodo/internal/group"
 	"dodo/internal/inbox"
+	"dodo/internal/terminal"
 )
 
 func newTestGroupManager(t *testing.T, dir string) *WorkspaceManager {
@@ -58,10 +59,22 @@ func TestGroupAttachDoesNotClosePaneOnRemove(t *testing.T) {
 	mgr := newTestGroupManager(t, dir)
 
 	ws := mgr.ActiveWorkspace()
-	agentPane := ws.ActivePane()
-	if agentPane == nil || agentPane.Kind != PaneAgent {
-		t.Fatalf("expected initial PaneAgent, got %+v", agentPane)
+	termPane := ws.ActivePane()
+	if termPane == nil || termPane.Kind != PaneTerminal {
+		t.Fatalf("expected initial PaneTerminal, got %+v", termPane)
 	}
+	backend := newGroupTestBackend("claude", 4242)
+	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 80, Height: 24, DirectProgram: true})
+	if err != nil {
+		t.Fatalf("StartBackendWithOptions: %v", err)
+	}
+	defer sess.Close()
+	termPane.ActiveTerminal().Session = sess
+	termPane.SetExternalAgent(&ExternalAgentStatus{
+		Agent:     "claude",
+		State:     "idle",
+		UpdatedAt: time.Now(),
+	})
 
 	g, err := mgr.EnsureDefaultGroup()
 	if err != nil {
@@ -74,34 +87,34 @@ func TestGroupAttachDoesNotClosePaneOnRemove(t *testing.T) {
 	}
 	foundRunning := false
 	for _, c := range cands {
-		if c.Kind == "running_pane" && c.PaneUID == agentPane.UID {
+		if c.Kind == "running_pane" && c.PaneUID == termPane.UID {
 			foundRunning = true
 			break
 		}
 	}
 	if !foundRunning {
-		t.Fatalf("expected running PaneAgent %s in candidates: %+v", agentPane.UID, cands)
+		t.Fatalf("expected running external agent pane %s in candidates: %+v", termPane.UID, cands)
 	}
 
 	mem, err := mgr.AddGroupMember(context.Background(), group.AddMemberRequest{
 		Group:  g.ID,
-		Pane:   agentPane.UID,
-		Alias:  "dodo",
+		Pane:   termPane.UID,
+		Alias:  "claude",
 		Source: group.SourceAttached,
 	})
 	if err != nil {
 		t.Fatalf("AddGroupMember attach: %v", err)
 	}
-	if mem.Source != group.SourceAttached || mem.PaneUID != agentPane.UID {
+	if mem.Source != group.SourceAttached || mem.PaneUID != termPane.UID {
 		t.Fatalf("unexpected attached member: %+v", mem)
 	}
 
-	if _, err := mgr.Groups().RemoveGroupMember(g.ID, "dodo", true); err != nil {
+	if _, err := mgr.Groups().RemoveGroupMember(g.ID, "claude", true); err != nil {
 		t.Fatalf("RemoveGroupMember: %v", err)
 	}
 	// Attached pane MUST remain alive even when closePane=true.
 	mgr.mu.RLock()
-	stillAlive := ws.Panes[agentPane.ID] != nil
+	stillAlive := ws.Panes[termPane.ID] != nil
 	mgr.mu.RUnlock()
 	if !stillAlive {
 		t.Fatal("attached pane was closed on RemoveGroupMember")
@@ -232,5 +245,4 @@ func TestGroupSessionSnapshotRoundTrip(t *testing.T) {
 	if !found {
 		t.Fatal("restored snapshot did not preserve PaneGroup.GroupID")
 	}
-	_ = config.NativeAgentID
 }

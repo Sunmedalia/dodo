@@ -225,15 +225,6 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 				leaf.Terms = terms
 			}
 		}
-	case PaneAgent:
-		if p.Agent != nil {
-			snap := p.Agent.Snapshot()
-			leaf.AgentID = snap.AgentID
-			leaf.AgentSessionID = snap.SessionID
-			leaf.ProviderID = snap.ProviderID
-			leaf.Model = snap.Model
-			leaf.Mode = snap.Mode
-		}
 	case PaneFiles:
 		fc := p.Files
 		if fc == nil {

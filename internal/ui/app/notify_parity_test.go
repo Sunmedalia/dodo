@@ -64,7 +64,8 @@ func TestAutoModeNotificationGatingUnreadDoneReturnJumpAndToastHistory(t *testin
 	for i := range snap.Panes {
 		if snap.Panes[i].UID == "pn_agent" {
 			snap.Panes[i].PendingPermissions++
-			snap.Panes[i].AgentTurnActive = true
+			snap.Panes[i].ExternalAgent = "claude"
+			snap.Panes[i].ExternalState = "running"
 		}
 	}
 	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snap})
@@ -79,7 +80,7 @@ func TestAutoModeNotificationGatingUnreadDoneReturnJumpAndToastHistory(t *testin
 	for i := range snap.Panes {
 		if snap.Panes[i].UID == "pn_agent" {
 			snap.Panes[i].PendingPermissions = 0
-			snap.Panes[i].AgentTurnActive = false
+			snap.Panes[i].ExternalState = "idle"
 		}
 	}
 	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snap})
@@ -108,7 +109,7 @@ func TestAutoModeNotificationGatingUnreadDoneReturnJumpAndToastHistory(t *testin
 	snap.Version++
 	for i := range snap.Panes {
 		if snap.Panes[i].UID == "pn_agent" {
-			snap.Panes[i].AgentTurnActive = true
+			snap.Panes[i].ExternalState = "running"
 		}
 	}
 	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snap})
@@ -116,7 +117,7 @@ func TestAutoModeNotificationGatingUnreadDoneReturnJumpAndToastHistory(t *testin
 	snap.Version++
 	for i := range snap.Panes {
 		if snap.Panes[i].UID == "pn_agent" {
-			snap.Panes[i].AgentTurnActive = false
+			snap.Panes[i].ExternalState = "idle"
 		}
 	}
 	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snap})
@@ -127,7 +128,7 @@ func TestAutoModeNotificationGatingUnreadDoneReturnJumpAndToastHistory(t *testin
 	snap.Version++
 	for i := range snap.Panes {
 		if snap.Panes[i].UID == "pn_agent" {
-			snap.Panes[i].AgentTurnActive = true
+			snap.Panes[i].ExternalState = "running"
 		}
 	}
 	h.Send(store.WorkspaceSnapshotMsg{Snapshot: snap})

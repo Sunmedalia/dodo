@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 
-	"dodo/internal/agent"
 	gitservice "dodo/internal/git"
 	"dodo/internal/review"
 	"dodo/internal/workspace"
@@ -110,9 +109,20 @@ func (r *ReviewController) SetOnCheckout(fn func(branch string)) {
 	r.mu.Unlock()
 }
 
-// RecordAgentWrite records an agent-initiated file edit into the review session.
+// RecordAgentWrite records an external or programmatic file edit into the review session.
 func (r *ReviewController) RecordAgentWrite(absPath, oldText string, oldExists bool, newText string, agentName string) {
-	r.RecordWriteOutcome(agent.WriteOutcome{AbsPath: absPath, OldText: oldText, OldExists: oldExists, NewText: newText}, agentName)
+	if r == nil || absPath == "" {
+		return
+	}
+	r.bindCheckout(context.Background())
+	rel := r.relPath(absPath)
+	r.mu.Lock()
+	r.session.UpsertFile(absPath, rel, oldText, oldExists, newText, true, review.SourceWorkspaceGit, agentName)
+	r.stateGen++
+	r.mu.Unlock()
+	if r.onChange != nil {
+		r.onChange()
+	}
 }
 
 func encKey(absPath string) string {
@@ -125,28 +135,6 @@ func encKey(absPath string) string {
 		return filepath.Clean(filepath.Join(realDir, filepath.Base(p)))
 	}
 	return p
-}
-
-// RecordWriteOutcome records a structured agent write outcome (including original
-// bytes/encoding metadata) into the review session.
-func (r *ReviewController) RecordWriteOutcome(out agent.WriteOutcome, agentName string) {
-	absPath := out.AbsPath
-	if r == nil || absPath == "" {
-		return
-	}
-	r.bindCheckout(context.Background())
-	rel := r.relPath(absPath)
-	r.mu.Lock()
-	f := r.session.UpsertFile(absPath, rel, out.OldText, out.OldExists, out.NewText, true, review.SourceNativeAgent, agentName)
-	if out.Encoding != "" {
-		r.encodings.Store(encKey(absPath), out.Encoding)
-		f.RecordDiskWrite(out.OldText, out.OldRaw, out.OldEncoding, out.NewHash)
-	}
-	r.stateGen++
-	r.mu.Unlock()
-	if r.onChange != nil {
-		r.onChange()
-	}
 }
 
 // bindCheckout records the current checkout for a session that has none yet,

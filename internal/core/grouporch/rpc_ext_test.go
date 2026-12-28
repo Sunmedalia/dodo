@@ -43,7 +43,7 @@ func TestGroupRPCWave3ExtensionHandlers(t *testing.T) {
 		ID:            88,
 		UID:           "pn_mem_1",
 		Ref:           "w1:t1:p88",
-		Kind:          PaneKindAgent,
+		Kind:          PaneKindTerminal,
 		OwnerGroupID:  gid,
 		WorkspaceRoot: hosts.root,
 	}

@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agentport"
-	"dodo/internal/config"
 	"dodo/internal/core/events"
 	"dodo/internal/inbox"
 	"dodo/internal/terminal"
@@ -178,83 +176,6 @@ func (m *WorkspaceManager) newPaneWithOptsLocked(ws *Workspace, tab *WorkspaceTa
 		NextTabID: 1,
 	}
 	switch kind {
-	case PaneAgent:
-		p.Agent = NewAgentController(ws.Root, m.cfg, m.backend, ws.Review, m.emitChange)
-		if m.agentBackend != nil {
-			p.Agent.SetAgentBackend(m.agentBackend)
-		}
-		p.Agent.SetStreamNotify(m.emitStreamPaint)
-		wsID := ws.ID
-		tabID := tab.ID
-		paneID := id
-		paneUID := p.UID
-		p.Agent.SetOnFullCompact(func() {
-			m.Groups().clearGroupPaneSessionDigest(paneUID)
-		})
-		p.Agent.SetOrchestrationTools(append(m.Orchestration().workerTools(paneUID, termOpts.ExtraEnv), m.Groups().groupTools(paneUID)...))
-		isGroupMember := envVarValue(termOpts.ExtraEnv, "DODO_GROUP_ID") != ""
-		isDispatchedWorker := envVarValue(termOpts.ExtraEnv, "DODO_DISPATCH_ID") != ""
-		p.Agent.ConfigureToolScope(isGroupMember, false, isDispatchedWorker)
-		p.Agent.SetCommandPIDHook(func(pid int) func() {
-			return m.Groups().RegisterAgentCmdPID(pid, paneUID)
-		})
-		p.Agent.SetInboxHandler(func(ctx context.Context, req agentport.InboxRequest) (string, error) {
-			agName := config.NativeAgentID
-			if snap := p.Agent.Summary(); snap.AgentID != "" {
-				agName = snap.AgentID
-			}
-			return m.Inbox().HandleAgentTool(ctx, wsID, paneID, agName, req)
-		})
-		p.Agent.SetMuxHooks(append(m.paneMuxEnvForLocked(ws, tab, p), termOpts.ExtraEnv...), func(evType, detail string) {
-			m.publishEvent(events.Event{
-				Type:        evType,
-				WorkspaceID: wsID,
-				TabID:       tabID,
-				PaneID:      paneID,
-				PaneUID:     paneUID,
-				Detail:      detail,
-			})
-			switch evType {
-			case "agent.permission":
-				agID := config.NativeAgentID
-				if snap := p.Agent.Summary(); snap.AgentID != "" {
-					agID = snap.AgentID
-				}
-				title := "Permission requested"
-				if strings.TrimSpace(detail) != "" {
-					title = "Permission: " + strings.TrimSpace(detail)
-				}
-				m.PostInbox(inbox.Message{
-					WorkspaceID: wsID,
-					PaneID:      paneID,
-					From:        agID,
-					To:          "human",
-					Kind:        "permission",
-					Event:       "PermissionRequest",
-					Title:       title,
-					Body:        strings.TrimSpace(detail),
-				})
-			case "agent.error":
-				agID := config.NativeAgentID
-				if snap := p.Agent.Summary(); snap.AgentID != "" {
-					agID = snap.AgentID
-				}
-				title := "Agent error"
-				if strings.TrimSpace(detail) != "" {
-					title = "Error: " + strings.TrimSpace(detail)
-				}
-				m.PostInbox(inbox.Message{
-					WorkspaceID: wsID,
-					PaneID:      paneID,
-					From:        agID,
-					To:          "human",
-					Kind:        "error",
-					Event:       "Error",
-					Title:       title,
-					Body:        strings.TrimSpace(detail),
-				})
-			}
-		})
 	case PaneTerminal:
 		m.spawnTerminalTabWithOptsLocked(ws, p, termOpts)
 	case PaneDiff:

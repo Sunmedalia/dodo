@@ -81,23 +81,6 @@ func (s *Service) ClearGroup(ctx context.Context, groupRef string) (int, error) 
 			go func() {
 				defer wg.Done()
 				switch info.Kind {
-				case PaneKindAgent:
-					ag := info.Agent
-					if ag == nil {
-						return
-					}
-					if ag.Summary().TurnActive {
-						ag.Cancel()
-						for deadline := time.Now().Add(2 * time.Second); ag.Summary().TurnActive && time.Now().Before(deadline) && ctx.Err() == nil; {
-							select {
-							case <-ctx.Done():
-							case <-time.After(50 * time.Millisecond):
-							}
-						}
-					}
-					if !ag.Summary().TurnActive && ag.Clear() == nil {
-						resetCount.Add(1)
-					}
 				case PaneKindTerminal:
 					cmd := GroupResetCommand(mem.AgentID)
 					if cmd == "" || sess == nil {
@@ -169,20 +152,6 @@ func (s *Service) compactGroupMemberIfIdle(ctx context.Context, disp *Dispatcher
 		sess = info.TerminalSession
 	}
 	switch info.Kind {
-	case PaneKindAgent:
-		ag := info.Agent
-		if ag == nil {
-			return false
-		}
-		snap := ag.Summary()
-		if snap.TurnActive || len(snap.Permissions) > 0 {
-			return false
-		}
-		if _, err := ag.Compact(ctx); err == nil {
-			disp.ClearMemberSession(mem.ID)
-			disp.noteMemberCompacted(mem.ID)
-			return true
-		}
 	case PaneKindTerminal:
 		cmd := GroupCompactCommand(mem.AgentID)
 		if cmd == "" || sess == nil || !disp.TerminalMatches(mem, sess, true) {

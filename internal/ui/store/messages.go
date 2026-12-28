@@ -42,12 +42,6 @@ type TerminalFrameMsg struct {
 	Frame   appport.TerminalFrame
 }
 
-// AgentStreamMsg delivers an initial snapshot or incremental delta for a visible agent pane.
-type AgentStreamMsg struct {
-	PaneUID string
-	Event   appport.AgentStreamEvent
-}
-
 // ReconnectStateMsg reports connection and exponential-backoff state transitions.
 type ReconnectStateMsg struct {
 	State       ConnState

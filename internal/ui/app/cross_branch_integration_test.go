@@ -11,8 +11,7 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
-	"dodo/internal/ui/pane"
-	"dodo/internal/ui/panes/agent"
+	"dodo/internal/ui/panes/config"
 	"dodo/internal/ui/panes/group"
 	"dodo/internal/ui/panes/terminal"
 	"dodo/internal/ui/runtime"
@@ -39,33 +38,6 @@ func (f *crossBranchFilesPort) ReadFilePreview(context.Context, appport.FilePrev
 
 func (f *crossBranchFilesPort) SearchFiles(context.Context, appport.FileSearchRequest) (appport.FileSearchResult, error) {
 	return appport.FileSearchResult{}, nil
-}
-
-type crossBranchAgentPort struct {
-	*integratedPorts
-	parityMu     sync.Mutex
-	toggleCalled int
-}
-
-var _ appport.AgentParityPort = (*crossBranchAgentPort)(nil)
-
-func (p *crossBranchAgentPort) QueuePromptWithFocus(context.Context, string, string, []string, bool) (appport.AgentActionResult, error) {
-	return appport.AgentActionResult{OK: true}, nil
-}
-
-func (p *crossBranchAgentPort) TakeDraft(context.Context, string) (string, error) {
-	return "", nil
-}
-
-func (p *crossBranchAgentPort) SetThinkingDisplay(context.Context, string, string) (appport.AgentActionResult, error) {
-	return appport.AgentActionResult{OK: true}, nil
-}
-
-func (p *crossBranchAgentPort) ToggleLatestThinking(context.Context, string) (appport.AgentActionResult, error) {
-	p.parityMu.Lock()
-	p.toggleCalled++
-	p.parityMu.Unlock()
-	return appport.AgentActionResult{OK: true}, nil
 }
 
 type crossBranchConfigPort struct {
@@ -99,24 +71,25 @@ func (c *crossBranchConfigPort) InspectEcosystem(context.Context) (appport.Ecosy
 	defer c.mu.Unlock()
 	return c.eco, nil
 }
-func (c *crossBranchConfigPort) UpsertProvider(context.Context, appport.ProviderUpsertRequest) (appport.ConfigSnapshot, error) {
+func (c *crossBranchConfigPort) GetBotConfig(context.Context) (appport.BotConfigInfo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.snap, nil
+	return c.snap.Bot, nil
 }
-func (c *crossBranchConfigPort) DeleteProvider(context.Context, string) (appport.ConfigSnapshot, error) {
+func (c *crossBranchConfigPort) UpdateBotConfig(context.Context, appport.BotConfigUpdateRequest) (appport.BotConfigInfo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.snap, nil
+	return c.snap.Bot, nil
 }
-func (c *crossBranchConfigPort) FetchProviderModels(context.Context, string) (appport.FetchModelsResult, error) {
-	return appport.FetchModelsResult{}, nil
+func (c *crossBranchConfigPort) SetBotAPIKey(context.Context, string) (appport.BotConfigInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.snap.Bot, nil
 }
-func (c *crossBranchConfigPort) FetchProviderModelsWithOptions(context.Context, appport.FetchModelsRequest) (appport.FetchModelsResult, error) {
-	return appport.FetchModelsResult{}, nil
-}
-func (c *crossBranchConfigPort) LookupModelMetadata(context.Context, appport.ModelMetadataLookupRequest) (appport.RemoteModelInfo, error) {
-	return appport.RemoteModelInfo{}, nil
+func (c *crossBranchConfigPort) DeleteBotAPIKey(context.Context) (appport.BotConfigInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.snap.Bot, nil
 }
 func (c *crossBranchConfigPort) MutateEcosystem(context.Context, appport.EcosystemMutationRequest) (appport.EcosystemSnapshot, error) {
 	c.mu.Lock()
@@ -138,7 +111,6 @@ func TestCrossBranchOpenQuickOpenPassesFlatTrue(t *testing.T) {
 	}
 	client := fb.client()
 	client.Files = fp
-	client.Agent = &integratedPorts{}
 	client.Terminal = &integratedPorts{}
 	client.TerminalStream = &integratedPorts{}
 
@@ -177,51 +149,34 @@ func TestCrossBranchOpenQuickOpenPassesFlatTrue(t *testing.T) {
 	}
 }
 
-func TestCrossBranchConfigToAppToAgentConfigAndToggleThinking(t *testing.T) {
+func TestCrossBranchConfigBotSettingsSection(t *testing.T) {
 	fb := newFakeBackend()
 	fb.snap.ActivePaneUID = "pn_cfg"
 	fb.snap.Workspaces[0].ActivePaneID = 9
 	fb.snap.Workspaces[0].ActivePaneUID = "pn_cfg"
 	fb.snap.Workspaces[0].Tabs[0].ActivePaneID = 9
-	fb.snap.Workspaces[0].Tabs[0].PaneCount = 2
-	fb.snap.Workspaces[0].Tabs[0].Layout = &appport.LayoutNodeSpec{
-		Axis:  "horizontal",
-		Ratio: 0.5,
-		Left:  &appport.LayoutNodeSpec{PaneID: 9, PaneUID: "pn_cfg"},
-		Right: &appport.LayoutNodeSpec{PaneID: 1, PaneUID: "pn_agent"},
-	}
+	fb.snap.Workspaces[0].Tabs[0].PaneCount = 1
+	fb.snap.Workspaces[0].Tabs[0].Layout = &appport.LayoutNodeSpec{PaneID: 9, PaneUID: "pn_cfg"}
 	fb.snap.Panes = []appport.PaneInfo{
 		{WorkspaceID: 1, TabID: 10, PaneID: 9, UID: "pn_cfg", Ref: "w1:t1:p9", Kind: "config", Title: "Settings"},
-		{WorkspaceID: 1, TabID: 10, PaneID: 1, UID: "pn_agent", Ref: "w1:t1:p1", Kind: "agent", Title: "Agent"},
 	}
 
-	ip := &integratedPorts{
-		agentSnap: appport.AgentTranscriptSnapshot{
-			PaneUID:  "pn_agent",
-			Revision: 2,
-			AgentID:  "dodo",
-			Model:    "gemini-2.5",
-			Items: []appport.TranscriptItem{
-				{ID: "th1", Kind: "thinking", Text: "Planning edits", Collapsed: true, Finished: true},
-				{ID: "a1", Kind: "assistant", Text: "Done.", Finished: true},
-			},
-		},
-	}
-	agPort := &crossBranchAgentPort{integratedPorts: ip}
 	cfgPort := &crossBranchConfigPort{
 		snap: appport.ConfigSnapshot{
 			ThemeName: "dark",
-			Providers: []appport.ProviderSummary{{ID: "openai", BaseURL: "https://api.openai.com/v1"}},
-		},
-		eco: appport.EcosystemSnapshot{
-			MCPServers: []appport.EcosystemMCPInfo{{ID: "docs", Transport: "stdio", Command: "docs-mcp"}},
+			Bot: appport.BotConfigInfo{
+				Enabled:            true,
+				Kind:               "openai-chat",
+				Model:              "gpt-4o-mini",
+				ConfirmDestructive: true,
+				MaxSteps:           12,
+				TimeoutSec:         90,
+			},
 		},
 	}
 
 	client := fb.client()
-	client.Agent = agPort
 	client.Config = cfgPort
-	client.Files = ip
 
 	m := New(Options{
 		Client:      client,
@@ -236,58 +191,17 @@ func TestCrossBranchConfigToAppToAgentConfigAndToggleThinking(t *testing.T) {
 	}
 	h.Draw()
 
-	// 1. In Config pane (focused), filter to "Agent · MCP" and press Enter twice
-	// (confirm search filter, then activate row) -> emits HostAction{Kind:"open_agent_config", Target:"mcp"}
-	// -> App routes FocusActionMsg{"open_agent_config:mcp"} to real *agent.Model.
-	h.SendKey(tcell.KeyRune, '/', tcell.ModNone)
-	for _, r := range "Agent · MCP" {
-		h.SendKey(tcell.KeyRune, r, tcell.ModNone)
+	if _, ok := m.panes["pn_cfg"].(*config.Model); !ok {
+		t.Fatalf("expected *config.Model for pn_cfg, got %T", m.panes["pn_cfg"])
 	}
-	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
-	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
-	for range 3 {
+	if cmd := m.executePaletteAction("open_bot_settings"); cmd != nil {
+		h.Send(cmd(ctx))
 		h.DrainCmds(ctx)
 	}
 	h.Draw()
-
-	agPane, ok := m.panes["pn_agent"].(*agent.Model)
-	if !ok {
-		t.Fatalf("expected *agent.Model for pn_agent, got %T", m.panes["pn_agent"])
-	}
-	if !agPane.ClaimsCtrlP() {
-		t.Fatalf("expected real Agent pane to open Agent Config overlay (ClaimsCtrlP=true) after Config->App->Agent open_agent_config:mcp")
-	}
 	view := h.ViewText()
-	if !strings.Contains(view, "Agent Configuration") || !strings.Contains(view, "docs") {
-		t.Fatalf("expected Agent Configuration MCP tab showing 'docs' server:\n%s", view)
-	}
-
-	// 2. Close Agent Config overlay and verify bare HostAction{Kind:"open_agent_config"} (empty Target)
-	// also opens Agent Configuration on the real *agent.Model.
-	m.store.FocusedPaneUID = "pn_agent"
-	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
-	if agPane.ClaimsCtrlP() {
-		t.Fatal("expected Esc to close Agent Config overlay")
-	}
-	if cmd := m.handlePaneHostAction(pane.HostAction{Kind: "open_agent_config"}); cmd != nil {
-		h.Send(cmd(ctx))
-		h.DrainCmds(ctx)
-	}
-	if !agPane.ClaimsCtrlP() {
-		t.Fatal("expected bare open_agent_config (empty Target) to open Agent Configuration overlay")
-	}
-	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
-
-	// 3. Palette toggle_thinking action routes to real *agent.Model and calls ToggleLatestThinking.
-	if cmd := m.executePaletteAction("toggle_thinking"); cmd != nil {
-		h.Send(cmd(ctx))
-		h.DrainCmds(ctx)
-	}
-	agPort.parityMu.Lock()
-	called := agPort.toggleCalled
-	agPort.parityMu.Unlock()
-	if called != 1 {
-		t.Fatalf("expected toggle_thinking palette action to invoke ToggleLatestThinking once, got %d", called)
+	if !strings.Contains(view, "Bot Enabled") || !strings.Contains(view, "gpt-4o-mini") {
+		t.Fatalf("expected Settings Bot section showing gpt-4o-mini:\n%s", view)
 	}
 }
 
@@ -354,11 +268,11 @@ func TestCrossBranchBindHistoryScopeSelectionViewportAndClaimsCtrlP(t *testing.T
 	fb.snap.Workspaces[0].Tabs[0].Layout = &appport.LayoutNodeSpec{
 		Axis:  "horizontal",
 		Ratio: 0.5,
-		Left:  &appport.LayoutNodeSpec{PaneID: 1, PaneUID: "pn_agent"},
+		Left:  &appport.LayoutNodeSpec{PaneID: 1, PaneUID: "pn_term"},
 		Right: &appport.LayoutNodeSpec{PaneID: 8, PaneUID: "pn_group"},
 	}
 	fb.snap.Panes = []appport.PaneInfo{
-		{WorkspaceID: 1, TabID: 10, PaneID: 1, UID: "pn_agent", Ref: "w1:t1:p1", Kind: "agent", Title: "Agent"},
+		{WorkspaceID: 1, TabID: 10, PaneID: 1, UID: "pn_term", Ref: "w1:t1:p1", Kind: "terminal", Title: "Term"},
 		{WorkspaceID: 1, TabID: 10, PaneID: 8, UID: "pn_group", Ref: "w1:t1:p8", Kind: "group", Title: "Group"},
 	}
 
@@ -368,18 +282,12 @@ func TestCrossBranchBindHistoryScopeSelectionViewportAndClaimsCtrlP(t *testing.T
 		},
 		exportMarkdown: "# arch\n\nExported transcript\n",
 	}
-	ip := &integratedPorts{
-		agentSnap: appport.AgentTranscriptSnapshot{
-			PaneUID:  "pn_agent",
-			Revision: 1,
-			AgentID:  "dodo",
-			Items:    []appport.TranscriptItem{{ID: "a1", Kind: "assistant", Text: "hello", Finished: true}},
-		},
-	}
+	ip := &integratedPorts{}
 
 	client := fb.client()
-	client.Agent = ip
 	client.Files = ip
+	client.Terminal = ip
+	client.TerminalStream = ip
 	client.Groups = gp
 	client.GroupMembers = gp
 
@@ -397,10 +305,6 @@ func TestCrossBranchBindHistoryScopeSelectionViewportAndClaimsCtrlP(t *testing.T
 	}
 	h.Draw()
 
-	agPane, ok := m.panes["pn_agent"].(*agent.Model)
-	if !ok {
-		t.Fatalf("expected *agent.Model, got %T", m.panes["pn_agent"])
-	}
 	grpPane, ok := m.panes["pn_group"].(*group.Model)
 	if !ok {
 		t.Fatalf("expected *group.Model, got %T", m.panes["pn_group"])
@@ -418,14 +322,8 @@ func TestCrossBranchBindHistoryScopeSelectionViewportAndClaimsCtrlP(t *testing.T
 		t.Fatalf("expected Group pane /export to resolve relative path via bindHistoryScope SetWorkspaceRoot(%q): %v", wsRoot, err)
 	}
 
-	// 2. Verify SelectionViewport clips both real Agent and Group panes above their composers.
+	// 2. Verify SelectionViewport clips real Group pane above its composer.
 	h.Draw()
-	agPaneRect := m.paneRects["pn_agent"]
-	agVP := agPane.SelectionViewport()
-	agSelRect := m.selectionViewportRect("pn_agent", agVP.Y)
-	if agSelRect.H <= 0 || agSelRect.H >= agPaneRect.H || agSelRect != agVP {
-		t.Fatalf("expected Agent SelectionViewport clipped below pane height: full=%+v vp=%+v clipped=%+v", agPaneRect, agVP, agSelRect)
-	}
 	grpPaneRect := m.paneRects["pn_group"]
 	grpVP := grpPane.SelectionViewport()
 	grpSelRect := m.selectionViewportRect("pn_group", grpVP.Y)
@@ -452,11 +350,9 @@ func TestCrossBranchTerminalFrameNotifyBadgeWithoutDuplicateToast(t *testing.T) 
 		},
 	}
 	client := fb.client()
-	client.Agent = ip
 	client.Files = ip
 	client.Terminal = ip
 	client.TerminalStream = ip
-
 	m := New(Options{
 		Client:      client,
 		PaneFactory: DefaultPaneFactory(),
@@ -528,7 +424,6 @@ func TestVerifierCreateGroupZeroHopsValidationFormResetAndUpwardAutoscroll(t *te
 	gp := &recordingCreateGroupPort{fakeAppGroupPort: &fakeAppGroupPort{}}
 	ip := &integratedPorts{}
 	client := fb.client()
-	client.Agent = ip
 	client.Files = ip
 	client.Terminal = ip
 	client.TerminalStream = ip

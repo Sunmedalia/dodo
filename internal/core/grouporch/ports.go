@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"dodo/internal/agentbackend/external"
 	"dodo/internal/config"
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/events"
 	o "dodo/internal/orchestration"
 	"dodo/internal/terminal"
@@ -21,7 +21,6 @@ import (
 type PaneKind string
 
 const (
-	PaneKindAgent    PaneKind = "agent"
 	PaneKindTerminal PaneKind = "terminal"
 	PaneKindGroup    PaneKind = "group"
 	PaneKindOther    PaneKind = "other"
@@ -63,7 +62,6 @@ type PaneInfo struct {
 	OwnerGroupID    string
 	GroupID         string
 	Hidden          bool
-	Agent           *agentctrl.AgentController
 	TerminalExited  bool
 	TerminalSession *terminal.Session
 	External        *ExternalAgentInfo
@@ -88,11 +86,10 @@ type CandidatePaneInfo struct {
 }
 
 // RestoredPane describes a pane restored from a session snapshot that may need
-// group ownership markers and native session hooks rebound.
+// group ownership markers rebound.
 type RestoredPane struct {
-	UID   string
-	Kind  PaneKind
-	Agent *agentctrl.AgentController
+	UID  string
+	Kind PaneKind
 }
 
 // MemberWorkspaceRequest specifies how to locate or create a workspace for a
@@ -199,8 +196,7 @@ type WorkspaceHost interface {
 	WorkspaceRootForPane(paneUID string) string
 	TargetOS() string
 	ResolveToolPath(req toolpath.ResolveRequest) (string, error)
-	ResolveExternalLaunch(ctx context.Context, agentID, model, effort string) (agentctrl.ExternalLaunchSpec, bool, error)
-	SummarizeWithNativeBackend(ctx context.Context, req agentctrl.SummaryRequest) (string, bool, error)
+	ResolveExternalLaunch(ctx context.Context, agentID, model, effort string) (external.LaunchSpec, bool, error)
 	ResolveOrCreateMemberWorkspace(ctx context.Context, req MemberWorkspaceRequest) (MemberWorkspaceInfo, error)
 }
 

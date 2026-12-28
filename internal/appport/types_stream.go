@@ -1,9 +1,6 @@
 package appport
 
-import (
-	"context"
-	"time"
-)
+import "context"
 
 // Terminal cell style attribute bitmask shared across local and remote TerminalFrame streams.
 const (
@@ -154,62 +151,6 @@ type TerminalStreamPort interface {
 	RestartTerminalTab(ctx context.Context, target string) error
 }
 
-// AgentMetaDelta updates lightweight Agent header/turn telemetry without resending transcript items.
-type AgentMetaDelta struct {
-	State                 string          `json:"state,omitempty"`
-	TurnActive            bool            `json:"turnActive,omitempty"`
-	LastError             string          `json:"lastError,omitempty"`
-	IsNative              bool            `json:"isNative,omitempty"`
-	ProviderID            string          `json:"providerId,omitempty"`
-	Model                 string          `json:"model,omitempty"`
-	Mode                  string          `json:"mode,omitempty"`
-	ReasoningEffort       *string         `json:"reasoningEffort,omitempty"`
-	InputTokens           int             `json:"inputTokens,omitempty"`
-	OutputTokens          int             `json:"outputTokens,omitempty"`
-	LastPromptTokens      int             `json:"lastPromptTokens,omitempty"`
-	ContextWindow         int             `json:"contextWindow,omitempty"`
-	FallbackWindow        int             `json:"fallbackWindow,omitempty"`
-	PromptEstimated       bool            `json:"promptEstimated,omitempty"`
-	LastCacheRead         int             `json:"lastCacheRead,omitempty"`
-	HasPricing            bool            `json:"hasPricing,omitempty"`
-	CostUSD               float64         `json:"costUsd,omitempty"`
-	OutputTokensPerSecond float64         `json:"outputTokensPerSecond,omitempty"`
-	SpeedEstimated        bool            `json:"speedEstimated,omitempty"`
-	TurnStartedAt         *time.Time      `json:"turnStartedAt,omitempty"`
-	ThinkingDisplay       string          `json:"thinkingDisplay,omitempty"`
-	Verification          *string         `json:"verification,omitempty"`
-	Draft                 *string         `json:"draft,omitempty"`
-	Queued                []string        `json:"queued,omitempty"`
-	HasQueued             bool            `json:"hasQueued,omitempty"`
-	Plan                  []PlanEntryInfo `json:"plan,omitempty"`
-	HasPlan               bool            `json:"hasPlan,omitempty"`
-	Goal                  *GoalModeInfo   `json:"goal,omitempty"`
-	HasGoal               bool            `json:"hasGoal,omitempty"`
-	Loop                  *LoopModeInfo   `json:"loop,omitempty"`
-	HasLoop               bool            `json:"hasLoop,omitempty"`
-}
-
-// AgentStreamEvent carries either a full initial/resync Agent snapshot or an incremental delta.
-type AgentStreamEvent struct {
-	PaneUID        string                   `json:"paneUid"`
-	Revision       uint64                   `json:"rev"`
-	Kind           string                   `json:"kind"` // "snapshot" | "delta" | "item" | "permissions" | "meta" | "resync_required"
-	Snapshot       *AgentTranscriptSnapshot `json:"snapshot,omitempty"`
-	ItemID         string                   `json:"itemId,omitempty"`
-	ItemKind       string                   `json:"itemKind,omitempty"`
-	AppendText     string                   `json:"appendText,omitempty"`
-	Item           *TranscriptItem          `json:"item,omitempty"`
-	Permissions    []PermissionItem         `json:"permissions,omitempty"`
-	Meta           *AgentMetaDelta          `json:"meta,omitempty"`
-	ResyncRequired bool                     `json:"resyncRequired,omitempty"`
-	ResyncReason   string                   `json:"resyncReason,omitempty"`
-}
-
-// AgentStreamPort subscribes to real-time incremental Agent transcript and status updates.
-type AgentStreamPort interface {
-	StreamAgent(ctx context.Context, target string, sinceRevision uint64) (<-chan AgentStreamEvent, func(), error)
-}
-
 // FloatingPaneInfo summarizes an active floating popup pane attached to a workspace.
 type FloatingPaneInfo struct {
 	PaneID  int    `json:"paneId"`
@@ -260,6 +201,36 @@ type MoveTabRequest struct {
 	NewIndex    int    `json:"newIndex"`
 }
 
+// JoinPaneRequest moves Source pane into Target pane's tab along Axis.
+type JoinPaneRequest struct {
+	Source string  `json:"source"`
+	Target string  `json:"target"`
+	Axis   string  `json:"axis,omitempty"` // "horizontal" | "vertical"
+	Ratio  float64 `json:"ratio,omitempty"`
+	Before bool    `json:"before,omitempty"`
+}
+
+// RootSplitMoveRequest moves Source pane to a root-level edge split of a workspace tab.
+type RootSplitMoveRequest struct {
+	Source      string  `json:"source"`
+	WorkspaceID int     `json:"workspaceId,omitempty"`
+	TabID       int     `json:"tabId,omitempty"`
+	Axis        string  `json:"axis"` // "horizontal" | "vertical"
+	Ratio       float64 `json:"ratio,omitempty"`
+	Before      bool    `json:"before,omitempty"`
+}
+
+// MergeTabRequest merges all panes of SrcTabID into DstTabID (onto DstPaneID or root when 0).
+type MergeTabRequest struct {
+	WorkspaceID int     `json:"workspaceId,omitempty"`
+	SrcTabID    int     `json:"srcTabId"`
+	DstTabID    int     `json:"dstTabId"`
+	DstPaneID   int     `json:"dstPaneId,omitempty"`
+	Axis        string  `json:"axis"` // "horizontal" | "vertical"
+	Ratio       float64 `json:"ratio,omitempty"`
+	Before      bool    `json:"before,omitempty"`
+}
+
 // WorkbenchSurfacePort controls interactive workbench surface elements beyond standard BSP pane commands:
 // smooth divider ratio dragging, tab reordering, floating popup panes, and tab terminal input broadcasting.
 type WorkbenchSurfacePort interface {
@@ -268,4 +239,13 @@ type WorkbenchSurfacePort interface {
 	TogglePopup(ctx context.Context, req PopupRequest) (PopupResult, error)
 	ClosePopup(ctx context.Context, workspace string) error
 	ToggleSyncInput(ctx context.Context, workspace, tab string) (bool, error)
+}
+
+// SurfaceDragPort is an optional segregated extension implemented by both local
+// and remote WorkbenchClient.Surface adapters for drag-and-drop pane & tab rearrangement.
+type SurfaceDragPort interface {
+	BreakPane(ctx context.Context, target, title string) (TabActionResult, error)
+	JoinPane(ctx context.Context, req JoinPaneRequest) error
+	MovePaneToRootSplit(ctx context.Context, req RootSplitMoveRequest) error
+	MergeTabIntoPane(ctx context.Context, req MergeTabRequest) error
 }

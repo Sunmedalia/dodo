@@ -7,11 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"dodo/internal/agent"
 	"dodo/internal/appport"
 	"dodo/internal/client"
 	"dodo/internal/config"
@@ -20,110 +18,18 @@ import (
 	"dodo/internal/server"
 )
 
-type focusCaptureBackend struct {
-	mu             sync.Mutex
-	lastFocusPaths []string
-}
-
-func (b *focusCaptureBackend) ID() string { return "focus-mock" }
-func (b *focusCaptureBackend) Capabilities() core.AgentBackendCapabilities {
-	return core.AgentBackendCapabilities{
-		Name:                    "focus-mock",
-		Kind:                    "mock",
-		SupportsResume:          true,
-		SupportsApproval:        true,
-		SupportsCompact:         true,
-		SupportsRewind:          true,
-		SupportsStreamingEvents: true,
-	}
-}
-func (b *focusCaptureBackend) SessionExists(string, string) (bool, error) { return true, nil }
-func (b *focusCaptureBackend) OpenSession(_ context.Context, req core.AgentSessionRequest) (core.AgentSession, error) {
-	return &focusCaptureSession{b: b, root: req.WorkspaceRoot, mode: req.Mode, cb: req.Callbacks}, nil
-}
-
-type focusCaptureSession struct {
-	b    *focusCaptureBackend
-	root string
-	mode string
-	cb   core.AgentSessionCallbacks
-}
-
-func (s *focusCaptureSession) SessionID() string                              { return "sess-exp-1" }
-func (s *focusCaptureSession) Mode() string                                   { return s.mode }
-func (s *focusCaptureSession) SetMode(m string) error                         { s.mode = m; return nil }
-func (s *focusCaptureSession) Cancel()                                        {}
-func (s *focusCaptureSession) Close()                                         {}
-func (s *focusCaptureSession) Rewind(context.Context, string) (string, error) { return "rewound", nil }
-func (s *focusCaptureSession) Compact(context.Context, string) (string, error) {
-	return "compacted", nil
-}
-func (s *focusCaptureSession) Capabilities() core.AgentBackendCapabilities { return s.b.Capabilities() }
-func (s *focusCaptureSession) Send(_ context.Context, prompt string, focusPaths []string) error {
-	s.b.mu.Lock()
-	s.b.lastFocusPaths = append([]string(nil), focusPaths...)
-	s.b.mu.Unlock()
-	if strings.Contains(prompt, "write-multi-hunk") {
-		abs := filepath.Join(s.root, "multi.txt")
-		var oldLines, newLines []string
-		for i := 1; i <= 30; i++ {
-			line := fmt.Sprintf("line %02d", i)
-			oldLines = append(oldLines, line)
-			switch i {
-			case 3:
-				newLines = append(newLines, "line 03 UPDATED")
-			case 25:
-				newLines = append(newLines, "line 25 UPDATED")
-			default:
-				newLines = append(newLines, line)
-			}
-		}
-		oldText := strings.Join(oldLines, "\n") + "\n"
-		newText := strings.Join(newLines, "\n") + "\n"
-		_ = os.WriteFile(abs, []byte(newText), 0o644)
-		if s.cb.OnWrite != nil {
-			s.cb.OnWrite(agent.WriteOutcome{
-				AbsPath:   abs,
-				OldText:   oldText,
-				OldExists: true,
-				NewText:   newText,
-				Added:     2,
-				Removed:   2,
-			}, "dodo")
-		}
-	} else if strings.Contains(prompt, "write-crlf-bom") {
-		abs := filepath.Join(s.root, "crlf_bom.txt")
-		disk := append([]byte{0xEF, 0xBB, 0xBF}, []byte("alpha\r\nbeta NEW\r\ngamma\r\n")...)
-		_ = os.WriteFile(abs, disk, 0o644)
-		if s.cb.OnWrite != nil {
-			s.cb.OnWrite(agent.WriteOutcome{
-				AbsPath:   abs,
-				OldText:   "alpha\nbeta OLD\ngamma\n",
-				OldExists: true,
-				NewText:   "alpha\nbeta NEW\ngamma\n",
-				Added:     1,
-				Removed:   1,
-			}, "dodo")
-		}
-	}
-	s.cb.OnEvent(core.AgentBackendEvent{Kind: "text_delta", Text: "ok:" + prompt})
-	return nil
-}
-
 func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	sock, meta := testParityEndpoint(t, cfgPath, "daemon-exp-1")
 
-	backend := &focusCaptureBackend{}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:         root,
-		Config:       config.Default(),
-		AgentBackend: backend,
-		DaemonID:     "daemon-exp-1",
-		DaemonSock:   sock,
-		SkipTermPTY:  true,
+		Root:        root,
+		Config:      config.Default(),
+		DaemonID:    "daemon-exp-1",
+		DaemonSock:  sock,
+		SkipTermPTY: true,
 	})
 	defer mgr.Close()
 
@@ -159,7 +65,7 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 	}
 
 	// 1. Layout/BSP/Tabs parity: split pane, create tab, verify both clients see identical BSP trees & versions.
-	p2, err := remote.Layout.SplitPane(ctx, appport.SplitRequest{Target: "agent", Direction: "right", Kind: "terminal", Title: "shell"})
+	p2, err := remote.Layout.SplitPane(ctx, appport.SplitRequest{Target: ".", Direction: "right", Kind: "terminal", Title: "shell"})
 	if err != nil || p2.PaneID == 0 {
 		t.Fatalf("remote SplitPane: %+v err=%v", p2, err)
 	}
@@ -191,41 +97,28 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 		t.Fatalf("expected live BSP tree on tab 0, got %+v", remSnap.Workspaces[0].Tabs)
 	}
 
-	// 2. FocusPaths propagation + AgentCapabilities + Compact parity.
-	if err := remote.Agent.SendPrompt(ctx, appport.PromptRequest{
-		Target:     "agent",
-		Prompt:     "write-multi-hunk",
-		FocusPaths: []string{"multi.txt", "README.md"},
-	}); err != nil {
-		t.Fatalf("remote SendPrompt: %v", err)
-	}
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		snap, err := remote.Agent.AgentSnapshot(ctx, "agent")
-		if err == nil && !snap.TurnActive && len(snap.Items) > 0 {
-			break
+	// 2. Structured Review Hunks + Context Expansion + Per-Hunk Accept / Undo / Reject parity.
+	absMulti := filepath.Join(root, "multi.txt")
+	var oldLines, newLines []string
+	for i := 1; i <= 30; i++ {
+		line := fmt.Sprintf("line %02d", i)
+		oldLines = append(oldLines, line)
+		switch i {
+		case 3:
+			newLines = append(newLines, "line 03 UPDATED")
+		case 25:
+			newLines = append(newLines, "line 25 UPDATED")
+		default:
+			newLines = append(newLines, line)
 		}
-		time.Sleep(15 * time.Millisecond)
 	}
-	backend.mu.Lock()
-	gotFocus := append([]string(nil), backend.lastFocusPaths...)
-	backend.mu.Unlock()
-	if len(gotFocus) != 2 || gotFocus[0] != "multi.txt" || gotFocus[1] != "README.md" {
-		t.Fatalf("expected FocusPaths propagated over RPC, got %v", gotFocus)
+	oldText := strings.Join(oldLines, "\n") + "\n"
+	newText := strings.Join(newLines, "\n") + "\n"
+	if err := os.WriteFile(absMulti, []byte(newText), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	locCaps, err := local.Agent.AgentCapabilities(ctx, "agent")
-	if err != nil {
-		t.Fatalf("local AgentCapabilities: %v", err)
-	}
-	remCaps, err := remote.Agent.AgentCapabilities(ctx, "agent")
-	if err != nil {
-		t.Fatalf("remote AgentCapabilities: %v", err)
-	}
-	if locCaps != remCaps || !remCaps.SupportsCompact {
-		t.Fatalf("capabilities parity mismatch: local=%+v remote=%+v", locCaps, remCaps)
-	}
+	mgr.ActiveWorkspace().Review.RecordAgentWrite(absMulti, oldText, true, newText, "codex")
 
-	// 3. Structured Review Hunks + Context Expansion + Per-Hunk Accept / Undo / Reject parity.
 	revLoc, err := local.Review.ListReviewFiles(ctx, 1)
 	if err != nil {
 		t.Fatalf("local ListReviewFiles: %v", err)
@@ -251,7 +144,6 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 	if err != nil || len(ctxExp.Above) != 5 {
 		t.Fatalf("ExpandReviewContext up 5: %+v err=%v", ctxExp, err)
 	}
-	// Accept hunk 0 via remote, verify 1 hunk remains + CanUndo=true, then undo_accept, verify 2 hunks restored!
 	decRes, err := remote.Review.DecideReviewHunk(ctx, appport.ReviewHunkDecision{
 		WorkspaceID:      1,
 		Path:             rf.Path,
@@ -281,19 +173,18 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 	if err != nil || len(revAfterUndo.Files) != 1 || len(revAfterUndo.Files[0].Hunks) != 2 {
 		t.Fatalf("expected 2 hunks restored after undo_accept, got %+v err=%v", revAfterUndo, err)
 	}
-	// Stale revision must fail with CodeStalePrecondition!
 	if _, err := remote.Review.DecideReviewHunk(ctx, appport.ReviewHunkDecision{
 		WorkspaceID:      1,
 		Path:             rf.Path,
 		HunkIndex:        0,
 		Action:           "reject_hunk",
-		ExpectedRevision: rf.Revision, // stale!
+		ExpectedRevision: rf.Revision,
 		ExpectedHash:     rf.ContentHash,
 	}); !appport.IsCode(err, appport.CodeStalePrecondition) {
 		t.Fatalf("expected CodeStalePrecondition on stale hunk reject, got %v", err)
 	}
 
-	// 4. Tasks create + list + events parity.
+	// 3. Tasks create + list + events parity.
 	runID, err := remote.Tasks.CreateRun(ctx, "Parity Run")
 	if err != nil || runID == "" {
 		t.Fatalf("CreateRun: %q err=%v", runID, err)
@@ -302,7 +193,7 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 		RunID: runID,
 		Title: "Task Alpha",
 		Spec:  "Implement feature",
-		Agent: "dodo",
+		Agent: "codex",
 	})
 	if err != nil || taskRes.TaskID == "" {
 		t.Fatalf("CreateTask: %+v err=%v", taskRes, err)
@@ -323,7 +214,7 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 		t.Fatalf("RunEvents: %+v err=%v", evs, err)
 	}
 
-	// 5. Diagnostics & Restore parity.
+	// 4. Diagnostics & Restore parity.
 	diagLoc, err := local.Diagnostics.Diagnostics(ctx)
 	if err != nil {
 		t.Fatalf("local Diagnostics: %v", err)
@@ -339,7 +230,7 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 		t.Fatalf("remote RestoreReport: %v", err)
 	}
 
-	// 6. Task RunEvents isolation across multiple runs + StartWorker on existing task.
+	// 5. Task RunEvents isolation across multiple runs.
 	runID2, err := remote.Tasks.CreateRun(ctx, "Second Isolated Run")
 	if err != nil || runID2 == "" {
 		t.Fatalf("CreateRun 2: %q err=%v", runID2, err)
@@ -363,7 +254,7 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 		}
 	}
 
-	// 7. ExpandReviewContext with extreme Offset must not overflow or panic.
+	// 6. ExpandReviewContext with extreme Offset must not overflow or panic.
 	if _, err := remote.Review.ExpandReviewContext(ctx, appport.ReviewContextRequest{
 		WorkspaceID: 1,
 		Path:        rf.Path,
@@ -375,37 +266,19 @@ func TestAppPortExpandedLocalVsRemoteParity(t *testing.T) {
 		t.Fatalf("ExpandReviewContext with MaxInt offset failed: %v", err)
 	}
 
-	// 8. ResizeTerminal must reject out-of-range dimensions cleanly.
+	// 7. ResizeTerminal must reject out-of-range dimensions cleanly.
 	if err := remote.Terminal.ResizeTerminal(ctx, p2.UID, 99999, 24); err == nil {
 		t.Fatal("expected ResizeTerminal with cols=99999 to fail")
 	}
 
-	// 9. CRLF + UTF-8 BOM file on disk must NOT trigger false CodeStalePrecondition on accept_hunk.
-	if err := remote.Agent.SendPrompt(ctx, appport.PromptRequest{
-		Target: "agent",
-		Prompt: "write-crlf-bom",
-	}); err != nil {
-		t.Fatalf("remote SendPrompt crlf-bom: %v", err)
+	// 8. CRLF + UTF-8 BOM file on disk must NOT trigger false CodeStalePrecondition on accept_hunk.
+	absCRLF := filepath.Join(root, "crlf_bom.txt")
+	disk := append([]byte{0xEF, 0xBB, 0xBF}, []byte("alpha\r\nbeta NEW\r\ngamma\r\n")...)
+	if err := os.WriteFile(absCRLF, disk, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		snap, err := remote.Agent.AgentSnapshot(ctx, "agent")
-		if err == nil && !snap.TurnActive {
-			if revCheck, rErr := remote.Review.ListReviewFiles(ctx, 1); rErr == nil {
-				found := false
-				for _, f := range revCheck.Files {
-					if f.RelPath == "crlf_bom.txt" {
-						found = true
-						break
-					}
-				}
-				if found {
-					break
-				}
-			}
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	mgr.ActiveWorkspace().Review.RecordAgentWrite(absCRLF, "alpha\nbeta OLD\ngamma\n", true, "alpha\nbeta NEW\ngamma\n", "codex")
+
 	revCRLF, err := remote.Review.ListReviewFiles(ctx, 1)
 	if err != nil {
 		t.Fatalf("ListReviewFiles CRLF: %v", err)

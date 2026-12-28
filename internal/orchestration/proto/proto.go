@@ -24,9 +24,9 @@ func ID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
-// SupportsWorkerAgent reports whether a worker can be launched with this agent.
+// SupportsWorkerAgent reports whether a worker can be launched with this external CLI agent.
 func SupportsWorkerAgent(s string) bool {
-	return s == "codex" || s == "claude" || s == "dodo" || s == "gemini"
+	return s == "codex" || s == "claude" || s == "gemini"
 }
 
 type Request struct {
@@ -212,7 +212,7 @@ func (r *Run) AddTask(q Request) (*Task, error) {
 		q.ID = ID("task")
 	}
 	if q.Agent == "" {
-		q.Agent = "dodo"
+		q.Agent = "claude"
 	}
 	if q.Spec == "" {
 		q.Spec = q.Title

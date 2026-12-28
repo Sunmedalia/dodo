@@ -313,14 +313,6 @@ func (q *WorkspaceQueryService) GlobalStats() GlobalStats {
 			g.PendingReviews += ws.Review.Summary().PendingFiles
 		}
 		for _, p := range ws.Panes {
-			if p.Agent != nil {
-				g.ActiveAgents++
-				as := p.Agent.Summary()
-				if as.TurnActive {
-					g.RunningAgents++
-				}
-				g.PendingPermissions += len(as.Permissions)
-			}
 			if p.Kind == PaneTerminal {
 				if ext := p.ExternalAgentStatus(); ext != nil {
 					g.ActiveAgents++

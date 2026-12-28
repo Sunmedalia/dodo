@@ -31,7 +31,7 @@ type TabInfo struct {
 // NewTabRequest creates a new tab inside a workspace.
 type NewTabRequest struct {
 	Workspace string `json:"workspace,omitempty"`
-	Kind      string `json:"kind,omitempty"` // "agent" | "terminal" | "files" | "diff"
+	Kind      string `json:"kind,omitempty"` // "terminal" | "files" | "diff" | "group" | "inbox" | "config"
 	Title     string `json:"title,omitempty"`
 	Agent     string `json:"agent,omitempty"`
 	Focus     *bool  `json:"focus,omitempty"`
@@ -73,41 +73,4 @@ type TerminalFollowRequest struct {
 	ScrollbackLines int    `json:"scrollbackLines,omitempty"`
 	ANSI            bool   `json:"ansi,omitempty"`
 	IncludeSnapshot bool   `json:"includeSnapshot,omitempty"`
-}
-
-// AgentCapabilities describes honest backend capabilities for a target agent pane.
-type AgentCapabilities struct {
-	Name                    string `json:"name"`
-	Kind                    string `json:"kind"` // "native" | "external_cli" | "mock"
-	SupportsResume          bool   `json:"supportsResume"`
-	SupportsApproval        bool   `json:"supportsApproval"`
-	SupportsRewind          bool   `json:"supportsRewind"`
-	SupportsCompact         bool   `json:"supportsCompact"`
-	SupportsGoal            bool   `json:"supportsGoal"`
-	SupportsLoop            bool   `json:"supportsLoop"`
-	SupportsStreamingEvents bool   `json:"supportsStreamingEvents"`
-	HostInbox               bool   `json:"hostInbox"`
-	HostGroup               bool   `json:"hostGroup"`
-	HostOrchestration       bool   `json:"hostOrchestration"`
-}
-
-// AgentSessionSummary describes a persisted Agent conversation that can be resumed.
-type AgentSessionSummary struct {
-	ID           string `json:"id"`
-	Title        string `json:"title,omitempty"`
-	ProviderID   string `json:"providerId,omitempty"`
-	Model        string `json:"model,omitempty"`
-	MessageCount int    `json:"messageCount,omitempty"`
-	UpdatedAt    string `json:"updatedAt,omitempty"`
-}
-
-// RewindPointInfo describes one rewindable turn/checkpoint in an Agent session.
-type RewindPointInfo struct {
-	ID           string   `json:"id"`
-	CheckpointID string   `json:"checkpointId,omitempty"`
-	BeforeNodeID string   `json:"beforeNodeId,omitempty"`
-	Prompt       string   `json:"prompt,omitempty"`
-	CreatedAt    string   `json:"createdAt,omitempty"`
-	FilesCount   int      `json:"filesCount,omitempty"`
-	Files        []string `json:"files,omitempty"`
 }

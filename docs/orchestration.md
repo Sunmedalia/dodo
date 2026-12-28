@@ -2,7 +2,7 @@
 
 源码构建后可在项目根目录执行 `export PATH="$PWD:$PATH"`，仅影响当前 shell 及子进程。受管 Pane 也可通过 `DODO_CLI` 取得守护进程的可执行文件路径。
 
-在项目根目录用 `dodo mux start .` 启动守护进程。确保当前版本的 `dodo` 和需要的 CLI 在 PATH 中，外部 Agent 已登录，原生 Agent 已配置模型。工作台内按 Ctrl+K 搜索 Tasks，查看状态、活动记录、Worker、Diff、决策和重试选项。
+在项目根目录用 `dodo mux start .` 启动守护进程。确保当前版本的 `dodo` 和需要的外部 CLI（如 `codex`、`claude`、`gemini`）在 PATH 中并已完成登录。工作台内按 `Ctrl+K` 搜索 Tasks，查看状态、活动记录、Worker、Diff、决策和重试选项。
 
 ## 从一条任务开始
 
@@ -20,7 +20,7 @@ dodo run create --title "登录改造" --max-parallel 3 --json
 # 将回执中的 runId 赋给 RUN
 dodo task create --run "$RUN" --id api --agent codex --task "实现 API"
 dodo task create --run "$RUN" --id ui --agent claude --task "实现页面"
-dodo task create --run "$RUN" --id review --depends-on api,ui --agent dodo --task "检查上游接口契约"
+dodo task create --run "$RUN" --id review --depends-on api,ui --agent gemini --task "检查上游接口契约"
 dodo task wait review --run "$RUN" --timeout 10m --json
 dodo run events "$RUN" --since-seq 0 --json
 ```
@@ -47,9 +47,9 @@ dodo inbox send --to task:api --kind status "前端已更新"
 
 逻辑地址支持 run、task、dispatch、worker。多个 Run 共用同名任务时使用唯一 worker ID。消息注入、已读和回复分别记录。question、reply、blocked、dispatch、handoff、worker_done、worker_failed 会请求唤醒，status 静默送信。
 
-从 Dodo 管理的 Agent Pane 创建 Run 可绑定协调者。原生 Agent 忙时使用后续消息队列。外部 Agent 需要配置 `dodo hook`，且前台程序、空闲状态和输入安全检查通过后才会收到主动投递。普通 shell、无 Hook 或未确认空闲时，使用显式查询。
+从 Dodo 管理的外部 Agent 终端 Pane 创建 Run 可绑定协调者。外部 Agent 需要配置 `dodo hook`，且前台程序、空闲状态和输入安全检查通过后才会收到主动投递。普通 shell、无 Hook 或未确认空闲时，使用显式查询。
 
-收到通知后，在接收方 Pane 执行 `dodo run ack <noticeId>`，原生 Agent 可以调用 `NoticeAck`。同一批通知可以重复确认。把文本送进 PTY 只表示已排队，5 分钟内未确认会使用原通知 ID 重投。确认只代表收到通知，任务完成仍需独立回报。重复通知应先核对 Run 状态，避免重复执行。
+收到通知后，在接收方 Pane 执行 `dodo run ack <noticeId>`。同一批通知可以重复确认。把文本送进 PTY 只表示已排队，5 分钟内未确认会使用原通知 ID 重投。确认只代表收到通知，任务完成仍需独立回报。重复通知应先核对 Run 状态，避免重复执行。
 
 未解决的决策在进程丢失或守护进程重启后仍有效。必须先回答，再提交成功或重试。回答决策不会将 `unknown` 自动恢复为运行中。重派任务会带上已有的决策答案。
 
