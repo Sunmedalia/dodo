@@ -502,6 +502,10 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			m.switchingToTabID = 0
 		}
 		if ev.err != nil {
+			// Never send queued keystrokes to the previous tab after a failed switch.
+			m.input.clearPending()
+			m.switchingToTabID = 0
+			addCmd(m.listTabsCmd())
 			if ev.action == "restart_term_tab" {
 				m.exited = true
 			}
@@ -511,6 +515,8 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 		} else if ev.refreshTabs {
 			addCmd(m.listTabsCmd())
 		}
+
+		addCmd(m.advanceInputQueue())
 
 	case termInputDoneMsg:
 		addCmd(m.handleInputDone(ev, ctx))
@@ -588,7 +594,7 @@ func (m *Model) handleTerminalFrame(msg store.TerminalFrameMsg, ctx pane.Context
 	m.modes = frame.Modes
 	m.exited = frame.Exited
 	if frame.Exited {
-		m.input.clearPending()
+		m.input.discardExitedInput()
 	}
 	m.exitCode = frame.ExitCode
 	m.exitErr = extractFrameErrorNotice(frame)

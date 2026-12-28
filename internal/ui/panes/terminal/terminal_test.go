@@ -1781,3 +1781,56 @@ func TestTerminalInputOverflowReportsWithoutAdvancingQueue(t *testing.T) {
 		t.Fatal("duplicate warning while queue remains full")
 	}
 }
+
+func TestTerminalInputCannotCrossTabSwitch(t *testing.T) {
+	h := newTermHarness(80, 24)
+	h.stream.tabs = []appport.TerminalTabInfo{{ID: 1, Active: true}, {ID: 2}}
+	h.m.setTabs(h.stream.tabs, 0)
+	var delivered []string
+	h.io.onSend = func(req appport.TerminalSendRequest) error {
+		for _, tab := range h.stream.tabs {
+			if tab.Active {
+				delivered = append(delivered, fmt.Sprintf("%d:%s", tab.ID, req.Args[0]))
+			}
+		}
+		return nil
+	}
+	// Hold the first RPC while typing into both tabs.
+	first := h.sendNoDrain(runtime.PasteMsg{Text: "first"})
+	h.send(runtime.PasteMsg{Text: "before"})
+	h.send(pane.FocusActionMsg{PaneUID: "pn_term_1", Action: "next_term_tab"})
+	h.send(runtime.PasteMsg{Text: "after"})
+	h.drain(first)
+	if got := strings.Join(delivered, ","); got != "1:first,1:before,2:after" {
+		t.Fatalf("deliveries = %s", got)
+	}
+}
+
+func TestTerminalInputDroppedAfterFailedTabSwitch(t *testing.T) {
+	h := newTermHarness(80, 24)
+	h.stream.tabs = []appport.TerminalTabInfo{{ID: 1, Active: true}, {ID: 2}}
+	h.m.setTabs(h.stream.tabs, 0)
+	h.io.onSend = func(appport.TerminalSendRequest) error { t.Fatal("input sent to previous tab"); return nil }
+	switchCmd := h.m.switchTerminalTabCmd(1)
+	if switchCmd == nil {
+		t.Fatal("switch not dispatched")
+	}
+	h.send(runtime.PasteMsg{Text: "for tab two"})
+	h.send(termActionDoneMsg{action: "switch_term_tab", err: errors.New("switch failed")})
+	if h.m.input.inFlight || len(h.m.input.items) != 0 || h.m.activeTabID != 1 {
+		t.Fatal("failed switch did not restore original tab and clear queued input")
+	}
+}
+
+func TestExitedTabDiscardsOnlyItsOwnPendingInput(t *testing.T) {
+	q := termInputQueue{items: []termInputItem{
+		{kind: termInputKeys},
+		{kind: termInputMouse},
+		{kind: termInputTab},
+		{kind: termInputKeys},
+	}}
+	q.discardExitedInput()
+	if len(q.items) != 2 || q.items[0].kind != termInputTab || q.items[1].kind != termInputKeys {
+		t.Fatalf("pending after exit: %+v", q.items)
+	}
+}
