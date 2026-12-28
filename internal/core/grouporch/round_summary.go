@@ -1,12 +1,9 @@
 package grouporch
 
 import (
-	"context"
 	"fmt"
 	"strings"
-	"time"
 
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/groupctx"
 	"dodo/internal/group"
 )
@@ -14,8 +11,6 @@ import (
 const (
 	groupRoundSummaryAutoMaxBytes   = groupctx.RoundSummaryAutoMaxBytes
 	groupRoundSummaryManualMaxBytes = groupctx.RoundSummaryManualMaxBytes
-	groupRoundSummaryLLMTimeout     = 20 * time.Second
-	groupRoundSummaryLLMMaxTokens   = 512
 )
 
 func truncateRoundSummaryUTF8(s string, maxBytes int) string {
@@ -124,11 +119,7 @@ func (d *Dispatcher) maybeGenerateAutoRoundSummary(groupID, roundRef string) {
 		d.mu.Unlock()
 	}()
 
-	summaryText, ok := d.tryLLMRoundSummary(d.ctx, g, r)
-	if !ok || strings.TrimSpace(summaryText) == "" {
-		summaryText = groupctx.BuildExtractiveRoundSummary(r)
-	}
-	summaryText = truncateRoundSummaryUTF8(summaryText, groupRoundSummaryAutoMaxBytes)
+	summaryText := truncateRoundSummaryUTF8(groupctx.BuildExtractiveRoundSummary(r), groupRoundSummaryAutoMaxBytes)
 	if summaryText == "" || d.ctx.Err() != nil {
 		return
 	}
@@ -152,59 +143,4 @@ func (d *Dispatcher) maybeGenerateAutoRoundSummary(groupID, roundRef string) {
 	}); err == nil {
 		d.svc.publishGroupEvent("group.updated", g.ID, "", "round_summary", fmt.Sprintf("#%d", r.Root))
 	}
-}
-
-func (d *Dispatcher) tryLLMRoundSummary(ctx context.Context, g group.Group, r group.Round) (string, bool) {
-	if d == nil || d.svc == nil || d.svc.ws == nil {
-		return "", false
-	}
-	cfg := d.svc.ws.Config()
-	na := cfg.NativeAgent
-	compModel := strings.TrimSpace(na.CompactionModel)
-	cpID := strings.TrimSpace(na.CompactionProvider)
-	if compModel == "" && cpID == "" {
-		return "", false
-	}
-
-	var prompt strings.Builder
-	fmt.Fprintf(&prompt, "Group #%s round #%d:\n", g.Name, r.Root)
-	for _, m := range r.Messages {
-		if m.SenderType == group.SenderSystem {
-			continue
-		}
-		snip := compactSummarySnippet(m.Body, 400)
-		if snip == "" {
-			continue
-		}
-		tag := m.SenderType
-		if m.Intent != "" {
-			tag += "/" + m.Intent
-		}
-		fmt.Fprintf(&prompt, "- @%s (%s, #%d): %s\n", m.SenderAlias, tag, m.GroupSeq, snip)
-	}
-	for _, disp := range r.Dispatches {
-		if disp.Status != group.DispatchReplied && disp.Status != group.DispatchSkipped {
-			fmt.Fprintf(&prompt, "- Dispatch @%s: %s\n", disp.MemberAlias, disp.Status)
-		}
-	}
-
-	callCtx, cancel := context.WithTimeout(ctx, groupRoundSummaryLLMTimeout)
-	defer cancel()
-
-	rawOut, ok, err := d.svc.ws.SummarizeWithNativeBackend(callCtx, agentctrl.SummaryRequest{
-		Config:          cfg,
-		ProviderID:      cpID,
-		Model:           compModel,
-		SystemPrompt:    "Summarize this settled multi-agent round concisely (under 900 bytes) using these sections:\nConclusion:\nKey files:\nOpen items:",
-		UserPrompt:      truncateRoundSummaryUTF8(prompt.String(), 4096),
-		MaxOutputTokens: groupRoundSummaryLLMMaxTokens,
-	})
-	if !ok || err != nil {
-		return "", false
-	}
-	cleaned := truncateRoundSummaryUTF8(rawOut, groupRoundSummaryAutoMaxBytes)
-	if cleaned == "" {
-		return "", false
-	}
-	return cleaned, true
 }

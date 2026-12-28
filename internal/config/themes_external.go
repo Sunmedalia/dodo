@@ -36,7 +36,6 @@ func InvalidateExternalThemeCache() {
 		canonicalDirCache.Delete(k)
 		return true
 	})
-	InvalidateSecretStoreCache()
 }
 
 // ThemeDirs returns the ordered directories scanned for external user themes

@@ -2,14 +2,11 @@ package core
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
-	"dodo/internal/agent/llm"
-	"dodo/internal/config"
 	"dodo/internal/group"
 )
 
@@ -350,121 +347,6 @@ func TestAutoRoundSummaryLifecycleInjectionAndDedup(t *testing.T) {
 	}
 	if rem, err := e.Store().ListRecentRoundSummaries(g.ID, 0, 10); err != nil || len(rem) != 0 {
 		t.Fatalf("expected 0 summaries after ClearMessages, got %+v err=%v", rem, err)
-	}
-}
-
-func TestAutoRoundSummaryNativeEndToEndAndCompactionSync(t *testing.T) {
-	wsDir := t.TempDir()
-	cfg := testNativeConfig("anthropic", "claude-sonnet-4-5")
-	cfg.AgentSecrets = map[string]string{"anthropic": "sk-test"}
-
-	m := NewWorkspaceManager(ManagerOptions{
-		Root:        wsDir,
-		Config:      cfg,
-		InboxPath:   filepath.Join(wsDir, "inbox.jsonl"),
-		SkipTermPTY: true,
-	})
-	t.Cleanup(m.Close)
-
-	prov := &dedupCaptureProvider{}
-	p := m.ActiveWorkspace().ActivePane()
-	p.Agent.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
-		return prov, nil
-	})
-
-	e, err := m.GroupEngine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pol := group.DefaultPolicy()
-	pol.AutoRoundSummary = true
-	pol.RoundSummaryKeepRawRounds = 1
-	g, err := e.Store().CreateGroup("native-sum", "Rolling summary lifecycle", m.ActiveWorkspace().ID, pol)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
-		Group:  g.ID,
-		Pane:   p.UID,
-		Alias:  "dodo",
-		Source: group.SourceAttached,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Round 1 settles -> AutoRoundSummary stores extractive L1 summary automatically.
-	p1, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@dodo verify auth cache"})
-	if err != nil || len(p1.Dispatches) != 1 {
-		t.Fatalf("p1 failed: %+v err=%v", p1, err)
-	}
-	if d1 := waitDispatchTerminal(t, e, p1.Dispatches[0].ID); d1.Status != group.DispatchReplied {
-		t.Fatalf("d1 status=%q err=%q", d1.Status, d1.ErrorText)
-	}
-	waitPaneIdle(t, p.Agent)
-	sum1 := waitRoundSummary(t, e.Store(), g.ID, p1.Message.RoundSeq)
-	if sum1.Source != "auto" || !strings.Contains(sum1.SummaryText, "verify auth cache") {
-		t.Fatalf("unexpected auto round 1 summary: %+v", sum1)
-	}
-
-	// Round 2 (KeepRawRounds=1): Round 1 is strictly older than raw round 2 -> injected in Round 2 prompt.
-	p2, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@dodo start phase 2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d2 := waitDispatchTerminal(t, e, p2.Dispatches[0].ID); d2.Status != group.DispatchReplied {
-		t.Fatalf("d2 status=%q err=%q", d2.Status, d2.ErrorText)
-	}
-	waitPaneIdle(t, p.Agent)
-	_ = waitRoundSummary(t, e.Store(), g.ID, p2.Message.RoundSeq)
-
-	// Round 3: warm session sees deduplicated prior round summaries.
-	p3, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@dodo phase 3 warm"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d3 := waitDispatchTerminal(t, e, p3.Dispatches[0].ID); d3.Status != group.DispatchReplied {
-		t.Fatalf("d3 status=%q err=%q", d3.Status, d3.ErrorText)
-	}
-	waitPaneIdle(t, p.Agent)
-
-	// Wait briefly for Round 3 summary before Round 4 so Round 4 has stable summaries.
-	_ = waitRoundSummary(t, e.Store(), g.ID, p3.Message.RoundSeq)
-
-	// Trigger FullCompaction on the live session -> clears digest -> Round 4 re-injects full <group_round_summaries>.
-	p.Agent.HandleBackendEvent(AgentBackendEvent{
-		Kind:           "compacted",
-		FullCompaction: true,
-		Text:           "Stage 2 full compact",
-	})
-	p4, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@dodo phase 4 after compact"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d4 := waitDispatchTerminal(t, e, p4.Dispatches[0].ID); d4.Status != group.DispatchReplied {
-		t.Fatalf("d4 status=%q err=%q", d4.Status, d4.ErrorText)
-	}
-	waitPaneIdle(t, p.Agent)
-
-	reqs := prov.snapshotReqs()
-	if len(reqs) < 4 {
-		t.Fatalf("expected >=4 LLM requests, got %d", len(reqs))
-	}
-	reqPrompt := func(r llm.StreamRequest) string {
-		var sb strings.Builder
-		for _, m := range r.Messages {
-			for _, pt := range m.Parts {
-				sb.WriteString(pt.Text)
-			}
-		}
-		return sb.String()
-	}
-	prompt2 := reqPrompt(reqs[1])
-	prompt4 := reqPrompt(reqs[len(reqs)-1])
-	if !strings.Contains(prompt2, "<group_round_summaries>") || !strings.Contains(prompt2, `round="#1"`) {
-		t.Fatalf("expected Round 1 summary in Round 2 prompt:\n%s", prompt2)
-	}
-	if !strings.Contains(prompt4, "<group_round_summaries>") {
-		t.Fatalf("expected full <group_round_summaries> re-injected after FullCompaction:\n%s", prompt4)
 	}
 }
 

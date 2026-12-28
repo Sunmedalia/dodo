@@ -1,18 +1,14 @@
 package server_test
 
 import (
-	"context"
-	"encoding/json"
 	"testing"
 
 	externalbackend "dodo/internal/agentbackend/external"
 	"dodo/internal/config"
 	"dodo/internal/core"
-	"dodo/internal/daemon"
-	"dodo/internal/server"
 )
 
-func TestWorkspaceManagerCapabilitiesRPCWithExternalCLIAdapter(t *testing.T) {
+func TestWorkspaceManagerExternalCLIBackends(t *testing.T) {
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:                  t.TempDir(),
 		Config:                config.Default(),
@@ -21,32 +17,20 @@ func TestWorkspaceManagerCapabilitiesRPCWithExternalCLIAdapter(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	caps := mgr.AgentCapabilitiesFor("codex")
-	if caps.Kind != "external_cli" || caps.Name != "codex" || !caps.SupportsResume || caps.SupportsRewind {
+	codexBackend := mgr.ExternalAgentFor("codex")
+	if codexBackend == nil {
+		t.Fatal("expected codex external backend registered on manager")
+	}
+	caps := codexBackend.Capabilities()
+	if caps.Kind != "external_cli" || caps.Name != "codex" || !caps.SupportsResume {
 		t.Fatalf("unexpected codex capabilities from manager: %+v", caps)
 	}
-
-	ws := mgr.ActiveWorkspace()
-	termPane, _ := mgr.NewWorkspaceTabIn(ws.ID, core.PaneTerminal, false)
-	if termPane == nil {
-		t.Fatal("NewWorkspaceTabIn terminal returned nil")
+	claudeBackend := mgr.ExternalAgentFor("claude")
+	if claudeBackend == nil {
+		t.Fatal("expected claude external backend registered on manager")
 	}
-	termPane.SetExternalAgent(&core.ExternalAgentStatus{Agent: "claude", State: "idle"})
-
-	rawReq, _ := json.Marshal(daemon.MuxAgentRequest{
-		Target: mgr.PaneRefByID(termPane.ID),
-		Op:     "capabilities",
-	})
-	disp := server.NewControlDispatcher(mgr)
-	rawResp, err := disp.HandleControlRPC(context.Background(), daemon.ActionMuxAgent, rawReq)
-	if err != nil {
-		t.Fatalf("HandleControlRPC capabilities on external CLI pane: %v", err)
-	}
-	var resp daemon.MuxAgentResponse
-	if err := json.Unmarshal(rawResp, &resp); err != nil {
-		t.Fatalf("unmarshal MuxAgentResponse: %v", err)
-	}
-	if resp.Capabilities == nil || resp.Capabilities.Kind != "external_cli" || resp.Capabilities.Name != "claude" || resp.Capabilities.SupportsRewind {
-		t.Fatalf("unexpected RPC capabilities response: %+v", resp)
+	claudeCaps := claudeBackend.Capabilities()
+	if claudeCaps.Kind != "external_cli" || claudeCaps.Name != "claude" || !claudeCaps.SupportsApproval {
+		t.Fatalf("unexpected claude capabilities from manager: %+v", claudeCaps)
 	}
 }

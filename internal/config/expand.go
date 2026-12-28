@@ -111,23 +111,6 @@ func ExpandTemplate(raw string, opts ExpandOptions) ExpandResult {
 	return res
 }
 
-// ExpandProviderConfigHeaders returns a shallow copy of cfg whose Headers values
-// have ${env:VAR} and ${secret:KEY} placeholders expanded against secrets.
-func ExpandProviderConfigHeaders(cfg LLMProviderConfig, secrets map[string]string) LLMProviderConfig {
-	if len(cfg.Headers) == 0 {
-		return cfg
-	}
-	expanded := make(map[string]string, len(cfg.Headers))
-	for hk, hv := range cfg.Headers {
-		expanded[hk] = ExpandTemplate(hv, ExpandOptions{
-			Secrets:        secrets,
-			AllowBareToken: false,
-		}).Value
-	}
-	cfg.Headers = expanded
-	return cfg
-}
-
 // ReferencedSecretKeys returns the set of secret keys referenced via ${secret:KEY}
 // (or bare ${KEY} if allowBare is true) inside values.
 func ReferencedSecretKeys(values map[string]string, secrets map[string]string, allowBare bool) map[string]bool {

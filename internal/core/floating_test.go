@@ -153,18 +153,18 @@ func TestTerminalExitCascadesTabWorkspacePopupAndLastPane(t *testing.T) {
 	}
 	termTab2 := termPane2.tab
 	termExitBackend := lastBackend()
-	hiddenAgent, err := mgr.SplitActive(SplitHorizontal, PaneAgent)
-	if err != nil || hiddenAgent == nil {
-		t.Fatalf("SplitActive agent failed: %v", err)
+	hiddenFiles, err := mgr.SplitActive(SplitHorizontal, PaneFiles)
+	if err != nil || hiddenFiles == nil {
+		t.Fatalf("SplitActive files failed: %v", err)
 	}
-	if err := mgr.HidePane(hiddenAgent.ID); err != nil {
+	if err := mgr.HidePane(hiddenFiles.ID); err != nil {
 		t.Fatalf("HidePane failed: %v", err)
 	}
 	_ = termExitBackend.Close()
 	waitFor(func() bool {
 		mgr.mu.RLock()
 		defer mgr.mu.RUnlock()
-		return termTab2.ActivePaneID == hiddenAgent.ID && len(termTab2.Hidden) == 0 && len(termTab2.Layout.LeafIDs()) == 1
+		return termTab2.ActivePaneID == hiddenFiles.ID && len(termTab2.Hidden) == 0 && len(termTab2.Layout.LeafIDs()) == 1
 	}, "expected exiting sole visible terminal pane to promote hidden pane")
 	if err := mgr.CloseWorkspaceTab(ws.ID, termTab2.ID); err != nil {
 		t.Fatalf("CloseWorkspaceTab cleanup failed: %v", err)
@@ -267,17 +267,10 @@ func TestTerminalExitCascadesTabWorkspacePopupAndLastPane(t *testing.T) {
 	})
 	defer mgr2.Close()
 
-	// Replace the initial Agent pane with a Terminal-only single pane via split + close agent.
-	onlyTerm, err := mgr2.SplitActive(SplitHorizontal, PaneTerminal)
-	if err != nil || onlyTerm == nil {
-		t.Fatalf("SplitActive terminal failed: %v", err)
-	}
+	// Default pane is already a single Terminal pane.
 	cb2.mu.Lock()
 	onlyBackend := cb2.backends[len(cb2.backends)-1]
 	cb2.mu.Unlock()
-	if err := mgr2.ClosePane(mgr2.ActiveWorkspace().FindPaneByKind(PaneAgent).ID); err != nil {
-		t.Fatalf("ClosePane agent failed: %v", err)
-	}
 	exitedCh := make(chan struct{}, 1)
 	mgr2.SetLastPaneExitedHandler(func() {
 		select {

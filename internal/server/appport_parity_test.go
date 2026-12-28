@@ -5,13 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"dodo/internal/acp"
-	"dodo/internal/agent"
 	"dodo/internal/appport"
 	"dodo/internal/client"
 	"dodo/internal/config"
@@ -36,107 +32,21 @@ func testParityEndpoint(t *testing.T, cfgPath, daemonID string) (string, string)
 	return daemon.DaemonEndpoint(dir, cfgPath, daemonID), filepath.Join(dir, daemonID+".json")
 }
 
-type parityMockBackend struct {
-	execCnt atomic.Int32
-	gateCh  chan struct{}
-}
-
-func (b *parityMockBackend) ID() string { return "parity-mock" }
-func (b *parityMockBackend) Capabilities() core.AgentBackendCapabilities {
-	return core.AgentBackendCapabilities{
-		Name:                    "parity-mock",
-		Kind:                    "mock",
-		SupportsResume:          true,
-		SupportsApproval:        true,
-		SupportsStreamingEvents: true,
-	}
-}
-func (b *parityMockBackend) SessionExists(string, string) (bool, error) { return true, nil }
-func (b *parityMockBackend) OpenSession(_ context.Context, req core.AgentSessionRequest) (core.AgentSession, error) {
-	return &parityMockSession{b: b, root: req.WorkspaceRoot, mode: req.Mode, cb: req.Callbacks}, nil
-}
-
-type parityMockSession struct {
-	b    *parityMockBackend
-	root string
-	mode string
-	cb   core.AgentSessionCallbacks
-}
-
-func (s *parityMockSession) SessionID() string                               { return "sess-parity-1" }
-func (s *parityMockSession) Mode() string                                    { return s.mode }
-func (s *parityMockSession) SetMode(m string) error                          { s.mode = m; return nil }
-func (s *parityMockSession) Cancel()                                         {}
-func (s *parityMockSession) Close()                                          {}
-func (s *parityMockSession) Rewind(context.Context, string) (string, error)  { return "", nil }
-func (s *parityMockSession) Compact(context.Context, string) (string, error) { return "", nil }
-func (s *parityMockSession) Capabilities() core.AgentBackendCapabilities     { return s.b.Capabilities() }
-
-func (s *parityMockSession) Send(ctx context.Context, prompt string, _ []string) error {
-	if strings.Contains(prompt, "approve-me") {
-		res, err := s.cb.OnPermission(ctx, acp.RequestPermissionParams{
-			ToolCall: acp.ToolCallSummary{
-				ToolCallID: "tc-approve",
-				Title:      "Run privileged check",
-				Kind:       "Bash",
-				RawInput:   []byte(`{"command":"deploy"}`),
-			},
-			Options: []acp.PermissionOption{
-				{OptionID: "allow_once", Name: "Allow once", Kind: acp.PermissionAllowOnce},
-				{OptionID: "allow_always", Name: "Allow always", Kind: acp.PermissionAllowAlways},
-				{OptionID: "reject_once", Name: "Reject", Kind: acp.PermissionRejectOnce},
-			},
-		})
-		if err != nil {
-			return err
-		}
-		if res.Outcome.Outcome != "selected" || (res.Outcome.OptionID != "allow_once" && res.Outcome.OptionID != "allow_always") {
-			s.cb.OnEvent(core.AgentBackendEvent{Kind: "text_delta", Text: "denied"})
-			return nil
-		}
-		s.b.execCnt.Add(1)
-	}
-	if strings.Contains(prompt, "wait-gate") && s.b.gateCh != nil {
-		select {
-		case <-s.b.gateCh:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	if strings.Contains(prompt, "write-review") {
-		abs := filepath.Join(s.root, "reviewed.txt")
-		_ = os.WriteFile(abs, []byte("v1\n"), 0644)
-		if s.cb.OnWrite != nil {
-			s.cb.OnWrite(agent.WriteOutcome{
-				AbsPath:   abs,
-				OldText:   "",
-				OldExists: false,
-				NewText:   "v1\n",
-				Added:     1,
-			}, "dodo")
-		}
-	}
-	s.cb.OnEvent(core.AgentBackendEvent{Kind: "text_delta", Text: "reply:" + prompt})
-	return nil
-}
-
-// TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity verifies
-// Decoupling.md Sections 5 & 7 end-to-end across local appport, two independent
-// remote WorkbenchClient instances, a slow subscriber, and direct CLI control RPCs.
-func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *testing.T) {
+// TestMultiClientReconnectStaleReviewSlowClientAndParity verifies
+// multi-client reconnect replay, stale review checks, slow subscriber isolation,
+// and local/remote/CLI parity.
+func TestMultiClientReconnectStaleReviewSlowClientAndParity(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	sock, meta := testParityEndpoint(t, cfgPath, "daemon-mc-1")
 
-	backend := &parityMockBackend{gateCh: make(chan struct{})}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:         root,
-		Config:       config.Default(),
-		AgentBackend: backend,
-		DaemonID:     "daemon-mc-1",
-		DaemonSock:   sock,
-		SkipTermPTY:  true,
+		Root:        root,
+		Config:      config.Default(),
+		DaemonID:    "daemon-mc-1",
+		DaemonSock:  sock,
+		SkipTermPTY: true,
 	})
 	defer mgr.Close()
 
@@ -156,13 +66,11 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 	hostDone := make(chan error, 1)
 	go func() { hostDone <- host.RunHeadless(hostCtx) }()
 
-	// Construct local in-process client + two independent remote clients + a slow unread client.
 	localClient := server.NewLocalAppClient(mgr)
 	remoteA := client.NewRPCClient(sock, client.Options{ClientID: "remote-A"})
 	remoteB := client.NewRPCClient(sock, client.Options{ClientID: "remote-B"})
 	slowClient := client.NewRPCClient(sock, client.Options{ClientID: "slow-C"})
 
-	// Wait until remote RPC responds and capture active agent pane UID for both clients.
 	var snapA, snapB appport.WorkspaceSnapshot
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -180,7 +88,6 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 	if err != nil || snapB.ActivePaneUID != snapA.ActivePaneUID {
 		t.Fatalf("remoteB ListWorkspaces mismatch: snapB=%+v err=%v", snapB, err)
 	}
-	focusedPaneUID := snapA.ActivePaneUID
 
 	// Open a deliberately stalled slow event subscriber that NEVER drains its channel.
 	_, unsubSlow, err := slowClient.Events.SubscribeEvents(ctx, appport.SubscribeRequest{Replay: true})
@@ -189,98 +96,13 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 	}
 	defer unsubSlow()
 
-	// Subscribe Client B to live events so it observes permission updates.
-	evB, unsubB, err := remoteB.Events.SubscribeEvents(ctx, appport.SubscribeRequest{Replay: false})
-	if err != nil {
-		t.Fatalf("remoteB subscribe: %v", err)
-	}
-	defer unsubB()
-
-	// 1. Approval deduplication: Client A triggers approval + review write; both see pending perm;
-	// Client A approves; Client B receives permission_resolved event; late approval from Client B
-	// returns CodeAlreadyResolved and tool executes ONCE!
-	if err := remoteA.Agent.SendPrompt(ctx, appport.PromptRequest{
-		Target: focusedPaneUID,
-		Prompt: "approve-me write-review",
-	}); err != nil {
-		t.Fatalf("SendPrompt: %v", err)
-	}
-
-	var permID string
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		agA, _ := remoteA.Agent.AgentSnapshot(ctx, focusedPaneUID)
-		agB, _ := remoteB.Agent.AgentSnapshot(ctx, focusedPaneUID)
-		if len(agA.Permissions) > 0 && len(agB.Permissions) > 0 {
-			permID = agA.Permissions[0].ID
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if permID == "" {
-		t.Fatal("both remote clients should observe pending permission")
-	}
-
-	resA, err := remoteA.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{
-		PermissionID: permID,
-		Decision:     "allow_once",
-		ClientID:     "remote-A",
-	})
-	if err != nil || !resA.Applied || resA.ResolvedBy != "remote-A" {
-		t.Fatalf("expected Client A approval applied, got res=%+v err=%v", resA, err)
-	}
-
-	// Verify Client B receives agent.permission_resolved event.
-	sawResolvedEv := false
-	evDeadline := time.After(3 * time.Second)
-	for !sawResolvedEv {
-		select {
-		case ev := <-evB:
-			if ev.Type == "agent.permission_resolved" {
-				sawResolvedEv = true
-			}
-		case <-evDeadline:
-			t.Fatal("Client B did not receive agent.permission_resolved event")
-		}
-	}
-
-	// Late approval from Client B using the same permID must be rejected without re-running the tool!
-	resB, errB := remoteB.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{
-		PermissionID: permID,
-		Decision:     "allow_once",
-		ClientID:     "remote-B",
-	})
-	if !appport.IsCode(errB, appport.CodeAlreadyResolved) || resB.Applied || !resB.AlreadyResolved || resB.ResolvedBy != "remote-A" {
-		t.Fatalf("expected late Client B approval deduplicated, got res=%+v err=%v", resB, errB)
-	}
-
-	// Wait for turn completion (despite slow Client C never reading its socket!).
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		snap, err := remoteA.Agent.AgentSnapshot(ctx, focusedPaneUID)
-		if err == nil && !snap.TurnActive && len(snap.Items) > 0 {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if got := backend.execCnt.Load(); got != 1 {
-		t.Fatalf("expected privileged tool executed strictly once, got %d", got)
-	}
-
-	// 2. Disconnect & reconnect without losing an in-flight task!
+	// 1. Disconnect & reconnect replays missed workspace events.
 	evA, unsubA, err := remoteA.Events.SubscribeEvents(ctx, appport.SubscribeRequest{Replay: true})
 	if err != nil {
 		t.Fatalf("remoteA subscribe: %v", err)
 	}
-	if err := remoteA.Agent.SendPrompt(ctx, appport.PromptRequest{
-		Target: focusedPaneUID,
-		Prompt: "wait-gate reconnect-check",
-	}); err != nil {
-		t.Fatalf("SendPrompt wait-gate: %v", err)
-	}
-	// Capture current seq, then disconnect Client A while task is still running.
 	var seqBeforeDisconnect uint64
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(30 * time.Millisecond)
 	for {
 		select {
 		case ev := <-evA:
@@ -292,16 +114,13 @@ func TestMultiClientApprovalDedupReconnectStaleReviewSlowClientAndParity(t *test
 		}
 	}
 disconnected:
-	unsubA()              // Client A disconnects!
-	close(backend.gateCh) // Server completes the turn while Client A is offline.
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if snap, err := localClient.Agent.AgentSnapshot(ctx, focusedPaneUID); err == nil && !snap.TurnActive {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
+	unsubA()
+
+	// Mutate state while Client A is offline.
+	if _, err := localClient.Layout.NewWorkspace(ctx, "from-local"); err != nil {
+		t.Fatalf("local NewWorkspace: %v", err)
 	}
-	// Reconnect Client A with SinceSeq & ExpectedDaemonID -> must replay missed turn_end!
+
 	evA2, unsubA2, err := remoteA.Events.SubscribeEvents(ctx, appport.SubscribeRequest{
 		SinceSeq:         seqBeforeDisconnect,
 		ExpectedDaemonID: "daemon-mc-1",
@@ -311,45 +130,37 @@ disconnected:
 		t.Fatalf("remoteA reconnect subscribe: %v", err)
 	}
 	defer unsubA2()
-	sawTurnEnd := false
+	sawReplay := false
 	reconnDeadline := time.After(3 * time.Second)
-	for !sawTurnEnd {
+	for !sawReplay {
 		select {
 		case ev := <-evA2:
-			if ev.Type == "agent.turn_end" {
-				sawTurnEnd = true
+			if ev.Seq > seqBeforeDisconnect {
+				sawReplay = true
 			}
 		case <-reconnDeadline:
-			t.Fatal("reconnected Client A did not replay missed agent.turn_end event")
+			t.Fatal("reconnected Client A did not replay missed events")
 		}
-	}
-	// Confirm Client A now sees the completed reply after reconnect.
-	snapAfter, err := remoteA.Agent.AgentSnapshot(ctx, focusedPaneUID)
-	if err != nil {
-		t.Fatalf("remoteA AgentSnapshot after reconnect: %v", err)
-	}
-	sawReconnectReply := false
-	for _, it := range snapAfter.Items {
-		if strings.Contains(it.Text, "reply:wait-gate reconnect-check") {
-			sawReconnectReply = true
-		}
-	}
-	if !sawReconnectReply {
-		t.Fatalf("expected reconnected Client A to observe completed reply, got %+v", snapAfter.Items)
 	}
 
-	// 4. Review stale precondition check matches identically on local AND remote clients!
-	revSnap, err := remoteA.Review.ListReviewFiles(ctx, 1)
+	// 2. Review stale precondition check matches identically on local AND remote clients!
+	abs := filepath.Join(root, "reviewed.txt")
+	if err := os.WriteFile(abs, []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr.ActiveWorkspace().Review.RecordAgentWrite(abs, "", false, "v1\n", "codex")
+	wsID := mgr.ActiveWorkspace().ID
+
+	revSnap, err := remoteA.Review.ListReviewFiles(ctx, wsID)
 	if err != nil || len(revSnap.Files) == 0 {
 		t.Fatalf("expected reviewed file in remote ReviewSnapshot, got %+v err=%v", revSnap, err)
 	}
 	revFile := revSnap.Files[0]
-	// Mutate file on disk out-of-band after snapshot was taken!
-	if err := os.WriteFile(revFile.Path, []byte("mutated-out-of-band\n"), 0644); err != nil {
+	if err := os.WriteFile(revFile.Path, []byte("mutated-out-of-band\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	staleDec := appport.ReviewDecision{
-		WorkspaceID:      1,
+		WorkspaceID:      wsID,
 		Path:             revFile.Path,
 		Action:           "accept",
 		ExpectedRevision: revFile.Revision,
@@ -362,13 +173,8 @@ disconnected:
 		t.Fatalf("remote client must reject stale review with CodeStalePrecondition, got %v", err)
 	}
 
-	// 5. Local client, remote client, and direct CLI RPC produce identical workspace & run state!
-	wsLocal, err := localClient.Layout.NewWorkspace(ctx, "from-local")
-	if err != nil {
-		t.Fatalf("local NewWorkspace: %v", err)
-	}
-	wsRemote, err := remoteA.Layout.NewWorkspace(ctx, "from-remote")
-	if err != nil {
+	// 3. Local client, remote client, and direct CLI RPC produce identical workspace state!
+	if _, err := remoteA.Layout.NewWorkspace(ctx, "from-remote"); err != nil {
 		t.Fatalf("remote NewWorkspace: %v", err)
 	}
 	if err := daemon.Control(ctx, sock, daemon.ActionMuxNewWorkspace, daemon.MuxNewWorkspaceRequest{Title: "from-cli"}, nil); err != nil {
@@ -383,10 +189,10 @@ disconnected:
 		t.Fatal(err)
 	}
 	if len(localList.Workspaces) != len(remoteList.Workspaces) || len(localList.Workspaces) != 4 {
-		t.Fatalf("workspace state diverged: local=%d remote=%d (wsLocal=%d wsRemote=%d)", len(localList.Workspaces), len(remoteList.Workspaces), wsLocal.ID, wsRemote.ID)
+		t.Fatalf("workspace state diverged: local=%d remote=%d", len(localList.Workspaces), len(remoteList.Workspaces))
 	}
 
-	// 6. Graceful shutdown finishes quickly even while slow Client C is still attached and unread!
+	// 4. Graceful shutdown finishes quickly even while slow Client C is still attached and unread!
 	cancelHost()
 	srv.Close()
 	select {
@@ -399,10 +205,9 @@ disconnected:
 	}
 }
 
-func TestLocalAppClientNilSafetyClearInstanceRotationAndDeletedReview(t *testing.T) {
+func TestLocalAppClientNilSafetyAndDeletedReview(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Nil manager local client must return CodeUnavailable cleanly without panicking.
 	nilClient := server.NewLocalAppClient(nil)
 	if _, err := nilClient.Queries.ListWorkspaces(ctx); !appport.IsCode(err, appport.CodeUnavailable) {
 		t.Fatalf("expected CodeUnavailable for nil Queries, got %v", err)
@@ -410,11 +215,8 @@ func TestLocalAppClientNilSafetyClearInstanceRotationAndDeletedReview(t *testing
 	if _, err := nilClient.Layout.NewWorkspace(ctx, "ws"); !appport.IsCode(err, appport.CodeUnavailable) {
 		t.Fatalf("expected CodeUnavailable for nil Layout, got %v", err)
 	}
-	if _, err := nilClient.Agent.AgentSnapshot(ctx, "agent"); !appport.IsCode(err, appport.CodeUnavailable) {
-		t.Fatalf("expected CodeUnavailable for nil Agent, got %v", err)
-	}
-	if _, err := nilClient.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{PermissionID: "p1", Decision: "allow_once"}); !appport.IsCode(err, appport.CodeUnavailable) {
-		t.Fatalf("expected CodeUnavailable for nil Approvals, got %v", err)
+	if _, err := nilClient.Bot.BotSnapshot(ctx); !appport.IsCode(err, appport.CodeUnavailable) {
+		t.Fatalf("expected CodeUnavailable for nil Bot, got %v", err)
 	}
 	if _, err := nilClient.Review.ListReviewFiles(ctx, 1); !appport.IsCode(err, appport.CodeUnavailable) {
 		t.Fatalf("expected CodeUnavailable for nil Review, got %v", err)
@@ -423,48 +225,22 @@ func TestLocalAppClientNilSafetyClearInstanceRotationAndDeletedReview(t *testing
 		t.Fatalf("expected CodeUnavailable for nil Tasks, got %v", err)
 	}
 
-	// 2. AgentController.Clear() rotates InstanceID -> stale permission ID returns CodeStalePrecondition;
-	//    deleted review file on disk returns CodeStalePrecondition!
+	// Deleted review file on disk returns CodeStalePrecondition!
 	root := t.TempDir()
-	backend := &parityMockBackend{}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:         root,
-		Config:       config.Default(),
-		AgentBackend: backend,
-		SkipTermPTY:  true,
+		Root:        root,
+		Config:      config.Default(),
+		SkipTermPTY: true,
 	})
 	defer mgr.Close()
 
 	localClient := server.NewLocalAppClient(mgr)
-	ag := mgr.ActiveWorkspace().PrimaryAgent()
-	oldInstance := ag.InstanceID()
-	ag.Clear()
-	if ag.InstanceID() == oldInstance {
-		t.Fatal("expected AgentController.Clear() to rotate InstanceID")
+	abs := filepath.Join(root, "deleted.txt")
+	if err := os.WriteFile(abs, []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := localClient.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{
-		PermissionID: oldInstance + ":perm-1",
-		Decision:     "allow_once",
-		ClientID:     "stale-client",
-	}); !appport.IsCode(err, appport.CodeStalePrecondition) {
-		t.Fatalf("expected CodeStalePrecondition for pre-Clear permission ID, got %v", err)
-	}
+	mgr.ActiveWorkspace().Review.RecordAgentWrite(abs, "", false, "v1\n", "codex")
 
-	// Trigger write-review, then delete file from disk -> must fail stale hash check!
-	if err := localClient.Agent.SendPrompt(ctx, appport.PromptRequest{
-		Target: "agent",
-		Prompt: "write-review",
-	}); err != nil {
-		t.Fatalf("SendPrompt write-review: %v", err)
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		snap, err := localClient.Agent.AgentSnapshot(ctx, "agent")
-		if err == nil && !snap.TurnActive && len(snap.Items) > 0 {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
 	revSnap, err := localClient.Review.ListReviewFiles(ctx, 1)
 	if err != nil || len(revSnap.Files) == 0 {
 		t.Fatalf("expected review file, got %+v err=%v", revSnap, err)

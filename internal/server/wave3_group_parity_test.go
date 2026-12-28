@@ -30,9 +30,14 @@ func TestWave3GroupPortParityLocalAndRPC(t *testing.T) {
 	}
 
 	cfgDir := t.TempDir()
+	fakeCodex := filepath.Join(cfgDir, "fake-codex")
+	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cfgPath := filepath.Join(cfgDir, "config.json")
 	cfg := config.Default()
 	cfg.FilePath = cfgPath
+	cfg.Tools = map[string]string{"codex": fakeCodex}
 	rawCfg, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -200,16 +205,12 @@ func TestWave3GroupPortParityLocalAndRPC(t *testing.T) {
 		t.Fatalf("ExportGroupMarkdown = (%q, %v)", md, err)
 	}
 
-	// Add attached member pane, inspect candidate BinaryPath / member telemetry / UpdateGroupMember / member_models / Dispatches / LiveState.
-	memPane, err := rpc.Layout.SplitPane(ctx, appport.SplitRequest{Target: "w1", Kind: "agent"})
-	if err != nil {
-		t.Fatalf("SplitPane agent: %v", err)
-	}
+	// Add spawned external CLI member, inspect candidate BinaryPath / member telemetry / UpdateGroupMember / member_models / Dispatches / LiveState.
 	addedMem, err := rpc.GroupMembers.AddGroupMember(ctx, appport.GroupAddMemberRequest{
-		Group: grp.ID,
-		Pane:  memPane.UID,
-		Alias: "helper",
-		Role:  "Reviewer",
+		Group:   grp.ID,
+		AgentID: "codex",
+		Alias:   "helper",
+		Role:    "Reviewer",
 	})
 	if err != nil || addedMem.Alias != "helper" {
 		t.Fatalf("AddGroupMember = (%+v, %v)", addedMem, err)

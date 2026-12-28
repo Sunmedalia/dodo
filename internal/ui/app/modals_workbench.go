@@ -31,8 +31,9 @@ func (m *WorkbenchModel) initWorkbenchModals() {
 	m.hiddenPanePicker = kit.NewFuzzyPicker("workbench:hiddenpanes", "Restore Hidden Pane")
 	m.hiddenPanePicker.Placeholder = "Choose hidden pane to restore…"
 	m.agentSwitcher = kit.NewFuzzyPicker("workbench:agentswitcher", "Switch Agent")
-	m.agentSwitcher.Placeholder = "Filter native & external CLI agents…"
+	m.agentSwitcher.Placeholder = "Filter external CLI agents…"
 	m.initOpsModal()
+	m.initBotModal()
 }
 
 func (m *WorkbenchModel) openPromptRenamePane(paneUID, initialTitle string) {
@@ -71,6 +72,8 @@ func (m *WorkbenchModel) handleWorkbenchOverlayKey(ev *tcell.EventKey) runtime.C
 		if m.branchPicker.picker != nil {
 			return m.handleBranchPickerAction(m.branchPicker.picker.HandleKey(ev))
 		}
+	case overlayBot:
+		return m.handleBotKey(ev)
 	}
 	return nil
 }
@@ -99,6 +102,8 @@ func (m *WorkbenchModel) handleWorkbenchOverlayMouse(ev *tcell.EventMouse) runti
 		if m.branchPicker.picker != nil {
 			return m.handleBranchPickerAction(m.branchPicker.picker.HandleMouse(ev, m.hits))
 		}
+	case overlayBot:
+		return m.handleBotMouse(ev)
 	}
 	return nil
 }
@@ -137,6 +142,8 @@ func (m *WorkbenchModel) handleWorkbenchOverlayPaste(raw, clean string) {
 		} else {
 			m.restoreThemePreview()
 		}
+	case overlayBot:
+		m.handleBotPaste(clean)
 	}
 }
 
@@ -164,6 +171,8 @@ func (m *WorkbenchModel) renderWorkbenchOverlay(c *render.Canvas, hm *render.Hit
 		if m.branchPicker.picker != nil {
 			m.branchPicker.picker.RenderModal(c, hm, m.theme)
 		}
+	case overlayBot:
+		m.renderBotModal(c, hm)
 	}
 }
 

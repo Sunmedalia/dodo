@@ -11,6 +11,18 @@ import (
 	"dodo/internal/group"
 )
 
+func isActiveGoalCoordForMsg(eng *group.Engine, groupID, msgCode, memberID string) bool {
+	if eng == nil || groupID == "" || msgCode == "" || memberID == "" {
+		return false
+	}
+	msg, err := eng.Store().GetMessageByRef(groupID, msgCode)
+	if err != nil {
+		return false
+	}
+	goal, gerr := eng.Store().ActiveGroupGoal(groupID, msg.RoundSeq)
+	return gerr == nil && goal != nil && goal.CoordinatorMemberID == memberID
+}
+
 func (s *Service) resolveGroupCallerUID(req group.Request) string {
 	callerRef := strings.TrimSpace(req.CallerPaneUID)
 	if callerRef == "" {

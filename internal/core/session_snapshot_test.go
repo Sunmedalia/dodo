@@ -65,7 +65,7 @@ func TestWorkbenchSnapshotRoundTripHiddenPanesCWDsAndWorktree(t *testing.T) {
 	}
 
 	// Workspace 2: attach existing worktree directory.
-	if _, _, err := mgr.AttachExistingWorktreeWorkspace(context.Background(), "feat-x", wtDir, "dodo/feat-x", "main", PaneAgent); err != nil {
+	if _, _, err := mgr.AttachExistingWorktreeWorkspace(context.Background(), "feat-x", wtDir, "dodo/feat-x", "main", PaneTerminal); err != nil {
 		t.Fatalf("AttachExistingWorktreeWorkspace failed: %v", err)
 	}
 
@@ -305,5 +305,67 @@ func TestSessionRestorePreservesSubTab0CWDAndClosesFloatingPopup(t *testing.T) {
 	if restoredTerm.Terms[1].Dir != dir1 || restoredTerm.Terms[1].Title != "second-tab" || restoredTerm.ActiveTab != 1 {
 		t.Fatalf("sub-tab 1 mismatch: got dir=%q title=%q activeTab=%d",
 			restoredTerm.Terms[1].Dir, restoredTerm.Terms[1].Title, restoredTerm.ActiveTab)
+	}
+}
+
+func TestSessionRestoreMigratesLegacyAgentPaneToTerminal(t *testing.T) {
+	root := t.TempDir()
+	snapPath := filepath.Join(t.TempDir(), "legacy_session.json")
+	legacyJSON := `{
+		"version": 2,
+		"activeWorkspace": 0,
+		"workspaces": [
+			{
+				"workspace": "main",
+				"root": "` + filepath.ToSlash(root) + `",
+				"activeTab": 0,
+				"tabs": [
+					{
+						"title": "main",
+						"layout": {
+							"kind": "agent",
+							"paneUid": "pn_legacy_agent_vis"
+						},
+						"hiddenPanes": [
+							{
+								"pane": {
+									"kind": "agent",
+									"paneUid": "pn_legacy_agent_hid"
+								}
+							}
+						]
+					}
+				]
+			}
+		]
+	}`
+	if err := os.WriteFile(snapPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := LoadWorkbenchSnapshot(snapPath)
+	if err != nil {
+		t.Fatalf("LoadWorkbenchSnapshot: %v", err)
+	}
+	mgr := NewWorkspaceManager(ManagerOptions{
+		Root:        root,
+		Config:      config.Default(),
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	res, err := mgr.Sessions().Restore(context.Background(), snap)
+	if err != nil {
+		t.Fatalf("Restore failed on legacy agent snapshot: %v", err)
+	}
+	ws := mgr.ActiveWorkspace()
+	if ws == nil || ws.ActivePane() == nil || ws.ActivePane().Kind != PaneTerminal {
+		t.Fatalf("expected legacy visible agent pane migrated to PaneTerminal, got %+v", ws.ActivePane())
+	}
+	hidden := mgr.Queries().HiddenPanes()
+	if len(hidden) != 1 || hidden[0].Kind != PaneTerminal {
+		t.Fatalf("expected legacy hidden agent pane migrated to PaneTerminal, got %+v", hidden)
+	}
+	if len(res.Warnings) == 0 && len(res.Report.Items) == 0 {
+		t.Fatalf("expected migration warning in restore report, got warnings=%v items=%+v", res.Warnings, res.Report.Items)
 	}
 }

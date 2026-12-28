@@ -37,6 +37,7 @@ const (
 	overlayOps
 	overlayThemePicker
 	overlayBranchPicker
+	overlayBot
 )
 
 func (o overlayKind) String() string {
@@ -75,6 +76,8 @@ func (o overlayKind) String() string {
 		return "theme_picker"
 	case overlayBranchPicker:
 		return "branch_picker"
+	case overlayBot:
+		return "bot"
 	default:
 		return ""
 	}
@@ -116,7 +119,7 @@ type WorkbenchModel struct {
 	panes               map[string]pane.Model
 	paneSizes           map[string][2]int
 	paneRects           map[string]layout.Rect
-	agentRevisions      map[string]uint64
+	bot                 botModalState
 	pendingFocusUID     string
 	pendingOpenFile     *pendingOpenFile
 	pendingDiffAction   string
@@ -238,7 +241,6 @@ func New(opts Options) *WorkbenchModel {
 		panes:                make(map[string]pane.Model),
 		paneSizes:            make(map[string][2]int),
 		paneRects:            make(map[string]layout.Rect),
-		agentRevisions:       make(map[string]uint64),
 		sidebarExpanded:      make(map[int]bool),
 		sidebarTabExpanded:   make(map[[2]int]bool),
 		contextMenu:          kit.NewContextMenu("workbench:menu"),
@@ -313,7 +315,6 @@ func (m *WorkbenchModel) Subs() runtime.SubSet {
 		InitialSeq:     m.store.LastEventSeq,
 		DaemonID:       m.store.DaemonID,
 		ClientID:       m.opts.ClientID,
-		AgentRevisions: m.agentRevisions,
 		NextRefreshSeq: m.store.NextRefreshSeq,
 	})
 	if m.ops.pauseEventSub {
@@ -359,6 +360,9 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 		return m, nil
 	}
 	if cmd, handled := m.handleOpsMsg(msg); handled {
+		return m, cmd
+	}
+	if cmd, handled := m.handleBotMsg(msg); handled {
 		return m, cmd
 	}
 
@@ -513,9 +517,6 @@ func (m *WorkbenchModel) Update(msg runtime.Msg) (runtime.Model, runtime.Cmd) {
 
 	case store.TerminalFrameMsg:
 		return m, m.handleTerminalFrame(ev)
-
-	case store.AgentStreamMsg:
-		return m, m.handleAgentStream(ev)
 
 	case store.ReconnectStateMsg:
 		wasBanner := m.shouldShowReconnectBanner()

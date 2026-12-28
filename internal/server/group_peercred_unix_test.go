@@ -4,7 +4,6 @@ package server
 
 import (
 	"context"
-	"dodo/internal/core"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,32 +11,40 @@ import (
 	"testing"
 	"time"
 
-	"dodo/internal/agent"
+	"dodo/internal/core"
 	"dodo/internal/daemon"
 	"dodo/internal/group"
+	"dodo/internal/hostexec"
 )
 
 // TestGroupPeerPIDBlocksUnsetEnvImpersonation verifies that a child command
-// spawned by a native agent pane cannot impersonate the human operator or
+// spawned by a member pane cannot impersonate the human operator or
 // call operator-only RPCs by stripping DODO_PANE_UID and DODO_PANE_REF.
 func TestGroupPeerPIDBlocksUnsetEnvImpersonation(t *testing.T) {
 	dir := t.TempDir()
 	mgr := newTestGroupManager(t, dir)
 	ws := mgr.ActiveWorkspace()
-	agentPane := ws.ActivePane()
-	if agentPane == nil || agentPane.Kind != core.PaneAgent {
-		t.Fatalf("expected initial PaneAgent, got %+v", agentPane)
+	termPane := ws.ActivePane()
+	if termPane == nil || termPane.Kind != core.PaneTerminal {
+		t.Fatalf("expected initial PaneTerminal, got %+v", termPane)
 	}
+	termPane.SetExternalAgent(&core.ExternalAgentStatus{Agent: "codex", State: "idle"})
 	g, err := mgr.EnsureDefaultGroup()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.AddGroupMember(context.Background(), group.AddMemberRequest{
-		Group:  g.ID,
-		Pane:   agentPane.UID,
-		Alias:  "dodo",
-		Source: group.SourceAttached,
-	}); err != nil {
+	eng, err := mgr.GroupEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Store().AddMember(group.Member{
+		GroupID:      g.ID,
+		PaneUID:      termPane.UID,
+		WorkspaceUID: ws.UID,
+		Alias:        "codex",
+		AgentID:      "codex",
+		Source:       group.SourceAttached,
+	}, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -87,15 +94,15 @@ print(data.decode())
 		t.Fatal(err)
 	}
 
-	host := agent.NewLocalHostEnv(dir, false, true)
+	host := hostexec.NewLocalHostEnv(dir, false)
 	host.OnCommandPID = func(pid int) func() {
-		return mgr.Groups().RegisterAgentCmdPID(pid, agentPane.UID)
+		return mgr.Groups().RegisterAgentCmdPID(pid, termPane.UID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	// 1. Operator-only op (group.policy) must be rejected despite unset env.
-	res1, err := host.RunHostCommand(ctx, agent.CommandRequest{
+	res1, err := host.RunHostCommand(ctx, hostexec.CommandRequest{
 		Command: "env -u DODO_PANE_UID -u DODO_PANE_REF python3 " + script + " " + sock + " group.policy " + g.ID,
 	}, nil)
 	if err != nil {
@@ -105,8 +112,8 @@ print(data.decode())
 		t.Fatalf("expected peer-PID check to reject group.policy, got: %s", res1.Output)
 	}
 
-	// 2. group.send with unset env must still be attributed to SenderAgent @dodo.
-	res2, err := host.RunHostCommand(ctx, agent.CommandRequest{
+	// 2. group.send with unset env must still be attributed to SenderAgent @codex.
+	res2, err := host.RunHostCommand(ctx, hostexec.CommandRequest{
 		Command: "env -u DODO_PANE_UID -u DODO_PANE_REF python3 " + script + " " + sock + " group.send " + g.ID,
 	}, nil)
 	if err != nil {
@@ -122,52 +129,7 @@ print(data.decode())
 	if !envResp.OK || envResp.ControlResult.Message == nil {
 		t.Fatalf("unexpected group.send response: %s", res2.Output)
 	}
-	if envResp.ControlResult.Message.SenderType != group.SenderAgent || envResp.ControlResult.Message.SenderAlias != "dodo" {
-		t.Fatalf("expected SenderAgent @dodo even with unset env, got %+v", envResp.ControlResult.Message)
-	}
-
-	// 3. handleSubscribeEvents resolves peer PID once and suppresses group.* events
-	// for a member currently holding a blind independent dispatch even with empty CallerPaneUID.
-	indPol := group.DefaultPolicy()
-	indPol.DispatchMode = group.DispatchModeIndependent
-	e, err := mgr.GroupEngine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.Store().UpdateGroupPolicy(g.ID, indPol); err != nil {
-		t.Fatal(err)
-	}
-	waitRunner := &waitingGroupRunner{started: make(chan context.Context, 1)}
-	agentPane.Agent.SetRunnerForTest(waitRunner, "local", "test")
-	if _, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@dodo blind event test"}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-waitRunner.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for blind independent dispatch to start")
-	}
-	fakePeerPID := 424242
-	cleanupPID := mgr.Groups().RegisterAgentCmdPID(fakePeerPID, agentPane.UID)
-	defer cleanupPID()
-	subCtx, subCancel := context.WithCancel(daemon.WithControlPeerPID(context.Background(), fakePeerPID))
-	defer subCancel()
-	var seen []json.RawMessage
-	subPayload, _ := json.Marshal(daemon.MuxSubscribeRequest{
-		Types:    []string{"group.message"},
-		Replay:   true,
-		NoFollow: true,
-	})
-	err = mgr.HandleSubscribeRPC(subCtx, subPayload, func(raw json.RawMessage) error {
-		if len(raw) > 0 {
-			seen = append(seen, raw)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("HandleSubscribeRPC: %v", err)
-	}
-	if len(seen) != 0 {
-		t.Fatalf("expected peer-PID blind filter to suppress group.message replay, got %d event(s)", len(seen))
+	if envResp.ControlResult.Message.SenderType != group.SenderAgent || envResp.ControlResult.Message.SenderAlias != "codex" {
+		t.Fatalf("expected SenderAgent @codex even with unset env, got %+v", envResp.ControlResult.Message)
 	}
 }

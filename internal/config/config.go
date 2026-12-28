@@ -211,43 +211,40 @@ func (c Config) HasConfiguredUserName() bool {
 // Config holds the streamlined dodo workbench configuration.
 // Unknown JSON keys from earlier IDE/Remote versions are silently ignored on Load.
 type Config struct {
-	FilePath                   string                     `json:"-"`
-	ProjectFilePath            string                     `json:"-"`
-	Schema                     string                     `json:"$schema,omitempty"`
-	UserName                   string                     `json:"userName,omitempty"`
-	ActivityIcons              string                     `json:"activityIcons"`
-	MouseCapture               bool                       `json:"mouseCapture"`
-	SidebarShowPanes           bool                       `json:"sidebarShowPanes,omitempty"`
-	SidebarLayout              string                     `json:"sidebarLayout,omitempty"`
-	DesktopNotifications       string                     `json:"desktopNotifications,omitempty"`
-	TrustedFolders             []string                   `json:"trustedFolders,omitempty"`
-	Shell                      string                     `json:"shell"`
-	ShellArgs                  []string                   `json:"shellArgs,omitempty"`
-	ShellIntegration           *bool                      `json:"shellIntegration,omitempty"`
-	TerminalScrollback         int                        `json:"terminalScrollback,omitempty"`
-	TerminalNotificationsInbox *bool                      `json:"terminalNotificationsInbox,omitempty"`
-	SessionRestore             string                     `json:"sessionRestore,omitempty"`   // "prompt" (default) | "auto" | "off"
-	WindowSizePolicy           string                     `json:"windowSizePolicy,omitempty"` // "smallest" (default) | "latest"
-	MultiClientMode            string                     `json:"multiClientMode,omitempty"`  // "mirror" (default) | "independent"
-	ClientMode                 string                     `json:"clientMode,omitempty"`       // "legacy" (default) | "structured"
-	ExtraPaths                 []string                   `json:"extraPaths,omitempty"`
-	Tools                      map[string]string          `json:"tools,omitempty"`
-	Theme                      Theme                      `json:"theme"`
-	Keybindings                map[string]string          `json:"keybindings,omitempty"`
-	Worktree                   WorktreeConfig             `json:"worktree,omitempty"`
-	Scripts                    map[string]ProjectScript   `json:"scripts,omitempty"`
-	Agents                     map[string]AgentConfig     `json:"agents,omitempty"`
-	DefaultAgent               string                     `json:"defaultAgent,omitempty"`
-	GroupPresets               map[string]GroupPreset     `json:"groupPresets,omitempty"`
-	AgentReview                AgentReviewConfig          `json:"agentReview,omitempty"`
-	NativeAgent                NativeAgentConfig          `json:"nativeAgent,omitempty"`
-	SecretBackend              string                     `json:"secretBackend,omitempty"`
-	AgentSecrets               map[string]string          `json:"-"`
-	AgentMCPSecrets            map[string]BoundMCPSecret  `json:"-"`
-	ProjectMCPServers          map[string]MCPServerConfig `json:"-"` // trusted .dodo/config.json(c) mcpServers (workspace-scoped, never global)
-	Sources                    map[string]ConfigSource    `json:"-"`
-	LoadWarnings               []string                   `json:"-"`
-	UntrustedSkippedKeys       []string                   `json:"-"`
+	FilePath                   string                   `json:"-"`
+	ProjectFilePath            string                   `json:"-"`
+	Schema                     string                   `json:"$schema,omitempty"`
+	UserName                   string                   `json:"userName,omitempty"`
+	ActivityIcons              string                   `json:"activityIcons"`
+	MouseCapture               bool                     `json:"mouseCapture"`
+	SidebarShowPanes           bool                     `json:"sidebarShowPanes,omitempty"`
+	SidebarLayout              string                   `json:"sidebarLayout,omitempty"`
+	DesktopNotifications       string                   `json:"desktopNotifications,omitempty"`
+	TrustedFolders             []string                 `json:"trustedFolders,omitempty"`
+	Shell                      string                   `json:"shell"`
+	ShellArgs                  []string                 `json:"shellArgs,omitempty"`
+	ShellIntegration           *bool                    `json:"shellIntegration,omitempty"`
+	TerminalScrollback         int                      `json:"terminalScrollback,omitempty"`
+	TerminalNotificationsInbox *bool                    `json:"terminalNotificationsInbox,omitempty"`
+	SessionRestore             string                   `json:"sessionRestore,omitempty"`   // "prompt" (default) | "auto" | "off"
+	WindowSizePolicy           string                   `json:"windowSizePolicy,omitempty"` // "smallest" (default) | "latest"
+	MultiClientMode            string                   `json:"multiClientMode,omitempty"`  // "mirror" (default) | "independent"
+	ClientMode                 string                   `json:"clientMode,omitempty"`       // "legacy" (default) | "structured"
+	ExtraPaths                 []string                 `json:"extraPaths,omitempty"`
+	Tools                      map[string]string        `json:"tools,omitempty"`
+	Theme                      Theme                    `json:"theme"`
+	Keybindings                map[string]string        `json:"keybindings,omitempty"`
+	Worktree                   WorktreeConfig           `json:"worktree,omitempty"`
+	Scripts                    map[string]ProjectScript `json:"scripts,omitempty"`
+	Agents                     map[string]AgentConfig   `json:"agents,omitempty"`
+	Hooks                      []AgentHookConfig        `json:"hooks,omitempty"`
+	GroupPresets               map[string]GroupPreset   `json:"groupPresets,omitempty"`
+	AgentReview                AgentReviewConfig        `json:"agentReview,omitempty"`
+	Bot                        BotConfig                `json:"bot,omitempty"`
+	BotAPIKey                  string                   `json:"-"`
+	Sources                    map[string]ConfigSource  `json:"-"`
+	LoadWarnings               []string                 `json:"-"`
+	UntrustedSkippedKeys       []string                 `json:"-"`
 }
 
 // HasUntrustedSkippedKey reports whether an untrusted project config skipped a
@@ -278,7 +275,7 @@ func Default() Config {
 		Theme:                ThemePresets()[0].Theme,
 		Keybindings:          map[string]string{},
 		Agents:               DefaultAgents(),
-		NativeAgent:          DefaultNativeAgentConfig(),
+		Bot:                  DefaultBotConfig(),
 	}
 }
 
@@ -309,16 +306,6 @@ func ResolveGlobalConfigPath(explicitFlag string) string {
 		return jsoncPath
 	}
 	return filepath.Join(dir, "dodo", "config.json")
-}
-
-// ProjectMCPSource returns the workspace-scoped MCP source label for
-// ProjectMCPServers (e.g. "workspace:.dodo/config.jsonc").
-func (c Config) ProjectMCPSource() string {
-	base := filepath.Base(strings.TrimSpace(c.ProjectFilePath))
-	if base == "" || base == "." || base == string(filepath.Separator) {
-		return "workspace:.dodo/config.jsonc"
-	}
-	return "workspace:.dodo/" + base
 }
 
 func Load(path string) (Config, error) {
@@ -418,75 +405,23 @@ func DoctorWithOptions(c Config, opts DoctorOptions) string {
 		}
 	}
 
-	out += "\ndodo (built-in agent):\n"
-	if !c.NativeAgent.IsEnabled() {
-		out += "  Status:                disabled (nativeAgent.enabled = false)\n"
-	}
-	provID, provCfg, model := ResolveActiveNativeProvider(c.NativeAgent, c.AgentSecrets)
-	if provID != "" {
-		_, keySrc := ResolveProviderAPIKey(provID, provCfg, c.AgentSecrets)
+	out += "\nDodo Operator Bot:\n"
+	if !c.Bot.IsEnabled() {
+		out += "  Status:                disabled (bot.enabled = false)\n"
+	} else if c.Bot.Model != "" {
+		_, keySrc := ResolveBotAPIKey(c.Bot, c.BotAPIKey)
 		if keySrc == "" {
-			keySrc = "no key needed / unconfigured"
+			keySrc = "no key configured"
 		}
-		effort := c.NativeAgent.ReasoningEffort
-		if effort == "" {
-			effort = "default"
-		}
-		out += fmt.Sprintf("  Active provider:       %s (%s) [%s]\n", provID, model, keySrc)
-		out += fmt.Sprintf("  Mode / Effort / UI:    %s · effort=%s · thinking=%s\n",
-			c.NativeAgent.EffectiveMode(), effort, c.NativeAgent.UI.EffectiveThinkingDisplay())
-		if c.NativeAgent.SubagentProvider != "" || c.NativeAgent.SubagentModel != "" {
-			out += fmt.Sprintf("  Subagent override:     %s / %s\n", c.NativeAgent.SubagentProvider, c.NativeAgent.SubagentModel)
-		}
-		out += fmt.Sprintf("  MCP / Hooks / Skills:  %d MCP server(s), %d hook(s), %d disabled skill(s)\n",
-			len(c.NativeAgent.MCPServers), len(c.NativeAgent.Hooks), len(c.NativeAgent.Skills.Disabled))
+		out += fmt.Sprintf("  Model / Protocol:      %s (%s @ %s) [%s]\n",
+			c.Bot.Model, c.Bot.EffectiveKind(), c.Bot.EffectiveBaseURL(), keySrc)
+		out += fmt.Sprintf("  Confirm Destructive:   %v · maxSteps=%d\n",
+			c.Bot.EffectiveConfirmDestructive(), c.Bot.EffectiveMaxSteps())
 	} else {
-		out += "  Active provider:       not configured (open Settings → Providers to add a provider and model)\n"
+		out += "  Status:                not configured (open Settings → Bot or set bot.model in config.json)\n"
 	}
-	providers := c.NativeAgent.Providers
-	out += "\nConfigured LLM Providers:\n"
-	if len(providers) == 0 {
-		out += "  (none — open Settings → Providers to add a connection)\n"
-	} else {
-		for _, id := range SortedProviderIDs(providers) {
-			p := providers[id]
-			if p.Disabled {
-				out += fmt.Sprintf("  %-22s disabled\n", id)
-				continue
-			}
-			_, src := ResolveProviderAPIKey(id, p, c.AgentSecrets)
-			if src == "" {
-				if ProviderIsLocal(p) {
-					src = "local"
-				} else {
-					src = "no key"
-				}
-			}
-			marker := " "
-			if id == provID {
-				marker = "*"
-			}
-			boundCount := len(c.NativeAgent.ModelsForProvider(id))
-			out += fmt.Sprintf(" %s%-21s %-16s models=%-4d [%s]\n", marker, id, p.Kind, boundCount, src)
-		}
-	}
-	models := c.NativeAgent.EffectiveModels()
-	out += "\nConfigured Models:\n"
-	if len(models) == 0 {
-		out += "  (none — open Settings → Providers to add a model)\n"
-	} else {
-		for _, m := range models {
-			marker := " "
-			if m.Provider == provID && m.ID == model {
-				marker = "*"
-			}
-			status := ""
-			if m.Disabled {
-				status = " [disabled]"
-			}
-			out += fmt.Sprintf(" %s%-21s %s%s\n", marker, m.Provider, m.ID, status)
-		}
-	}
+	out += fmt.Sprintf("\nExternal Agent Hooks:    %d shared hook(s), %d agent policy override(s)\n",
+		len(c.Hooks), len(c.Agents))
 	if len(c.LoadWarnings) > 0 {
 		out += "\nConfig Warnings:\n"
 		for _, w := range c.LoadWarnings {

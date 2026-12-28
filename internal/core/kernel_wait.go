@@ -394,34 +394,20 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 			}
 			src := info.BlockSource
 			if src == "" {
-				if info.Kind == PaneAgent {
-					src = "native"
-				} else {
-					src = "hook"
-				}
+				src = "hook"
 			}
 			kind := info.BlockKind
 			if kind == "" {
 				kind = "permission"
 			}
-			permID := ""
-			if cap.AgentSnapshot != nil && len(cap.AgentSnapshot.Permissions) > 0 {
-				permID = cap.AgentSnapshot.Permissions[0].ID
-			}
 			blockInfo = &KernelBlockInfo{
-				Source:       src,
-				Kind:         kind,
-				Summary:      info.BlockSummary,
-				PermissionID: permID,
+				Source:  src,
+				Kind:    kind,
+				Summary: info.BlockSummary,
 			}
 		}
 		if !matched && req.Error {
-			if cap.AgentSnapshot != nil && !info.AgentTurnActive && strings.TrimSpace(cap.AgentSnapshot.LastError) != "" {
-				matched = true
-				state = "error"
-				reason = "error"
-				errMsg = strings.TrimSpace(cap.AgentSnapshot.LastError)
-			} else if info.ExternalAgentState == "error" {
+			if info.ExternalAgentState == "error" {
 				matched = true
 				state = "error"
 				reason = "error"

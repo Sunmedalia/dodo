@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -263,12 +262,12 @@ func TestDelegationReportIncludesTaskResultAndCallbackOnlyInGoalRound(t *testing
 	}
 }
 
-func TestNonAdminGoalCoordinatorStandaloneGroupPostInheritsRound(t *testing.T) {
+func TestNonAdminGoalCoordinatorStandaloneGroupSendInheritsRound(t *testing.T) {
 	m, e, g := groupFixture(t)
 	lead, err := e.Store().AddMember(group.Member{
 		GroupID: g.ID,
 		Alias:   "lead",
-		AgentID: "dodo",
+		AgentID: "claude",
 		PaneUID: "pn_lead",
 		Admin:   false,
 	}, false)
@@ -287,20 +286,20 @@ func TestNonAdminGoalCoordinatorStandaloneGroupPostInheritsRound(t *testing.T) {
 	if _, _, err := e.MarkDispatchStatus(gres.Dispatches[0].ID, group.DispatchWorking, ""); err != nil {
 		t.Fatal(err)
 	}
-	// Non-admin @lead calls standalone GroupPost omitting BOTH dispatch and reply_to.
-	raw, _ := json.Marshal(map[string]any{"group": g.ID, "body": "@alice handle subtask"})
-	out := m.Groups().groupTools(lead.PaneUID)[0].Execute(context.Background(), nil, raw)
-	if out.IsError {
-		t.Fatalf("standalone GroupPost failed: %s", out.Text)
+	// Non-admin @lead calls standalone group.send omitting BOTH dispatch and reply_to.
+	resp, err := m.Groups().Group(context.Background(), group.Request{
+		Op:            "group.send",
+		Group:         g.ID,
+		CallerPaneUID: lead.PaneUID,
+		Body:          "@alice handle subtask",
+	})
+	if err != nil {
+		t.Fatalf("standalone group.send failed: %v", err)
 	}
-	var resp map[string]any
-	if err := json.Unmarshal([]byte(out.Text), &resp); err != nil {
-		t.Fatal(err)
+	if len(resp.Dispatches) != 1 {
+		t.Fatalf("expected 1 dispatch from non-admin goal coordinator standalone group.send, got %+v", resp)
 	}
-	if resp["dispatch_count"] != float64(1) {
-		t.Fatalf("expected 1 dispatch from non-admin goal coordinator standalone GroupPost, got %s", out.Text)
-	}
-	if bid, _ := resp["batch_id"].(string); bid == "" {
-		t.Fatalf("expected non-empty batch_id from coordinator standalone GroupPost, got %s", out.Text)
+	if resp.Message == nil || resp.Message.RoundSeq != gres.Message.RoundSeq {
+		t.Fatalf("expected standalone group.send to inherit goal round #%d, got %+v", gres.Message.RoundSeq, resp.Message)
 	}
 }

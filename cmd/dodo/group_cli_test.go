@@ -25,9 +25,15 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	sockPath := daemon.DaemonEndpoint(root, cfgPath, daemonID)
 	metaPath := filepath.Join(root, "daemon.json")
 
+	cfg := config.Default()
+	fakeCodex := filepath.Join(root, "fake-codex")
+	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tools = map[string]string{"codex": fakeCodex}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:        root,
-		Config:      config.Default(),
+		Config:      cfg,
 		InboxPath:   filepath.Join(root, "inbox.jsonl"),
 		SkipTermPTY: true,
 	})
@@ -73,31 +79,32 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	}
 	gid := createResp.Group.ID
 
-	// 2. Discover candidates and attach running native pane
+	// 2. Discover candidates and add external CLI member (codex)
 	_, raw = run("", "candidates", "--group", gid)
 	var candResp group.Response
 	if err := json.Unmarshal([]byte(raw), &candResp); err != nil {
 		t.Fatalf("unmarshal candidates: %v\n%s", err, raw)
 	}
-	paneUID := ""
+	foundCodex := false
 	for _, c := range candResp.Candidates {
-		if c.Kind == "running_pane" && c.PaneUID != "" {
-			paneUID = c.PaneUID
+		if c.AgentID == "codex" {
+			foundCodex = true
 			break
 		}
 	}
-	if paneUID == "" {
-		t.Fatalf("expected at least one running_pane candidate, got %+v", candResp.Candidates)
+	if !foundCodex {
+		t.Fatalf("expected codex candidate, got %+v", candResp.Candidates)
 	}
 
-	_, raw = run("", "add", gid, "--pane", paneUID, "--as", "dodo", "--role", "Reviewer")
+	_, raw = run("", "add", gid, "--agent", "codex", "--as", "codex", "--role", "Reviewer")
 	var addResp group.Response
 	if err := json.Unmarshal([]byte(raw), &addResp); err != nil {
 		t.Fatalf("unmarshal add: %v\n%s", err, raw)
 	}
-	if addResp.Member == nil || addResp.Member.Alias != "dodo" {
+	if addResp.Member == nil || addResp.Member.Alias != "codex" || addResp.Member.PaneUID == "" {
 		t.Fatalf("unexpected member: %+v", addResp.Member)
 	}
+	paneUID := addResp.Member.PaneUID
 
 	// 3. Send a human note via --stdin.
 	_, raw = run("check `token.go` $JWT", "send", gid, "--stdin")
@@ -113,7 +120,7 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompt, err := group.NewEngine(eng.Store(), nil).PostMessage(group.PostInput{GroupRef: gid, Body: "@dodo check", ReplyToRef: sendResp.Message.Code})
+	prompt, err := group.NewEngine(eng.Store(), nil).PostMessage(group.PostInput{GroupRef: gid, Body: "@codex check", ReplyToRef: sendResp.Message.Code})
 	if err != nil || len(prompt.Dispatches) != 1 {
 		t.Fatal(prompt, err)
 	}
@@ -127,7 +134,7 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &replyResp); err != nil {
 		t.Fatalf("unmarshal reply: %v\n%s", err, raw)
 	}
-	if !replyResp.Settled || replyResp.Message == nil || replyResp.Message.SenderAlias != "dodo" {
+	if !replyResp.Settled || replyResp.Message == nil || replyResp.Message.SenderAlias != "codex" {
 		t.Fatalf("unexpected reply response: %+v", replyResp)
 	}
 
@@ -174,7 +181,7 @@ func TestGroupCLIRoundTrip(t *testing.T) {
 		{"export", gid},
 		{"archive", gid},
 		{"delete", gid, "--yes"},
-		{"edit", gid, "dodo", "--role", "hijack"},
+		{"edit", gid, "codex", "--role", "hijack"},
 		{"history", otherGroup.ID},
 		{"search", otherGroup.ID, "anything"},
 		{"show", otherGroup.ID},
@@ -247,7 +254,7 @@ func TestGroupCLIWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "alice", AgentID: "dodo", PaneUID: "pn_missing"}, false)
+	_, err = e.Store().AddMember(group.Member{GroupID: g.ID, Alias: "alice", AgentID: "codex", PaneUID: "pn_missing"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,9 +389,15 @@ func TestGroupCLIAdminAddEditShowSend(t *testing.T) {
 	cfgPath := filepath.Join(root, "config.json")
 	sock := daemon.DaemonEndpoint(sockDir, cfgPath, daemonID)
 	metaPath := filepath.Join(sockDir, "daemon.json")
+	cfg := config.Default()
+	fakeCodex := filepath.Join(root, "fake-codex")
+	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tools = map[string]string{"codex": fakeCodex}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:        root,
-		Config:      config.Default(),
+		Config:      cfg,
 		InboxPath:   filepath.Join(root, "inbox.jsonl"),
 		SkipTermPTY: true,
 	})
@@ -413,7 +426,7 @@ func TestGroupCLIAdminAddEditShowSend(t *testing.T) {
 
 	// Add admin member via CLI --admin.
 	var out bytes.Buffer
-	code, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"add", g.Name, "--agent", "dodo", "--as", "lead", "--admin"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
+	code, err := cli.RunGroupWithGlobals(cli.MuxGlobalOpts{SocketPath: sock}, []string{"add", g.Name, "--agent", "codex", "--as", "lead", "--admin"}, cli.MuxCLIEnv{Stdout: &out, Stderr: &out})
 	if err != nil || code != 0 || !strings.Contains(out.String(), "[admin]") {
 		t.Fatalf("group add --admin failed: code=%d err=%v out=%q", code, err, out.String())
 	}
@@ -485,9 +498,15 @@ func TestGroupCLIPassClaimAnyAndAgentPassPolicy(t *testing.T) {
 	cfgPath := filepath.Join(root, "config.json")
 	sock := daemon.DaemonEndpoint(sockDir, cfgPath, daemonID)
 	metaPath := filepath.Join(sockDir, "daemon.json")
+	cfg := config.Default()
+	fakeCodex := filepath.Join(root, "fake-codex")
+	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tools = map[string]string{"codex": fakeCodex}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:        root,
-		Config:      config.Default(),
+		Config:      cfg,
 		InboxPath:   filepath.Join(root, "inbox.jsonl"),
 		SkipTermPTY: true,
 	})

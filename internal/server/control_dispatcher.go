@@ -21,8 +21,8 @@ var (
 	_ muxrpc.DiagnosticsBackend          = (*DiagnosticsService)(nil)
 	_ muxrpc.WorkbenchDomainsBackend     = (*WorkbenchDomainService)(nil)
 	_ muxrpc.TerminalStreamBackend       = (*ControlDispatcher)(nil)
-	_ muxrpc.AgentStreamBackend          = (*ControlDispatcher)(nil)
 	_ muxrpc.TerminalStreamOpsBackend    = (*ControlDispatcher)(nil)
+	_ muxrpc.BotBackend                  = (*BotService)(nil)
 )
 
 // ControlDispatcher is the inbound control-plane coordinator sitting above
@@ -34,6 +34,7 @@ type ControlDispatcher struct {
 	k               *core.Kernel
 	diag            *DiagnosticsService
 	wb              *WorkbenchDomainService
+	bot             *BotService
 	routerOnce      sync.Once
 	router          *muxrpc.Router
 	psCache         psCacheState
@@ -79,12 +80,33 @@ func NewControlDispatcher(mgr *core.WorkspaceManager) *ControlDispatcher {
 	if mgr == nil {
 		return &ControlDispatcher{}
 	}
-	return &ControlDispatcher{
+	d := &ControlDispatcher{
 		m:    mgr,
 		k:    mgr.Kernel(),
 		diag: NewDiagnosticsService(mgr),
 		wb:   NewWorkbenchDomainService(mgr),
 	}
+	d.bot = NewBotService(d)
+	return d
+}
+
+// Bot returns the Dodo Operator Bot service owned by d.
+func (d *ControlDispatcher) Bot() *BotService {
+	if d == nil {
+		return nil
+	}
+	return d.bot
+}
+
+// SetBotService replaces the Bot service (intended for server tests).
+func (d *ControlDispatcher) SetBotService(svc *BotService) {
+	if d == nil {
+		return
+	}
+	if d.bot != nil {
+		d.bot.Close()
+	}
+	d.bot = svc
 }
 
 func (d *ControlDispatcher) requireReady() error {
@@ -104,7 +126,7 @@ func (d *ControlDispatcher) buildRPCRouter() *muxrpc.Router {
 	muxrpc.RegisterScriptsHandlers(r, d)
 	muxrpc.RegisterLayoutHandlers(r, d)
 	muxrpc.RegisterSessionHandlers(r, d.m.Sessions())
-	muxrpc.RegisterAgentHandlers(r, d)
+	muxrpc.RegisterBotHandlers(r, d.bot)
 	muxrpc.RegisterHookHandlers(r, d)
 	muxrpc.RegisterReviewHandlers(r, d)
 	muxrpc.RegisterInboxHandlers(r, d.m.Inbox())

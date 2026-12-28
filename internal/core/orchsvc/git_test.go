@@ -120,7 +120,7 @@ func TestRunGitDiffIntegrateConflictVerifyAndStaleness(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"t1", "t2"} {
-		if _, err := eng.Do(ctx, o.Request{Op: "task.create", Run: runRes.RunID, ID: id, Title: id, Spec: id, Agent: "dodo", Worktree: "new"}); err != nil {
+		if _, err := eng.Do(ctx, o.Request{Op: "task.create", Run: runRes.RunID, ID: id, Title: id, Spec: id, Agent: "claude", Worktree: "new"}); err != nil {
 			t.Fatal(err)
 		}
 	}

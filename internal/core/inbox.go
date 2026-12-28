@@ -21,9 +21,6 @@ func (m *WorkspaceManager) workspaceByIDLocked(id int) *Workspace {
 // pane-addressed messages. Unnamed terminal panes keep RecipientName empty so
 // generic harness readers (e.g. "pi") cannot read or ack a sibling pane's mail.
 func inboxPaneRecipientName(p *Pane) string {
-	if p.Kind == PaneAgent {
-		return "dodo"
-	}
 	if inbox.ValidIdentity(p.CustomTitle) {
 		return inbox.NormalizeRecipient(p.CustomTitle)
 	}

@@ -3,7 +3,6 @@ package grouporch
 import (
 	"context"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -238,23 +237,8 @@ func (d *Dispatcher) evaluateRoundBoundaryAutoCompact(groupID string) {
 		ext := info.External
 
 		var reason string
-		switch info.Kind {
-		case PaneKindAgent:
-			if info.Agent == nil {
-				continue
-			}
-			prompt, _, window, _ := info.Agent.PromptTelemetry()
-			if window > 0 && prompt > 0 && float64(prompt)/float64(window) >= pol.MemberCompactThreshold {
-				pct := int(math.Round(float64(prompt) * 100 / float64(window)))
-				threshPct := int(math.Round(pol.MemberCompactThreshold * 100))
-				reason = fmt.Sprintf("context %d%% >= %d%%", pct, threshPct)
-			} else if rounds >= pol.MemberCompactEveryRounds {
-				reason = fmt.Sprintf("%d rounds", rounds)
-			}
-		case PaneKindTerminal:
-			if sess != nil && GroupCompactCommand(mem.AgentID) != "" && rounds >= pol.MemberCompactEveryRounds {
-				reason = fmt.Sprintf("%d rounds", rounds)
-			}
+		if info.Kind == PaneKindTerminal && sess != nil && GroupCompactCommand(mem.AgentID) != "" && rounds >= pol.MemberCompactEveryRounds {
+			reason = fmt.Sprintf("%d rounds", rounds)
 		}
 		if reason == "" {
 			continue

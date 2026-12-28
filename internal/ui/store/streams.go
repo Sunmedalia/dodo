@@ -16,8 +16,6 @@ const (
 	SubKeyEvents = "events"
 	// SubKeyTerminalPrefix prefixes keyed terminal pane subscriptions ("term:<paneUID>").
 	SubKeyTerminalPrefix = "term:"
-	// SubKeyAgentPrefix prefixes keyed agent pane subscriptions ("agent:<paneUID>").
-	SubKeyAgentPrefix = "agent:"
 
 	// DefaultReconnectBaseDelay is the initial exponential backoff delay.
 	DefaultReconnectBaseDelay = 250 * time.Millisecond
@@ -32,11 +30,6 @@ const (
 // TerminalSubKey returns the deterministic SubSet key for a terminal pane.
 func TerminalSubKey(paneUID string) string {
 	return SubKeyTerminalPrefix + paneUID
-}
-
-// AgentSubKey returns the deterministic SubSet key for an agent pane.
-func AgentSubKey(paneUID string) string {
-	return SubKeyAgentPrefix + paneUID
 }
 
 // ReconnectPolicy configures bounded exponential backoff for long-lived stream subscriptions.
@@ -92,7 +85,6 @@ type StreamOptions struct {
 	DaemonID       string
 	ClientID       string
 	TerminalMaxFPS int
-	AgentRevisions map[string]uint64
 	// NextRefreshSeq optionally allocates monotonic sequence numbers for automatic
 	// resync fetches triggered by EventEnvelope.NeedsResync() or reconnect recovery.
 	// Must be safe for concurrent invocation when provided.
@@ -139,18 +131,6 @@ func BuildSubsWithOptions(
 				subs[key] = newTerminalStreamSub(client.TerminalStream, pane.UID, opts.ClientID, w, h, maxFPS, opts.Reconnect)
 			} else if client.Terminal != nil {
 				subs[key] = newTerminalFollowSub(client.Terminal, pane.UID, w, h, opts.Reconnect)
-			}
-		case "agent":
-			key := AgentSubKey(pane.UID)
-			if _, exists := subs[key]; exists {
-				continue
-			}
-			if client.AgentStream != nil {
-				var sinceRev uint64
-				if opts.AgentRevisions != nil {
-					sinceRev = opts.AgentRevisions[pane.UID]
-				}
-				subs[key] = newAgentStreamSub(client.AgentStream, pane.UID, sinceRev, opts.Reconnect)
 			}
 		}
 	}

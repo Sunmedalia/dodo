@@ -77,8 +77,8 @@ func (r AgentReviewConfig) EffectiveViewMode() string {
 	return "unified"
 }
 
-// DefaultAgents returns an empty map; built-in external ACP presets have been
-// removed in favor of Dodo's built-in agent and `dodo hook` terminal bridges.
+// DefaultAgents returns an empty map; external CLI agents are launched directly
+// in Terminal panes and governed via `dodo hook`.
 func DefaultAgents() map[string]AgentConfig {
 	return map[string]AgentConfig{}
 }
@@ -90,12 +90,6 @@ func (c *Config) normalizeAgents() error {
 	for id, ag := range c.Agents {
 		if strings.TrimSpace(id) == "" {
 			return fmt.Errorf("agents: empty agent key")
-		}
-		if IsReservedAgentKey(id) {
-			// Keep config load (and --doctor) working: skip the shadowed entry with a warning.
-			delete(c.Agents, id)
-			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring agents.%s: the key %q is reserved for the built-in agent", id, NativeAgentID))
-			continue
 		}
 		if ag.InitTimeoutSec < 0 || ag.InitTimeoutSec > 120 {
 			return fmt.Errorf("agents.%s: initTimeoutSec must be between 0 and 120", id)
@@ -121,7 +115,8 @@ func (c *Config) normalizeAgents() error {
 	if mode := c.AgentReview.DefaultViewMode; mode != "" && mode != "unified" && mode != "split" {
 		return fmt.Errorf("agentReview.defaultViewMode must be unified or split")
 	}
-	// Built-in dodo is the only active agent runtime; normalize any legacy defaultAgent value.
-	c.DefaultAgent = NativeAgentID
+	if err := validateAgentHooks("hooks", c.Hooks); err != nil {
+		return err
+	}
 	return nil
 }

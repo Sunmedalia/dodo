@@ -43,7 +43,6 @@ type KernelPaneCapture struct {
 	CmdSeq         uint64
 	ShellState     string
 	LastExitCode   *int
-	AgentSnapshot  *AgentSnapshot
 	DiffFiles      []*review.File
 	CaptureInbox   bool
 	CaptureGroup   bool
@@ -156,13 +155,6 @@ func (k *Kernel) CapturePane(req KernelCaptureRequest) (KernelPaneCapture, error
 			}
 			t.VTMu.Unlock()
 		}
-	case PaneAgent:
-		if p.Agent != nil {
-			out.Text = p.Agent.RenderPlainText()
-			out.FeedSeq = p.Agent.Revision()
-			snap := p.Agent.Snapshot()
-			out.AgentSnapshot = &snap
-		}
 	case PaneDiff:
 		if ws.Review != nil {
 			out.DiffFiles = ws.Review.Files()
@@ -177,7 +169,7 @@ func (k *Kernel) CapturePane(req KernelCaptureRequest) (KernelPaneCapture, error
 			out.Text = strings.Join(snap.Lines, "\n")
 		}
 	case PaneConfig:
-		out.Text = "Native Agent Settings"
+		out.Text = "Workbench Settings"
 	case PaneInbox:
 		out.CaptureInbox = true
 	case PaneGroup:
@@ -245,19 +237,6 @@ func (k *Kernel) SnapshotWorkspacePS(wsFilter string) (KernelPSSnapshot, error) 
 				p := ws.Panes[id]
 				if p == nil {
 					continue
-				}
-				if p.Agent != nil {
-					item.ActiveAgents++
-					as := p.Agent.Summary()
-					if as.TurnActive {
-						item.RunningAgents++
-					}
-					if len(as.Permissions) > 0 {
-						item.PendingPermissions += len(as.Permissions)
-					}
-					if strings.TrimSpace(as.LastError) != "" && !as.TurnActive {
-						hasError = true
-					}
 				}
 				if p.Kind == PaneTerminal {
 					if ext := p.ExternalAgentStatus(); ext != nil {

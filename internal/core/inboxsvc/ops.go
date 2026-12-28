@@ -8,7 +8,6 @@ import (
 	"dodo/internal/appport"
 	"dodo/internal/core/events"
 	"dodo/internal/core/hookctrl"
-	"dodo/internal/core/layout"
 	"dodo/internal/inbox"
 )
 
@@ -570,9 +569,6 @@ func (s *InboxService) DeliveryWarning(msg inbox.Message) string {
 		return ""
 	}
 	checkCandidate := func(c InboxPaneInfo) (bool, string) {
-		if c.PaneKind == layout.PaneAgent {
-			return true, ""
-		}
 		if c.ExternalAgent == "" {
 			return false, "no agent hook has reported from this pane"
 		}

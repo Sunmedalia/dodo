@@ -1,16 +1,13 @@
 package core
 
 import (
-	"context"
 	"math"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"dodo/internal/config"
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/events"
 	"dodo/internal/core/grouporch"
 	"dodo/internal/group"
@@ -27,35 +24,6 @@ func (r *manualAutoCompactRuntime) OnGroupEvent(evType, groupID, alias, detail, 
 	if r.disp != nil {
 		r.disp.OnGroupEvent(evType, groupID, alias, detail, text)
 	}
-}
-
-type compactCountingRunner struct {
-	mu       sync.Mutex
-	compacts int
-	focuses  []string
-	err      error
-}
-
-func (r *compactCountingRunner) Send(context.Context, string, []string) error   { return nil }
-func (r *compactCountingRunner) Cancel()                                        {}
-func (r *compactCountingRunner) SetMode(string) error                           { return nil }
-func (r *compactCountingRunner) Rewind(context.Context, string) (string, error) { return "", nil }
-func (r *compactCountingRunner) Compact(_ context.Context, focus string) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.err != nil {
-		return "", r.err
-	}
-	r.compacts++
-	r.focuses = append(r.focuses, focus)
-	return "compacted", nil
-}
-func (r *compactCountingRunner) Close() {}
-
-func (r *compactCountingRunner) count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.compacts
 }
 
 func autoCompactTestFixture(t *testing.T, cooldown time.Duration) (*WorkspaceManager, *group.Engine, *grouporch.Dispatcher) {
@@ -84,28 +52,33 @@ func autoCompactTestFixture(t *testing.T, cooldown time.Duration) (*WorkspaceMan
 	return m, e, disp
 }
 
-func attachSpawnedNativeRunner(t *testing.T, m *WorkspaceManager, e *group.Engine, g group.Group, alias string) (group.Member, *Pane, *compactCountingRunner) {
+func attachSpawnedCLIForAutoCompact(t *testing.T, m *WorkspaceManager, e *group.Engine, disp *grouporch.Dispatcher, g group.Group, alias, agentID, source string, pgid int) (group.Member, *Pane, *groupTestBackend) {
 	t.Helper()
-	ws := m.ActiveWorkspace()
-	pane, _ := m.Layouts().newTabIn(ws.ID, PaneAgent, false, terminalSpawnOpts{})
-	if pane == nil || pane.Agent == nil {
-		t.Fatalf("expected PaneAgent for %s", alias)
+	wsID := m.ActiveWorkspace().ID
+	p, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
+	backend := newGroupTestBackend(agentID, pgid)
+	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	runner := &compactCountingRunner{}
-	pane.Agent.SetRunnerForTest(runner, "local", "test")
+	tab := p.ActiveTerminal()
+	tab.VTMu.Lock()
+	tab.Session = sess
+	sess.Feed([]byte("\x1b[?2004h\x1b[2J\x1b[H> "))
+	tab.VTMu.Unlock()
 
 	mem, err := e.Store().AddMember(group.Member{
 		GroupID: g.ID,
 		Alias:   alias,
-		AgentID: config.NativeAgentID,
-		Source:  group.SourceSpawned,
-		PaneUID: pane.UID,
+		AgentID: agentID,
+		Source:  source,
+		PaneUID: p.UID,
 	}, false)
 	if err != nil {
-		t.Fatalf("AddMember %s: %v", alias, err)
+		t.Fatal(err)
 	}
-	grouporch.BindGroupSession(e.Store(), m.Groups().Dispatcher(), mem, pane.UID, paneKindToGroupOrch(pane.Kind), pane.Agent)
-	return mem, pane, runner
+	disp.BindTerminal(mem.ID, grouporch.TerminalBinding{UID: p.UID, Session: sess})
+	return mem, p, backend
 }
 
 func waitAutoCompactRoundEvaluated(t *testing.T, disp *grouporch.Dispatcher, memberID string, minRound int64) grouporch.AutoCompactSnapshot {
@@ -120,37 +93,6 @@ func waitAutoCompactRoundEvaluated(t *testing.T, disp *grouporch.Dispatcher, mem
 	st, _ := disp.AutoCompactStateSnapshot(memberID)
 	t.Fatalf("timed out waiting for member %s round >= %d evaluation (st=%+v)", memberID, minRound, st)
 	return grouporch.AutoCompactSnapshot{}
-}
-
-func waitAutoCompactMsgEvaluated(t *testing.T, disp *grouporch.Dispatcher, memberID string, minMsgSeq int64) grouporch.AutoCompactSnapshot {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if st, ok := disp.AutoCompactStateSnapshot(memberID); ok && !st.InFlight && st.LastEvaluatedMsgSeq >= minMsgSeq {
-			return st
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	st, _ := disp.AutoCompactStateSnapshot(memberID)
-	t.Fatalf("timed out waiting for member %s msg >= %d evaluation (st=%+v)", memberID, minMsgSeq, st)
-	return grouporch.AutoCompactSnapshot{}
-}
-
-func waitForAutoCompactEvent(t *testing.T, evCh <-chan events.Event, groupID, alias string) events.Event {
-	t.Helper()
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
-	for {
-		select {
-		case ev := <-evCh:
-			if ev.Type == "group.member" && ev.GroupID == groupID && ev.GroupAlias == alias && ev.Detail == "auto_compacted" {
-				return ev
-			}
-		case <-deadline.C:
-			t.Fatalf("timed out waiting for auto_compacted event for group=%s alias=%s", groupID, alias)
-			return events.Event{}
-		}
-	}
 }
 
 func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
@@ -269,9 +211,8 @@ func TestAutoCompactOptInGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mem, pane, runner := attachSpawnedNativeRunner(t, m, e, g, "lead")
-
-	pane.Agent.SetPromptTelemetryForTest("", "", 95000, 0, 100000, false)
+	_, _, backend := attachSpawnedCLIForAutoCompact(t, m, e, disp, g, "lead", "agy", group.SourceSpawned, 8011)
+	time.Sleep(450 * time.Millisecond)
 
 	_, evCh, unsub := m.events.SubscribeWithReplay(0, 64, m.events.CurrentSeq(), false, false)
 	t.Cleanup(unsub)
@@ -289,8 +230,8 @@ func TestAutoCompactOptInGuard(t *testing.T) {
 	time.Sleep(40 * time.Millisecond)
 	disp.EvaluateRoundBoundaryAutoCompactForTest(g.ID)
 
-	if runner.count() != 0 {
-		t.Fatalf("expected 0 compactions when AutoCompactMembers=false, got %d", runner.count())
+	if out := backend.String(); out != "" {
+		t.Fatalf("expected no compact command when AutoCompactMembers=false, got %q", out)
 	}
 	select {
 	case ev := <-evCh:
@@ -299,7 +240,6 @@ func TestAutoCompactOptInGuard(t *testing.T) {
 		}
 	default:
 	}
-	_ = mem
 }
 
 func TestAutoCompactIdleOnlyGuards(t *testing.T) {
@@ -307,16 +247,14 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		m, e, disp := autoCompactTestFixture(t, 0)
 		pol := group.DefaultPolicy()
 		pol.AutoCompactMembers = true
-		pol.MemberCompactThreshold = 0.30
 		pol.MemberCompactEveryRounds = 2
 		g, err := e.Store().CreateGroup("active-disp", "", m.ActiveWorkspace().ID, pol)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, pane1, r1 := attachSpawnedNativeRunner(t, m, e, g, "a1")
-		_, _, _ = attachSpawnedNativeRunner(t, m, e, g, "a2")
-
-		pane1.Agent.SetPromptTelemetryForTest("", "", 90000, 0, 100000, false)
+		_, _, b1 := attachSpawnedCLIForAutoCompact(t, m, e, disp, g, "a1", "agy", group.SourceSpawned, 8021)
+		_, _, _ = attachSpawnedCLIForAutoCompact(t, m, e, disp, g, "a2", "agy", group.SourceSpawned, 8022)
+		time.Sleep(450 * time.Millisecond)
 
 		post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@a1 @a2 work"})
 		if err != nil || len(post.Dispatches) != 2 {
@@ -328,8 +266,8 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		}
 		time.Sleep(40 * time.Millisecond)
 		disp.EvaluateRoundBoundaryAutoCompactForTest(g.ID)
-		if r1.count() != 0 {
-			t.Fatalf("expected active sibling dispatch to block auto-compact, got %d", r1.count())
+		if out := b1.String(); out != "" {
+			t.Fatalf("expected active sibling dispatch to block auto-compact, got %q", out)
 		}
 	})
 
@@ -337,16 +275,15 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		m, e, disp := autoCompactTestFixture(t, 0)
 		pol := group.DefaultPolicy()
 		pol.AutoCompactMembers = true
-		pol.MemberCompactThreshold = 0.30
+		pol.MemberCompactEveryRounds = 2
 		pol.MaxAgentHops = 0 // Handoff immediately pauses LoopGuard.
 		g, err := e.Store().CreateGroup("loop-paused", "", m.ActiveWorkspace().ID, pol)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, pane1, r1 := attachSpawnedNativeRunner(t, m, e, g, "a1")
-		_, _, _ = attachSpawnedNativeRunner(t, m, e, g, "a2")
-
-		pane1.Agent.SetPromptTelemetryForTest("", "", 90000, 0, 100000, false)
+		_, _, b1 := attachSpawnedCLIForAutoCompact(t, m, e, disp, g, "a1", "agy", group.SourceSpawned, 8023)
+		_, _, _ = attachSpawnedCLIForAutoCompact(t, m, e, disp, g, "a2", "agy", group.SourceSpawned, 8024)
+		time.Sleep(450 * time.Millisecond)
 
 		post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@a1 start"})
 		if err != nil || len(post.Dispatches) != 1 {
@@ -362,8 +299,8 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		}
 		time.Sleep(40 * time.Millisecond)
 		disp.EvaluateRoundBoundaryAutoCompactForTest(g.ID)
-		if r1.count() != 0 {
-			t.Fatalf("expected paused LoopGuard to block auto-compact, got %d", r1.count())
+		if out := b1.String(); out != "" {
+			t.Fatalf("expected paused LoopGuard to block auto-compact, got %q", out)
 		}
 	})
 
@@ -371,14 +308,13 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		m, e, disp := autoCompactTestFixture(t, 0)
 		pol := group.DefaultPolicy()
 		pol.AutoCompactMembers = true
-		pol.MemberCompactThreshold = 0.30
+		pol.MemberCompactEveryRounds = 2
 		g, err := e.Store().CreateGroup("goal-active", "", m.ActiveWorkspace().ID, pol)
 		if err != nil {
 			t.Fatal(err)
 		}
-		mem, pane1, r1 := attachSpawnedNativeRunner(t, m, e, g, "lead")
-
-		pane1.Agent.SetPromptTelemetryForTest("", "", 90000, 0, 100000, false)
+		mem, _, b1 := attachSpawnedCLIForAutoCompact(t, m, e, disp, g, "lead", "agy", group.SourceSpawned, 8025)
+		time.Sleep(450 * time.Millisecond)
 
 		goalRes, err := e.StartGroupGoal(group.GroupGoalInput{
 			GroupRef:    g.ID,
@@ -388,7 +324,7 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		if err != nil || len(goalRes.Dispatches) != 1 {
 			t.Fatalf("StartGroupGoal=%+v err=%v", goalRes, err)
 		}
-		if _, err := e.RegisterDelegationTask(g.ID, goalRes.Message.RoundSeq, mem.ID, "tsk_worker_1", "dodo"); err != nil {
+		if _, err := e.RegisterDelegationTask(g.ID, goalRes.Message.RoundSeq, mem.ID, "tsk_worker_1", "claude"); err != nil {
 			t.Fatalf("RegisterDelegationTask: %v", err)
 		}
 		if _, _, ok, err := e.SettleReply(group.SettleInput{
@@ -403,32 +339,8 @@ func TestAutoCompactIdleOnlyGuards(t *testing.T) {
 		}
 		time.Sleep(40 * time.Millisecond)
 		disp.EvaluateRoundBoundaryAutoCompactForTest(g.ID)
-		if r1.count() != 0 {
-			t.Fatalf("expected active GroupGoal to block auto-compact, got %d", r1.count())
-		}
-	})
-
-	t.Run("active_turn_and_permission_block_helper", func(t *testing.T) {
-		m, e, _ := autoCompactTestFixture(t, 0)
-		g, err := e.Store().CreateGroup("busy-helper", "", m.ActiveWorkspace().ID, group.DefaultPolicy())
-		if err != nil {
-			t.Fatal(err)
-		}
-		mem, pane, runner := attachSpawnedNativeRunner(t, m, e, g, "worker")
-
-		pane.Agent.SetTurnActiveForTest(true)
-		if m.Groups().CompactMemberIfIdle(t.Context(), mem) {
-			t.Fatal("expected compactGroupMemberIfIdle to reject active turn")
-		}
-
-		pane.Agent.SetTurnActiveForTest(false)
-		pane.Agent.SetPermissionsForTest([]*PendingPermission{agentctrl.NewPendingPermissionForTest("perm_1", "", "", nil)})
-		if m.Groups().CompactMemberIfIdle(t.Context(), mem) {
-			t.Fatal("expected compactGroupMemberIfIdle to reject pending permission")
-		}
-		pane.Agent.SetPermissionsForTest(nil)
-		if runner.count() != 0 {
-			t.Fatalf("expected 0 compactions when busy or blocked on permission, got %d", runner.count())
+		if out := b1.String(); out != "" {
+			t.Fatalf("expected active GroupGoal to block auto-compact, got %q", out)
 		}
 	})
 }
@@ -445,234 +357,27 @@ func TestAutoCompactAttachedPaneGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ws := m.ActiveWorkspace()
-	natPane := ws.ActivePane()
-	natRunner := &compactCountingRunner{}
-	natPane.Agent.SetRunnerForTest(natRunner, "local", "test")
-	natPane.Agent.SetPromptTelemetryForTest("", "", 95000, 0, 100000, false)
-
-	natMem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
-		Group:  g.ID,
-		Pane:   natPane.UID,
-		Alias:  "user_nat",
-		Source: group.SourceAttached,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	termPane, _ := m.Layouts().newTabIn(ws.ID, PaneTerminal, false, terminalSpawnOpts{})
-	backend := newGroupTestBackend("agy", 7901)
-	sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 80, Height: 24, DirectProgram: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tab := termPane.ActiveTerminal()
-	tab.VTMu.Lock()
-	tab.Session = sess
-	sess.Feed([]byte("\x1b[?2004h\x1b[2J\x1b[H> "))
-	tab.VTMu.Unlock()
-
-	termMem, err := e.Store().AddMember(group.Member{
-		GroupID: g.ID,
-		Alias:   "user_cli",
-		AgentID: "agy",
-		Source:  group.SourceAttached,
-		PaneUID: termPane.UID,
-	}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	disp.BindTerminal(termMem.ID, grouporch.TerminalBinding{UID: termPane.UID, Session: sess})
+	termMem, _, backend := attachSpawnedCLIForAutoCompact(t, m, e, disp, g, "user_cli", "agy", group.SourceAttached, 7901)
 	time.Sleep(450 * time.Millisecond)
 
-	if m.Groups().CompactMemberIfIdle(t.Context(), natMem) {
-		t.Fatal("compactGroupMemberIfIdle must never compact SourceAttached native pane")
-	}
 	if m.Groups().CompactMemberIfIdle(t.Context(), termMem) {
 		t.Fatal("compactGroupMemberIfIdle must never compact SourceAttached terminal pane")
 	}
 
 	for i := 0; i < 3; i++ {
-		post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@user_nat @user_cli ping"})
-		if err != nil || len(post.Dispatches) != 2 {
+		post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@user_cli ping"})
+		if err != nil || len(post.Dispatches) != 1 {
 			t.Fatalf("post %d=%+v err=%v", i, post, err)
 		}
-		for _, dsp := range post.Dispatches {
-			if _, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: dsp.ID, Body: "ok"}); err != nil || !ok {
-				t.Fatalf("settle failed: ok=%v err=%v", ok, err)
-			}
+		if _, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: post.Dispatches[0].ID, Body: "ok"}); err != nil || !ok {
+			t.Fatalf("settle failed: ok=%v err=%v", ok, err)
 		}
 	}
 	time.Sleep(40 * time.Millisecond)
 	disp.EvaluateRoundBoundaryAutoCompactForTest(g.ID)
 
-	if natRunner.count() != 0 {
-		t.Fatalf("expected attached native pane never auto-compacted, got %d", natRunner.count())
-	}
 	if out := backend.String(); out != "" {
 		t.Fatalf("expected attached terminal pane never sent compact command, got %q", out)
-	}
-}
-
-func TestAutoCompactNativeWatermarkAndCooldown(t *testing.T) {
-	// PromptTelemetry unit checks: nil receiver, explicit contextWindow, KnownContextWindow fallback.
-	var nilCtrl *AgentController
-	if p, c, w, est := nilCtrl.PromptTelemetry(); p != 0 || c != 0 || w != 0 || est {
-		t.Fatalf("nil PromptTelemetry = (%d, %d, %d, %v), want all zero", p, c, w, est)
-	}
-
-	m, e, disp := autoCompactTestFixture(t, 250*time.Millisecond)
-	pol := group.DefaultPolicy()
-	pol.AutoCompactMembers = true
-	pol.MemberCompactThreshold = 0.70
-	pol.MemberCompactEveryRounds = 8
-
-	g, err := e.Store().CreateGroup("native-watermark", "", m.ActiveWorkspace().ID, pol)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mem, pane, runner := attachSpawnedNativeRunner(t, m, e, g, "lead")
-
-	// Fallback window resolution via KnownContextWindow when contextWindow == 0.
-	pane.Agent.SetPromptTelemetryForTest("anthropic", "claude-sonnet-4-5", 1234, 567, 0, true)
-	pTok, cTok, win, est := pane.Agent.PromptTelemetry()
-	if pTok != 1234 || cTok != 567 || win <= 0 || !est {
-		t.Fatalf("PromptTelemetry fallback = (%d, %d, %d, %v), want (1234, 567, >0, true)", pTok, cTok, win, est)
-	}
-
-	// Explicit contextWindow takes precedence.
-	pane.Agent.SetPromptTelemetryForTest("", "", 50000, 567, 100000, false)
-	pTok, _, win, est = pane.Agent.PromptTelemetry()
-	if pTok != 50000 || win != 100000 || est {
-		t.Fatalf("PromptTelemetry explicit = (%d, %d, %v), want (50000, 100000, false)", pTok, win, est)
-	}
-
-	_, evCh, unsub := m.events.SubscribeWithReplay(0, 64, m.events.CurrentSeq(), false, false)
-	t.Cleanup(unsub)
-
-	// Round 1: 50% < 70% threshold, 1 round < 8 -> does NOT compact, preserves digest.
-	disp.RecordSettledSession(g.ID, mem.ID, pane.UID, "static-1", "dec-1")
-	r1, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@lead round 1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: r1.Dispatches[0].ID, Body: "r1"}); err != nil || !ok {
-		t.Fatalf("settle r1 failed: ok=%v err=%v", ok, err)
-	}
-	st1 := waitAutoCompactRoundEvaluated(t, disp, mem.ID, r1.Message.GroupSeq)
-	if st1.RoundsSinceCompact != 1 || runner.count() != 0 {
-		t.Fatalf("unexpected state after below-watermark round 1: st=%+v compacts=%d", st1, runner.count())
-	}
-	if _, ok := disp.SessionDigest(mem.ID, pane.UID); !ok {
-		t.Fatal("expected session digest preserved after below-watermark round")
-	}
-
-	// Round 2: 75% >= 70% -> triggers compact, clears digest, resets rounds, emits event.
-	pane.Agent.SetPromptTelemetryForTest("", "", 75000, 567, 100000, false)
-	r2, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@lead round 2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: r2.Dispatches[0].ID, Body: "r2"}); err != nil || !ok {
-		t.Fatalf("settle r2 failed: ok=%v err=%v", ok, err)
-	}
-	ev := waitForAutoCompactEvent(t, evCh, g.ID, mem.Alias)
-	if !strings.Contains(ev.Text, "context 75% >= 70%") {
-		t.Fatalf("unexpected auto_compacted event text: %q", ev.Text)
-	}
-	st2 := waitAutoCompactRoundEvaluated(t, disp, mem.ID, r2.Message.GroupSeq)
-	if runner.count() != 1 {
-		t.Fatalf("expected 1 compaction after round 2, got %d", runner.count())
-	}
-	if st2.RoundsSinceCompact != 0 || st2.LastCompactedAt.IsZero() {
-		t.Fatalf("expected roundsSinceCompact=0 and non-zero lastCompactedAt after compact, got %+v", st2)
-	}
-	if _, ok := disp.SessionDigest(mem.ID, pane.UID); ok {
-		t.Fatal("expected sessionDigest cleared after auto-compact")
-	}
-
-	// Round 3 within cooldown: still at 75%, must NOT re-compact.
-	r3, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@lead round 3"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: r3.Dispatches[0].ID, Body: "r3"}); err != nil || !ok {
-		t.Fatalf("settle r3 failed: ok=%v err=%v", ok, err)
-	}
-	st3 := waitAutoCompactRoundEvaluated(t, disp, mem.ID, r3.Message.GroupSeq)
-	if runner.count() != 1 || st3.RoundsSinceCompact != 1 {
-		t.Fatalf("expected cooldown to block round 3 compact (compacts=%d, st=%+v)", runner.count(), st3)
-	}
-
-	// Wait past cooldown; Round 4 triggers compact again.
-	time.Sleep(280 * time.Millisecond)
-	r4, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@lead round 4"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: r4.Dispatches[0].ID, Body: "r4"}); err != nil || !ok {
-		t.Fatalf("settle r4 failed: ok=%v err=%v", ok, err)
-	}
-	_ = waitForAutoCompactEvent(t, evCh, g.ID, mem.Alias)
-	if runner.count() != 2 {
-		t.Fatalf("expected 2nd compaction after cooldown elapsed, got %d", runner.count())
-	}
-
-	// Verify clearMemberSession clears sessionDigest WITHOUT resetting roundsSinceCompact,
-	// while noteMemberCompacted and compactGroupMemberIfIdle reset roundsSinceCompact and
-	// update lastCompactedAt without corrupting inFlight.
-	disp.RecordSettledSession(g.ID, mem.ID, pane.UID, "s-keep", "d-keep")
-	curSt, _ := disp.AutoCompactStateSnapshot(mem.ID)
-	curSt.RoundsSinceCompact = 5
-	curSt.LastCompactedAt = time.Time{}
-	curSt.InFlight = true
-	disp.SetAutoCompactStateForTest(mem.ID, curSt)
-	disp.ClearMemberSession(mem.ID)
-	if _, ok := disp.SessionDigest(mem.ID, pane.UID); ok {
-		t.Fatal("expected clearMemberSession to clear session digest")
-	}
-	if st, ok := disp.AutoCompactStateSnapshot(mem.ID); !ok || st.RoundsSinceCompact != 5 || !st.InFlight || !st.LastCompactedAt.IsZero() {
-		t.Fatalf("clearMemberSession unexpectedly modified autoCompact state: %+v", st)
-	}
-
-	disp.NoteMemberCompactedForTest(mem.ID)
-	if st, ok := disp.AutoCompactStateSnapshot(mem.ID); !ok || st.RoundsSinceCompact != 0 || !st.InFlight || st.LastCompactedAt.IsZero() {
-		t.Fatalf("noteMemberCompacted corrupted autoCompact state: %+v", st)
-	}
-	curSt, _ = disp.AutoCompactStateSnapshot(mem.ID)
-	curSt.InFlight = false
-	curSt.RoundsSinceCompact = 4
-	curSt.LastCompactedAt = time.Time{}
-	disp.SetAutoCompactStateForTest(mem.ID, curSt)
-
-	disp.RecordSettledSession(g.ID, mem.ID, pane.UID, "s-manual", "d-manual")
-	if !m.Groups().CompactMemberIfIdle(t.Context(), mem) {
-		t.Fatal("expected compactGroupMemberIfIdle to succeed")
-	}
-	if _, ok := disp.SessionDigest(mem.ID, pane.UID); ok {
-		t.Fatal("expected compactGroupMemberIfIdle to clear sessionDigest")
-	}
-	if st, ok := disp.AutoCompactStateSnapshot(mem.ID); !ok || st.RoundsSinceCompact != 0 || st.LastCompactedAt.IsZero() {
-		t.Fatalf("compactGroupMemberIfIdle did not reset roundsSinceCompact/lastCompactedAt: %+v", st)
-	}
-
-	disp.RecordSettledSession(g.ID, mem.ID, pane.UID, "s-admin", "d-admin")
-	disp.ClearGroupSessions(g.ID)
-	if _, ok := disp.SessionDigest(mem.ID, pane.UID); ok {
-		t.Fatal("expected clearGroupSessions to clear sessionDigest")
-	}
-	if _, ok := disp.AutoCompactStateSnapshot(mem.ID); !ok {
-		t.Fatal("expected clearGroupSessions (e.g. admin toggle) to preserve autoCompact state")
-	}
-	disp.ClearGroupAutoCompactForTest(g.ID)
-	if _, ok := disp.AutoCompactStateSnapshot(mem.ID); ok {
-		t.Fatal("expected clearGroupAutoCompact to clear autoCompact")
-	}
-	disp.SetAutoCompactStateForTest(mem.ID, grouporch.AutoCompactSnapshot{GroupID: g.ID, PaneUID: pane.UID, RoundsSinceCompact: 3})
-	disp.HandlePaneClosedForTest(pane.UID)
-	if _, exists := disp.AutoCompactStateSnapshot(mem.ID); exists {
-		t.Fatalf("expected handlePaneClosed to remove autoCompact entry for %s", mem.ID)
 	}
 }
 
@@ -686,38 +391,9 @@ func TestAutoCompactExternalCLIRoundCountTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wsID := m.ActiveWorkspace().ID
 
-	setupCLI := func(alias, agentID string, pgid int) (group.Member, *Pane, *groupTestBackend) {
-		t.Helper()
-		p, _ := m.Layouts().newTabIn(wsID, PaneTerminal, false, terminalSpawnOpts{})
-		backend := newGroupTestBackend(agentID, pgid)
-		sess, err := terminal.StartBackendWithOptions(backend, terminal.StartOptions{Width: 100, Height: 30, DirectProgram: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		tab := p.ActiveTerminal()
-		tab.VTMu.Lock()
-		tab.Session = sess
-		sess.Feed([]byte("\x1b[?2004h\x1b[2J\x1b[H> "))
-		tab.VTMu.Unlock()
-
-		mem, err := e.Store().AddMember(group.Member{
-			GroupID: g.ID,
-			Alias:   alias,
-			AgentID: agentID,
-			Source:  group.SourceSpawned,
-			PaneUID: p.UID,
-		}, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		disp.BindTerminal(mem.ID, grouporch.TerminalBinding{UID: p.UID, Session: sess})
-		return mem, p, backend
-	}
-
-	agyMem, agyPane, agyBackend := setupCLI("agy", "agy", 8101)
-	gemMem, gemPane, gemBackend := setupCLI("gem", "gemini", 8102)
+	agyMem, agyPane, agyBackend := attachSpawnedCLIForAutoCompact(t, m, e, disp, g, "agy", "agy", group.SourceSpawned, 8101)
+	gemMem, gemPane, gemBackend := attachSpawnedCLIForAutoCompact(t, m, e, disp, g, "gem", "gemini", group.SourceSpawned, 8102)
 
 	// Wait past initial 400ms terminal quiet window.
 	time.Sleep(450 * time.Millisecond)
@@ -770,23 +446,23 @@ func TestAutoCompactExternalCLIRoundCountTrigger(t *testing.T) {
 			gi >= 0 && strings.Contains(gemOut[gi:], "\r")
 	})
 
-	events := make(map[string]events.Event, 2)
+	evs := make(map[string]events.Event, 2)
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
-	for len(events) < 2 {
+	for len(evs) < 2 {
 		select {
 		case ev := <-evCh:
 			if ev.Type == "group.member" && ev.GroupID == g.ID && ev.Detail == "auto_compacted" {
 				if ev.GroupAlias == "agy" || ev.GroupAlias == "gem" {
-					events[ev.GroupAlias] = ev
+					evs[ev.GroupAlias] = ev
 				}
 			}
 		case <-deadline.C:
-			t.Fatalf("timed out waiting for agy/gem auto_compacted events, got %+v", events)
+			t.Fatalf("timed out waiting for agy/gem auto_compacted events, got %+v", evs)
 		}
 	}
-	if events["agy"].Text != "2 rounds" || events["gem"].Text != "2 rounds" {
-		t.Fatalf("unexpected auto_compacted event texts: agy=%q gem=%q", events["agy"].Text, events["gem"].Text)
+	if evs["agy"].Text != "2 rounds" || evs["gem"].Text != "2 rounds" {
+		t.Fatalf("unexpected auto_compacted event texts: agy=%q gem=%q", evs["agy"].Text, evs["gem"].Text)
 	}
 	agySt2 := waitAutoCompactRoundEvaluated(t, disp, agyMem.ID, r2)
 	gemSt2 := waitAutoCompactRoundEvaluated(t, disp, gemMem.ID, r2)
@@ -813,129 +489,5 @@ func TestAutoCompactExternalCLIRoundCountTrigger(t *testing.T) {
 	}
 	if c := strings.Count(gemBackend.String(), "/compress"); c != 1 {
 		t.Fatalf("expected /compress sent exactly once across cooldown, got %d in %q", c, gemBackend.String())
-	}
-}
-
-func TestAutoCompactSameRoundMultiTurnWatermark(t *testing.T) {
-	m, e, disp := autoCompactTestFixture(t, 0)
-	pol := group.DefaultPolicy()
-	pol.AutoCompactMembers = true
-	pol.MemberCompactThreshold = 0.70
-	pol.MemberCompactEveryRounds = 8
-
-	g, err := e.Store().CreateGroup("same-round-turns", "", m.ActiveWorkspace().ID, pol)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mem, pane, runner := attachSpawnedNativeRunner(t, m, e, g, "lead")
-
-	_, evCh, unsub := m.events.SubscribeWithReplay(0, 64, m.events.CurrentSeq(), false, false)
-	t.Cleanup(unsub)
-
-	// Turn 1 in round 1 at 50% prompt -> roundsSinceCompact == 1, no compact.
-	pane.Agent.SetPromptTelemetryForTest("", "", 50000, 0, 100000, false)
-
-	t1, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@lead turn 1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reply1, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: t1.Dispatches[0].ID, Body: "ack 1"})
-	if err != nil || !ok {
-		t.Fatalf("settle t1 failed: ok=%v err=%v", ok, err)
-	}
-	st1 := waitAutoCompactMsgEvaluated(t, disp, mem.ID, reply1.GroupSeq)
-	if st1.RoundsSinceCompact != 1 || st1.LastEvaluatedRound != t1.Message.RoundSeq || runner.count() != 0 {
-		t.Fatalf("unexpected state after same-round turn 1: st=%+v compacts=%d", st1, runner.count())
-	}
-
-	// Turn 2 follow-up inside the SAME round (ReplyToRef) at 60% -> roundsSinceCompact MUST remain 1.
-	pane.Agent.SetPromptTelemetryForTest("", "", 60000, 0, 100000, false)
-
-	t2, err := e.PostMessage(group.PostInput{GroupRef: g.ID, ReplyToRef: t1.Message.Code, Body: "@lead turn 2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if t2.Message.RoundSeq != t1.Message.RoundSeq {
-		t.Fatalf("expected follow-up in same round %d, got %d", t1.Message.RoundSeq, t2.Message.RoundSeq)
-	}
-	reply2, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: t2.Dispatches[0].ID, Body: "ack 2"})
-	if err != nil || !ok {
-		t.Fatalf("settle t2 failed: ok=%v err=%v", ok, err)
-	}
-	st2 := waitAutoCompactMsgEvaluated(t, disp, mem.ID, reply2.GroupSeq)
-	if st2.RoundsSinceCompact != 1 || st2.LastEvaluatedRound != t1.Message.RoundSeq || runner.count() != 0 {
-		t.Fatalf("expected roundsSinceCompact to stay 1 on same-round follow-up: st=%+v compacts=%d", st2, runner.count())
-	}
-
-	// Turn 3 follow-up inside the SAME round crosses 75% watermark -> triggers auto-compact!
-	pane.Agent.SetPromptTelemetryForTest("", "", 75000, 0, 100000, false)
-
-	t3, err := e.PostMessage(group.PostInput{GroupRef: g.ID, ReplyToRef: t1.Message.Code, Body: "@lead turn 3"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if t3.Message.RoundSeq != t1.Message.RoundSeq {
-		t.Fatalf("expected follow-up in same round %d, got %d", t1.Message.RoundSeq, t3.Message.RoundSeq)
-	}
-	reply3, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: t3.Dispatches[0].ID, Body: "ack 3"})
-	if err != nil || !ok {
-		t.Fatalf("settle t3 failed: ok=%v err=%v", ok, err)
-	}
-	ev := waitForAutoCompactEvent(t, evCh, g.ID, mem.Alias)
-	if ev.Text != "context 75% >= 70%" {
-		t.Fatalf("unexpected auto_compacted event text: %q", ev.Text)
-	}
-	st3 := waitAutoCompactMsgEvaluated(t, disp, mem.ID, reply3.GroupSeq)
-	if runner.count() != 1 || st3.RoundsSinceCompact != 0 {
-		t.Fatalf("expected same-round watermark compact with roundsSinceCompact=0, got compacts=%d st=%+v", runner.count(), st3)
-	}
-}
-
-func TestAutoCompactWatermarkRoundingBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		threshold float64
-		prompt    int
-		window    int
-		wantText  string
-	}{
-		{"boundary_69_6_rounds_to_70_70", 0.696, 69600, 100000, "context 70% >= 70%"},
-		{"boundary_69_5_never_prints_69_gte_70", 0.695, 69500, 100000, "context 70% >= 70%"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m, e, disp := autoCompactTestFixture(t, 0)
-			pol := group.DefaultPolicy()
-			pol.AutoCompactMembers = true
-			pol.MemberCompactThreshold = tc.threshold
-			pol.MemberCompactEveryRounds = 8
-
-			g, err := e.Store().CreateGroup("rounding-"+tc.name, "", m.ActiveWorkspace().ID, pol)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mem, pane, runner := attachSpawnedNativeRunner(t, m, e, g, "lead")
-
-			pane.Agent.SetPromptTelemetryForTest("", "", tc.prompt, 0, tc.window, false)
-
-			_, evCh, unsub := m.events.SubscribeWithReplay(0, 64, m.events.CurrentSeq(), false, false)
-			t.Cleanup(unsub)
-
-			post, err := e.PostMessage(group.PostInput{GroupRef: g.ID, Body: "@lead check rounding"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			reply, _, ok, err := e.SettleReply(group.SettleInput{DispatchID: post.Dispatches[0].ID, Body: "done"})
-			if err != nil || !ok {
-				t.Fatalf("settle failed: ok=%v err=%v", ok, err)
-			}
-			ev := waitForAutoCompactEvent(t, evCh, g.ID, mem.Alias)
-			if ev.Text != tc.wantText || strings.Contains(ev.Text, "69% >= 70%") {
-				t.Fatalf("unexpected auto_compacted text %q, want %q", ev.Text, tc.wantText)
-			}
-			_ = waitAutoCompactMsgEvaluated(t, disp, mem.ID, reply.GroupSeq)
-			if runner.count() != 1 {
-				t.Fatalf("expected 1 compaction, got %d", runner.count())
-			}
-		})
 	}
 }

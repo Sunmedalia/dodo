@@ -76,7 +76,7 @@ func (k *Kernel) ApplyWorkspaceLayoutSpec(ctx context.Context, opts KernelApplyL
 	var err error
 	if opts.NewWorkspace {
 		if strings.TrimSpace(spec.Worktree) != "" {
-			ws, _, err = m.CreateWorktreeWorkspace(ctx, spec.Worktree, "", PaneAgent)
+			ws, _, err = m.CreateWorktreeWorkspace(ctx, spec.Worktree, "", PaneTerminal)
 			if err != nil {
 				return KernelWorkspaceInfo{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
 			}
@@ -84,7 +84,7 @@ func (k *Kernel) ApplyWorkspaceLayoutSpec(ctx context.Context, opts KernelApplyL
 				m.RenameWorkspace(ws.ID, title)
 			}
 		} else {
-			ws, _ = m.CreateSharedWorkspace(spec.Workspace, PaneAgent)
+			ws, _ = m.CreateSharedWorkspace(spec.Workspace, PaneTerminal)
 		}
 	}
 
@@ -92,13 +92,8 @@ func (k *Kernel) ApplyWorkspaceLayoutSpec(ctx context.Context, opts KernelApplyL
 		fc   *FilesController
 		path string
 	}
-	type postSwitchAgent struct {
-		ag      *AgentController
-		agentID string
-	}
 	var toClose []*Pane
 	var filesToOpen []postOpenFile
-	var agentsToSwitch []postSwitchAgent
 
 	m.mu.Lock()
 	if !opts.NewWorkspace {
@@ -168,9 +163,6 @@ func (k *Kernel) ApplyWorkspaceLayoutSpec(ctx context.Context, opts KernelApplyL
 		if ns.Focused || tab.ActivePaneID == 0 {
 			tab.ActivePaneID = p.ID
 		}
-		if kind == PaneAgent && strings.TrimSpace(ns.AgentID) != "" && p.Agent != nil {
-			agentsToSwitch = append(agentsToSwitch, postSwitchAgent{ag: p.Agent, agentID: strings.TrimSpace(ns.AgentID)})
-		}
 		if kind == PaneFiles && strings.TrimSpace(ns.File) != "" {
 			fc := p.Files
 			if fc == nil {
@@ -209,9 +201,6 @@ func (k *Kernel) ApplyWorkspaceLayoutSpec(ctx context.Context, opts KernelApplyL
 
 	for _, old := range toClose {
 		go closePaneResources(old)
-	}
-	for _, sw := range agentsToSwitch {
-		_ = sw.ag.SwitchAgent(sw.agentID)
 	}
 	for _, fo := range filesToOpen {
 		_ = fo.fc.OpenFile(ctx, fo.path)
@@ -287,11 +276,7 @@ func (k *Kernel) LaunchScriptPane(opts KernelScriptPaneOptions) (KernelScriptPan
 			m.spawnTerminalTabWithOptsLocked(ws, targetPane, spawnOpts)
 			targetPane.CustomTitle = opts.Title
 		} else {
-			axis := SplitVertical
-			if anchor.Kind == PaneAgent {
-				axis = SplitHorizontal
-			}
-			targetPane = m.splitPaneWithOptsLocked(ws, anchor, axis, PaneTerminal, 0.45, false, spawnOpts)
+			targetPane = m.splitPaneWithOptsLocked(ws, anchor, SplitVertical, PaneTerminal, 0.45, false, spawnOpts)
 			targetPane.CustomTitle = opts.Title
 		}
 		m.focusPaneLocked(ws, targetPane)

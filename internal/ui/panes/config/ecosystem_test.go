@@ -15,49 +15,67 @@ import (
 
 type fakeConfigAdvPort struct {
 	*fakeConfigPort
-	eco           appport.EcosystemSnapshot
-	upserts       []appport.ProviderUpsertRequest
-	deletedProvs  []string
-	fetchedModels []string
-	mutations     []appport.EcosystemMutationRequest
+	eco       appport.EcosystemSnapshot
+	mutations []appport.EcosystemMutationRequest
+	botKey    string
 }
 
-func (f *fakeConfigAdvPort) UpsertProvider(_ context.Context, req appport.ProviderUpsertRequest) (appport.ConfigSnapshot, error) {
+func (f *fakeConfigAdvPort) GetBotConfig(_ context.Context) (appport.BotConfigInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.upserts = append(f.upserts, req)
-	return f.snap, nil
+	return f.snap.Bot, nil
 }
 
-func (f *fakeConfigAdvPort) DeleteProvider(_ context.Context, id string) (appport.ConfigSnapshot, error) {
+func (f *fakeConfigAdvPort) UpdateBotConfig(_ context.Context, req appport.BotConfigUpdateRequest) (appport.BotConfigInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.deletedProvs = append(f.deletedProvs, id)
-	return f.snap, nil
-}
-
-func (f *fakeConfigAdvPort) FetchProviderModels(_ context.Context, id string) (appport.FetchModelsResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.fetchedModels = append(f.fetchedModels, id)
-	return appport.FetchModelsResult{
-		ProviderID: id,
-		Models: []appport.RemoteModelInfo{
-			{ID: "claude-sonnet-4", Name: "Claude Sonnet 4"},
-		},
-	}, nil
-}
-
-func (f *fakeConfigAdvPort) FetchProviderModelsWithOptions(ctx context.Context, req appport.FetchModelsRequest) (appport.FetchModelsResult, error) {
-	id := req.ProviderID
-	if id == "" && req.Draft != nil {
-		id = req.Draft.ID
+	if req.Enabled != nil {
+		f.snap.Bot.Enabled = *req.Enabled
 	}
-	return f.FetchProviderModels(ctx, id)
+	if req.Kind != nil {
+		f.snap.Bot.Kind = *req.Kind
+	}
+	if req.BaseURL != nil {
+		f.snap.Bot.BaseURL = *req.BaseURL
+	}
+	if req.Model != nil {
+		f.snap.Bot.Model = *req.Model
+	}
+	if req.APIKeyEnv != nil {
+		f.snap.Bot.APIKeyEnv = *req.APIKeyEnv
+	}
+	if req.ConfirmDestructive != nil {
+		f.snap.Bot.ConfirmDestructive = *req.ConfirmDestructive
+	}
+	if req.MaxSteps != nil {
+		f.snap.Bot.MaxSteps = *req.MaxSteps
+	}
+	if req.TimeoutSec != nil {
+		f.snap.Bot.TimeoutSec = *req.TimeoutSec
+	}
+	return f.snap.Bot, nil
 }
 
-func (f *fakeConfigAdvPort) LookupModelMetadata(_ context.Context, req appport.ModelMetadataLookupRequest) (appport.RemoteModelInfo, error) {
-	return appport.RemoteModelInfo{ID: req.ModelID}, nil
+func (f *fakeConfigAdvPort) SetBotAPIKey(_ context.Context, apiKey string) (appport.BotConfigInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.botKey = apiKey
+	f.snap.Bot.HasAPIKey = apiKey != ""
+	if apiKey != "" {
+		f.snap.Bot.KeySource = "secret-file"
+	} else {
+		f.snap.Bot.KeySource = ""
+	}
+	return f.snap.Bot, nil
+}
+
+func (f *fakeConfigAdvPort) DeleteBotAPIKey(_ context.Context) (appport.BotConfigInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.botKey = ""
+	f.snap.Bot.HasAPIKey = false
+	f.snap.Bot.KeySource = ""
+	return f.snap.Bot, nil
 }
 
 func (f *fakeConfigAdvPort) InspectEcosystem(_ context.Context) (appport.EcosystemSnapshot, error) {
@@ -77,22 +95,6 @@ func (f *fakeConfigAdvPort) MutateEcosystem(_ context.Context, req appport.Ecosy
 	case "toggle_hook":
 		if req.Index >= 0 && req.Index < len(f.eco.Hooks) {
 			f.eco.Hooks[req.Index].Disabled = !f.eco.Hooks[req.Index].Disabled
-		}
-	case "toggle_mcp":
-		for i := range f.eco.MCPServers {
-			if f.eco.MCPServers[i].ID == req.Key {
-				f.eco.MCPServers[i].Disabled = !f.eco.MCPServers[i].Disabled
-			}
-		}
-	case "toggle_skill":
-		for i := range f.eco.Skills {
-			if f.eco.Skills[i].Name == req.Key {
-				f.eco.Skills[i].Disabled = !f.eco.Skills[i].Disabled
-			}
-		}
-	case "set_safety":
-		if req.Key == "sandbox" {
-			f.eco.SandboxCommands = req.BoolVal
 		}
 	case "delete_keybinding":
 		delete(f.eco.Keybindings, req.Key)

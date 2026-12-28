@@ -140,11 +140,6 @@ func persistWorkbenchConfigUpdate(cfgPath string, req appport.ConfigUpdateReques
 			return err
 		}
 	}
-	if req.SecretBackend != nil {
-		if err := config.SaveSecretBackend(cfgPath, next.SecretBackend); err != nil {
-			return err
-		}
-	}
 	if req.Shell != nil {
 		if err := config.SaveShell(cfgPath, next.Shell); err != nil {
 			return err
@@ -160,20 +155,9 @@ func persistWorkbenchConfigUpdate(cfgPath string, req appport.ConfigUpdateReques
 			return err
 		}
 	}
-	if req.DefaultProvider != nil || req.DefaultModel != nil || req.DefaultMode != nil || req.ReasoningEffort != nil {
-		if err := config.UpdateNativeAgentConfig(cfgPath, func(na *config.NativeAgentConfig) error {
-			if req.DefaultProvider != nil {
-				na.DefaultProvider = next.NativeAgent.DefaultProvider
-			}
-			if req.DefaultModel != nil {
-				na.DefaultModel = next.NativeAgent.DefaultModel
-			}
-			if req.DefaultMode != nil {
-				na.DefaultMode = next.NativeAgent.DefaultMode
-			}
-			if req.ReasoningEffort != nil {
-				na.ReasoningEffort = next.NativeAgent.ReasoningEffort
-			}
+	if req.Bot != nil {
+		if err := config.UpdateBotConfig(cfgPath, func(b *config.BotConfig) error {
+			*b = next.Bot.Clone()
 			return nil
 		}); err != nil {
 			return err

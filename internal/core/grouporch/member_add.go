@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"dodo/internal/config"
 	"dodo/internal/group"
 	"dodo/internal/terminal"
 )
@@ -42,6 +41,12 @@ func (s *Service) AddGroupMember(ctx context.Context, req group.AddMemberRequest
 	if source != group.SourceSpawned && (req.ProviderOverride != "" || req.ModelOverride != "" || req.ReasoningEffort != "" || req.PrivilegeMode != "") {
 		return group.Member{}, errors.New("only new agents accept launch settings")
 	}
+	if source == group.SourceSpawned && agentID == "dodo" {
+		return group.Member{}, errBuiltinAgentRemoved()
+	}
+	if req.ProviderOverride != "" {
+		return group.Member{}, errors.New("provider override is not supported for external CLI agents")
+	}
 	if _, err := groupLaunchArgs(agentID, req.ModelOverride, req.ReasoningEffort); err != nil {
 		return group.Member{}, err
 	}
@@ -49,18 +54,6 @@ func (s *Service) AddGroupMember(ctx context.Context, req group.AddMemberRequest
 		if err := validateGroupPrivilege(agentID, req.PrivilegeMode); err != nil {
 			return group.Member{}, err
 		}
-	}
-	if req.ProviderOverride != "" || (agentID == config.NativeAgentID && req.ModelOverride != "") {
-		if source != group.SourceSpawned || !strings.EqualFold(strings.TrimSpace(req.AgentID), config.NativeAgentID) || req.ProviderOverride == "" || req.ModelOverride == "" {
-			return group.Member{}, errors.New("a model override requires a new Dodo agent and provider/model")
-		}
-		cfg := s.ws.Config()
-		provider, available := cfg.NativeAgent.EffectiveProviderConfig(req.ProviderOverride)
-		model, found := cfg.NativeAgent.FindModel(req.ProviderOverride, req.ModelOverride)
-		if !available || provider.Disabled || !found || model.Disabled {
-			return group.Member{}, fmt.Errorf("unavailable provider or model %s/%s", req.ProviderOverride, req.ModelOverride)
-		}
-		req.ModelOverride = model.ID
 	}
 	managedHidden := true
 	if req.ManagedHidden != nil {
@@ -82,11 +75,10 @@ func (s *Service) AddGroupMember(ctx context.Context, req group.AddMemberRequest
 		if !ok {
 			return group.Member{}, errors.New("pane not found")
 		}
-		attachAgentID := config.NativeAgentID
-		displayName := "Dodo"
+		attachAgentID := ""
+		displayName := ""
 		var bound TerminalBinding
 		switch info.Kind {
-		case PaneKindAgent:
 		case PaneKindTerminal:
 			if info.TerminalExited || info.TerminalSession == nil {
 				return group.Member{}, errors.New("cannot attach an unidentified or exited terminal")
@@ -137,9 +129,6 @@ func (s *Service) AddGroupMember(ctx context.Context, req group.AddMemberRequest
 		if bound.Session != nil {
 			disp.BindTerminal(mem.ID, bound)
 		}
-		if attachedInfo, aok := s.panes.ResolvePane(paneUID); aok {
-			syncNativeGroupToolScope(eng.Store(), attachedInfo.UID, attachedInfo.Kind, attachedInfo.Agent)
-		}
 		s.publishGroupEvent("group.member", g.ID, mem.Alias, "attached", mem.AgentID)
 		return s.enrichMembers(g.ID, []group.Member{mem})[0], nil
 	}
@@ -155,9 +144,6 @@ func (s *Service) AddGroupMember(ctx context.Context, req group.AddMemberRequest
 	}
 	memberID := group.NewMemberID()
 	displayName := terminal.AgentDisplayName(agentID)
-	if agentID == config.NativeAgentID {
-		displayName = "Dodo"
-	}
 
 	targetPane, wsUID, binding, err := s.spawnGroupMemberPane(ctx, groupSpawnSpec{
 		group:            g,
@@ -196,12 +182,11 @@ func (s *Service) AddGroupMember(ctx context.Context, req group.AddMemberRequest
 		SkipHistory:      req.SkipHistory,
 	}, req.AutoSuffixAlias)
 	if err != nil {
-		if targetPane.Kind == PaneKindTerminal || targetPane.Kind == PaneKindAgent {
+		if targetPane.Kind == PaneKindTerminal {
 			_ = s.panes.ClosePane(targetPane.ID, false)
 		}
 		return group.Member{}, err
 	}
-	BindGroupSession(eng.Store(), disp, mem, targetPane.UID, targetPane.Kind, targetPane.Agent)
 	if binding != nil {
 		disp.BindTerminal(mem.ID, *binding)
 	}

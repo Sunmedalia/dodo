@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	externalbackend "dodo/internal/agentbackend/external"
-	"dodo/internal/agentport"
 	"dodo/internal/config"
 )
 
@@ -33,22 +32,14 @@ func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
 			t.Fatalf("missing default external backend for %q", id)
 		}
 		caps := b.Capabilities()
-		want := agentport.ExternalCLICapabilities(id)
+		want := externalbackend.ExternalCLICapabilities(id)
 		if !reflect.DeepEqual(caps, want) {
 			t.Fatalf("%s capabilities mismatch: got %+v want %+v", id, caps, want)
 		}
-		if caps.Kind != "external_cli" || caps.SupportsRewind || caps.SupportsCompact || caps.SupportsGoal || caps.SupportsLoop {
-			t.Fatalf("%s must honestly report unsupported native-only capabilities: %+v", id, caps)
-		}
-		if !caps.SupportsStreamingEvents {
-			t.Fatalf("%s missing SupportsStreamingEvents: %+v", id, caps)
+		if caps.Kind != "external_cli" || !caps.SupportsStreamingEvents {
+			t.Fatalf("%s unexpected capabilities: %+v", id, caps)
 		}
 
-		// Verify ResolveLaunch uses ToolResolverPort and builds CLI-specific flags.
-		lb, ok := b.(agentport.ExternalLaunchBackend)
-		if !ok {
-			t.Fatalf("%s must implement ExternalLaunchBackend", id)
-		}
 		resolver := stubToolResolver{bins: map[string]string{}}
 		cands := config.HarnessBinaries(id)
 		if len(cands) == 0 {
@@ -57,7 +48,7 @@ func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
 		for _, cand := range cands {
 			resolver.bins[cand] = filepath.Join(binDir, cand)
 		}
-		spec, err := lb.ResolveLaunch(context.Background(), resolver, "fix bug", "m-fast", "high", []string{"--extra"})
+		spec, err := b.ResolveLaunch(context.Background(), resolver, "fix bug", "m-fast", "high", []string{"--extra"})
 		if err != nil {
 			t.Fatalf("%s ResolveLaunch: %v", id, err)
 		}
@@ -87,34 +78,12 @@ func TestExternalBackendsCapabilitiesLaunchAndSessionContract(t *testing.T) {
 			t.Fatalf("kimi must not emit --no-thinking for effort=high, got %v", spec.Args)
 		}
 
-		// Verify OpenSession + hook status translation + honest errors on unsupported rewind/compact.
-		var events []agentport.Event
-		sess, err := b.OpenSession(context.Background(), agentport.SessionRequest{
-			SessionID: "ext-sess-1",
-			Callbacks: agentport.Callbacks{
-				OnEvent: func(ev agentport.Event) { events = append(events, ev) },
-			},
-		})
-		if err != nil {
-			t.Fatalf("%s OpenSession: %v", id, err)
-		}
+		sess := b.NewSession("ext-sess-1", nil)
 		if sess.SessionID() != "ext-sess-1" {
 			t.Fatalf("%s session ID mismatch: %q", id, sess.SessionID())
 		}
-		if _, err := sess.Rewind(context.Background(), ""); err == nil {
-			t.Fatalf("%s expected Rewind to fail honestly", id)
-		}
-		if _, err := sess.Compact(context.Background(), ""); err == nil {
-			t.Fatalf("%s expected Compact to fail honestly", id)
-		}
-		if err := sess.Send(context.Background(), "hello", nil); err == nil {
+		if err := sess.Send("hello"); err == nil {
 			t.Fatalf("%s expected Send without attached PTY to return error", id)
-		}
-		es := sess.(*externalbackend.ExternalSession)
-		es.HandleHookStatus("working", "Bash", "running tests")
-		es.HandleHookStatus("done", "", "finished")
-		if len(events) != 2 || events[0].Kind != "turn_start" || events[1].Kind != "turn_done" {
-			t.Fatalf("%s unexpected translated hook events: %+v", id, events)
 		}
 		sess.Close()
 	}

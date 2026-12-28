@@ -122,7 +122,7 @@ func TestE2ETwoProjectMultiWorkerRecoveryAndIntegrationScenario(t *testing.T) {
 	for _, req := range []o.Request{
 		{Op: "task.create", Run: runA.RunID, ID: "task-api", Title: "Modify Interface", Spec: "update api.go", Agent: "codex", Worktree: "new", SourceGroupID: grpA.ID, SourceGroupRootCode: decisionCode},
 		{Op: "task.create", Run: runA.RunID, ID: "task-client", Title: "Modify Client", Spec: "update client.go", Agent: "claude", Worktree: "new", SourceGroupID: grpA.ID, SourceGroupRootCode: decisionCode},
-		{Op: "task.create", Run: runA.RunID, ID: "task-verify", Title: "Integration Verify", Spec: "run tests", Agent: "dodo", Worktree: "new", Depends: []string{"task-api", "task-client"}, SourceGroupID: grpA.ID, SourceGroupRootCode: decisionCode},
+		{Op: "task.create", Run: runA.RunID, ID: "task-verify", Title: "Integration Verify", Spec: "run tests", Agent: "gemini", Worktree: "new", Depends: []string{"task-api", "task-client"}, SourceGroupID: grpA.ID, SourceGroupRootCode: decisionCode},
 	} {
 		if _, err := engA1.Do(ctx, req); err != nil {
 			t.Fatalf("step 1 create %s: %v", req.ID, err)

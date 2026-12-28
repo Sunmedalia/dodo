@@ -405,7 +405,7 @@ func (k *Kernel) CreateTab(opts KernelCreateTabOptions) (KernelTabInfo, KernelPa
 	}
 	kind := opts.Kind
 	if kind == "" {
-		kind = PaneAgent
+		kind = PaneTerminal
 	}
 	m := k.m
 	m.mu.Lock()

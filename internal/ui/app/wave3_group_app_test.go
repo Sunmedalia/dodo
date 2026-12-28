@@ -324,7 +324,8 @@ func TestGroupSidebarRunningBadgeAndASCIIRow(t *testing.T) {
 	ctx := context.Background()
 	fb := newFakeBackend()
 	fb.snap.Panes[0].PendingPermissions = 0
-	fb.snap.Panes[0].AgentTurnActive = true
+	fb.snap.Panes[0].ExternalAgent = "claude"
+	fb.snap.Panes[0].ExternalState = "running"
 	fb.snap.Panes[0].OwnerGroupID = "g1"
 
 	gp := &fakeAppGroupPort{

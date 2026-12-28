@@ -68,7 +68,7 @@ func TestRPCClientWorkbenchCompleteness(t *testing.T) {
 	t.Parallel()
 	wb := client.NewRPCClient("inmem", client.Options{})
 	if !wb.Complete() {
-		t.Fatalf("NewRPCClient must populate all 17 ports, missing: %v", wb.MissingPorts())
+		t.Fatalf("NewRPCClient must populate all 18 ports, missing: %v", wb.MissingPorts())
 	}
 }
 
@@ -347,13 +347,11 @@ func TestRPCClientQueriesLayoutAndTerminalWireFidelity(t *testing.T) {
 	}
 }
 
-func TestRPCClientAgentApprovalsReviewTasksAndSystemWireFidelity(t *testing.T) {
+func TestRPCClientBotReviewTasksAndSystemWireFidelity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	ts := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 
-	promptMode := "ok"
-	approveAlready := false
 	reviewStaleErr := false
 	reviewPageCalls := 0
 	orchFailPayload := false
@@ -361,55 +359,19 @@ func TestRPCClientAgentApprovalsReviewTasksAndSystemWireFidelity(t *testing.T) {
 	ft := &fakeControlTransport{
 		handler: func(_ context.Context, action string, reqRaw json.RawMessage) (any, error) {
 			switch action {
-			case daemon.ActionMuxAgentSnapshot:
-				return daemon.MuxAgentSnapshotResponse{
-					DaemonID: "dmn-1", WorkspaceID: 1, PaneID: 2, PaneUID: "pn_2",
-					SessionID: "sess_1", Model: "gpt-5", Revision: 7,
-					Items: []daemon.MuxTranscriptItem{{ID: "i1", Kind: "assistant", Text: "hello", CreatedAt: ts}},
-					Permissions: []daemon.MuxPermissionInfo{{
-						ID: "perm_1", WorkspaceID: 1, PaneID: 2, Title: "Run tests", Options: nil,
-					}},
+			case daemon.ActionMuxBotSnapshot:
+				return daemon.MuxBotSnapshot{
+					Configured: true, Enabled: true, Kind: "openai-chat", Model: "gpt-4.1-mini", Revision: 3,
+					Messages: []appport.BotMessage{{ID: "bm_1", Role: "assistant", Text: "ready", Finished: true}},
 				}, nil
-			case daemon.ActionMuxPrompt:
-				switch promptMode {
-				case "timeout":
-					return daemon.MuxPromptResponse{OK: false, State: "timeout"}, nil
-				case "busy":
-					return daemon.MuxPromptResponse{OK: false, State: "blocked", ErrorMessage: "awaiting permission"}, nil
-				default:
-					return daemon.MuxPromptResponse{OK: true, State: "completed"}, nil
-				}
-			case daemon.ActionMuxAgent:
-				m := decodeJSONMap(t, reqRaw)
-				op, _ := m["op"].(string)
-				switch op {
-				case "list_rewinds":
-					return daemon.MuxAgentResponse{
-						OK: true, Op: op,
-						RewindPoints: []daemon.MuxAgentRewindPoint{{ID: "rp1", CheckpointID: "cp1", Prompt: "fix", FilesCount: 1, Files: []string{"a.go"}}},
-					}, nil
-				case "list_sessions":
-					return daemon.MuxAgentResponse{
-						OK: true, Op: op,
-						Sessions: []daemon.MuxAgentSessionSummary{{ID: "s1", Title: "Session 1", Model: "gpt-5", MessageCount: 4}},
-					}, nil
-				case "capabilities":
-					return daemon.MuxAgentResponse{
-						OK: true, Op: op,
-						Capabilities: &daemon.MuxAgentCapabilities{Name: "dodo", Kind: "native", SupportsResume: true, SupportsRewind: true},
-					}, nil
-				default:
-					return daemon.MuxAgentResponse{OK: true, WorkspaceID: 1, PaneID: 2, Op: op, Mode: "plan", Model: "gpt-5", AgentID: "dodo", Message: "ok-" + op}, nil
-				}
-			case daemon.ActionMuxPermissions:
-				return daemon.MuxPermissionsResponse{
-					Permissions: []daemon.MuxPermissionInfo{{ID: "perm_1", WorkspaceID: 1, PaneID: 2, Title: "Confirm"}},
-				}, nil
-			case daemon.ActionMuxApprove:
-				if approveAlready {
-					return daemon.MuxApproveResponse{OK: false, PermissionID: "perm_1", AlreadyResolved: true, ResolvedBy: "cli"}, nil
-				}
-				return daemon.MuxApproveResponse{OK: true, WorkspaceID: 1, PaneID: 2, PermissionID: "perm_1", Decision: "allow_once", ResolvedBy: "wire-client"}, nil
+			case daemon.ActionMuxBotSend:
+				return daemon.MuxBotActionResult{OK: true, Busy: true, Message: "started"}, nil
+			case daemon.ActionMuxBotCancel:
+				return daemon.MuxBotActionResult{OK: true, Message: "cancelled"}, nil
+			case daemon.ActionMuxBotClear:
+				return daemon.MuxBotActionResult{OK: true, Message: "cleared"}, nil
+			case daemon.ActionMuxBotConfirm:
+				return daemon.MuxBotActionResult{OK: true, Busy: true, Message: "allowed"}, nil
 			case daemon.ActionMuxReviewList:
 				reviewPageCalls++
 				var req daemon.MuxReviewListRequest
@@ -497,77 +459,25 @@ func TestRPCClientAgentApprovalsReviewTasksAndSystemWireFidelity(t *testing.T) {
 
 	wb := client.NewRPCClient("inmem", client.Options{ClientID: "wire-client", Control: ft.control})
 
-	// Agent (all 13 methods)
-	snap, err := wb.Agent.AgentSnapshot(ctx, "pn_2")
-	if err != nil || snap.Revision != 7 || len(snap.Items) != 1 || len(snap.Permissions) != 1 || snap.Permissions[0].Options == nil {
-		t.Fatalf("AgentSnapshot: %+v err=%v", snap, err)
+	// Bot (all 5 methods)
+	botSnap, err := wb.Bot.BotSnapshot(ctx)
+	if err != nil || !botSnap.Configured || botSnap.Model != "gpt-4.1-mini" || len(botSnap.Messages) != 1 {
+		t.Fatalf("BotSnapshot: %+v err=%v", botSnap, err)
 	}
-	if err := wb.Agent.SendPrompt(ctx, appport.PromptRequest{Target: "pn_2", Prompt: "hi", FocusPaths: []string{"a.go"}, Wait: true}); err != nil {
-		t.Fatalf("SendPrompt ok: %v", err)
+	if res, err := wb.Bot.BotSend(ctx, appport.BotSendRequest{Prompt: "list workspaces", ReadOnly: true}); err != nil || !res.OK || !res.Busy {
+		t.Fatalf("BotSend: %+v err=%v", res, err)
 	}
-	promptMode = "timeout"
-	if err := wb.Agent.SendPrompt(ctx, appport.PromptRequest{Target: "pn_2", Prompt: "hi", Wait: true}); !appport.IsCode(err, appport.CodeTimeout) {
-		t.Fatalf("SendPrompt timeout: got %v (%q)", err, appport.CodeOf(err))
+	if m := decodeJSONMap(t, ft.lastCall(t).reqRaw); m["prompt"] != "list workspaces" || m["readOnly"] != true {
+		t.Fatalf("BotSend req payload: %v", m)
 	}
-	promptMode = "busy"
-	if err := wb.Agent.SendPrompt(ctx, appport.PromptRequest{Target: "pn_2", Prompt: "hi", Wait: true}); !appport.IsCode(err, appport.CodeBusy) {
-		t.Fatalf("SendPrompt busy: got %v (%q)", err, appport.CodeOf(err))
+	if res, err := wb.Bot.BotConfirm(ctx, appport.BotConfirmRequest{ConfirmID: "cf_1", Allow: true}); err != nil || !res.OK {
+		t.Fatalf("BotConfirm: %+v err=%v", res, err)
 	}
-	promptMode = "ok"
-
-	if res, err := wb.Agent.CancelAgent(ctx, "pn_2"); err != nil || res.Op != "cancel" {
-		t.Fatalf("CancelAgent: %+v err=%v", res, err)
+	if res, err := wb.Bot.BotCancel(ctx); err != nil || !res.OK {
+		t.Fatalf("BotCancel: %+v err=%v", res, err)
 	}
-	if res, err := wb.Agent.SetAgentMode(ctx, "pn_2", "plan"); err != nil || res.Op != "mode" {
-		t.Fatalf("SetAgentMode: %+v err=%v", res, err)
-	}
-	if res, err := wb.Agent.SetAgentModel(ctx, "pn_2", "openai", "gpt-5"); err != nil || res.Op != "model" {
-		t.Fatalf("SetAgentModel: %+v err=%v", res, err)
-	}
-	if m := decodeJSONMap(t, ft.lastCall(t).reqRaw); m["providerId"] != "openai" || m["value"] != "gpt-5" {
-		t.Fatalf("SetAgentModel req payload: %v", m)
-	}
-	if res, err := wb.Agent.QueuePrompt(ctx, "pn_2", "next", true); err != nil || res.Op != "queue" {
-		t.Fatalf("QueuePrompt: %+v err=%v", res, err)
-	}
-	if m := decodeJSONMap(t, ft.lastCall(t).reqRaw); m["followUp"] != true {
-		t.Fatalf("QueuePrompt req payload: %v", m)
-	}
-	if res, err := wb.Agent.ClearAgent(ctx, "pn_2"); err != nil || res.Op != "clear" {
-		t.Fatalf("ClearAgent: %+v err=%v", res, err)
-	}
-	if res, err := wb.Agent.CompactAgent(ctx, "pn_2", "focus"); err != nil || res.Op != "compact" {
-		t.Fatalf("CompactAgent: %+v err=%v", res, err)
-	}
-	if pts, err := wb.Agent.ListRewindPoints(ctx, "pn_2"); err != nil || len(pts) != 1 || pts[0].CheckpointID != "cp1" {
-		t.Fatalf("ListRewindPoints: %+v err=%v", pts, err)
-	}
-	if res, err := wb.Agent.RewindAgent(ctx, "pn_2", "cp1"); err != nil || res.Op != "rewind" {
-		t.Fatalf("RewindAgent: %+v err=%v", res, err)
-	}
-	if sess, err := wb.Agent.ListAgentSessions(ctx, "pn_2"); err != nil || len(sess) != 1 || sess[0].ID != "s1" {
-		t.Fatalf("ListAgentSessions: %+v err=%v", sess, err)
-	}
-	if res, err := wb.Agent.ResumeAgentSession(ctx, "pn_2", "s1"); err != nil || res.Op != "resume" {
-		t.Fatalf("ResumeAgentSession: %+v err=%v", res, err)
-	}
-	if caps, err := wb.Agent.AgentCapabilities(ctx, "pn_2"); err != nil || !caps.SupportsRewind || caps.Kind != "native" {
-		t.Fatalf("AgentCapabilities: %+v err=%v", caps, err)
-	}
-
-	// Approvals (all 2 methods + default ClientID + AlreadyResolved)
-	if perms, err := wb.Approvals.ListPermissions(ctx, "pn_2"); err != nil || len(perms) != 1 || perms[0].Options == nil {
-		t.Fatalf("ListPermissions: %+v err=%v", perms, err)
-	}
-	if res, err := wb.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{Target: "pn_2", PermissionID: "perm_1", Decision: "allow_once"}); err != nil || !res.Applied {
-		t.Fatalf("ResolvePermission: %+v err=%v", res, err)
-	}
-	if m := decodeJSONMap(t, ft.lastCall(t).reqRaw); m["clientId"] != "wire-client" {
-		t.Fatalf("ResolvePermission default clientId payload: %v", m)
-	}
-	approveAlready = true
-	if res, err := wb.Approvals.ResolvePermission(ctx, appport.ApprovalDecision{PermissionID: "perm_1", Decision: "reject"}); !res.AlreadyResolved || !appport.IsCode(err, appport.CodeAlreadyResolved) {
-		t.Fatalf("ResolvePermission alreadyResolved: res=%+v err=%v", res, err)
+	if res, err := wb.Bot.BotClear(ctx); err != nil || !res.OK {
+		t.Fatalf("BotClear: %+v err=%v", res, err)
 	}
 
 	// Review (all 4 methods + pagination + stale payload)

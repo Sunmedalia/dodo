@@ -11,7 +11,7 @@ import (
 	"dodo/internal/config"
 )
 
-func TestConfigCLISchemaValidateEffectiveAndMCPSecret(t *testing.T) {
+func TestConfigCLISchemaValidateEffectiveAndBotKey(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.jsonc")
 	wsRoot := filepath.Join(dir, "ws")
@@ -21,10 +21,9 @@ func TestConfigCLISchemaValidateEffectiveAndMCPSecret(t *testing.T) {
 	initial := `{
   // Global config
   "theme": { "name": "nord" },
-  "nativeAgent": {
-    "mcpServers": {
-      "docs": { "transport": "http", "url": "https://docs.example.com/mcp" }
-    }
+  "bot": {
+    "kind": "openai-chat",
+    "model": "gpt-4.1-mini"
   }
 }`
 	if err := os.WriteFile(cfgPath, []byte(initial), 0o600); err != nil {
@@ -60,36 +59,29 @@ func TestConfigCLISchemaValidateEffectiveAndMCPSecret(t *testing.T) {
 		t.Fatalf("unexpected validate json: %s", out)
 	}
 
-	// mcp-secret set (via stdin) -> list -> rebind -> delete
-	code, out, err = run("Bearer super-secret-tok\n", "mcp-secret", "set", "docs", "Authorization", "--config", cfgPath)
+	// bot-key set (via stdin) -> status -> effective -> delete
+	code, out, err = run("sk-bot-secret-123\n", "bot-key", "set", "--config", cfgPath)
 	if err != nil || code != 0 {
-		t.Fatalf("mcp-secret set failed: code=%d err=%v out=%s", code, err, out)
+		t.Fatalf("bot-key set failed: code=%d err=%v out=%s", code, err, out)
 	}
-	code, out, err = run("", "mcp-secret", "list", "--config", cfgPath, "--json")
-	if err != nil || code != 0 || !strings.Contains(out, `"docs"`) || !strings.Contains(out, `"Authorization"`) {
-		t.Fatalf("mcp-secret list failed: code=%d err=%v out=%s", code, err, out)
+	code, out, err = run("", "bot-key", "status", "--config", cfgPath, "--json")
+	if err != nil || code != 0 || !strings.Contains(out, `"hasKey": true`) || !strings.Contains(out, `"source": "secret-file"`) {
+		t.Fatalf("bot-key status failed: code=%d err=%v out=%s", code, err, out)
 	}
-
-	// Update server URL so target hash changes, verify rebind works!
-	if err := config.UpdateNativeAgentConfig(cfgPath, func(na *config.NativeAgentConfig) error {
-		s := na.MCPServers["docs"]
-		s.URL = "https://docs-v2.example.com/mcp"
-		na.MCPServers["docs"] = s
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	code, out, err = run("", "effective", "--config", cfgPath, "--workspace", wsRoot)
+	if err != nil || code != 0 || !strings.Contains(out, "gpt-4.1-mini") || strings.Contains(out, "sk-bot-secret-123") {
+		t.Fatalf("effective output invalid or leaked secret: code=%d err=%v out=%s", code, err, out)
 	}
-	code, out, err = run("", "mcp-secret", "rebind", "docs", "--config", cfgPath)
-	if err != nil || code != 0 || !strings.Contains(out, "Rebound 1 secret") {
-		t.Fatalf("mcp-secret rebind failed: code=%d err=%v out=%s", code, err, out)
+	stored, err := config.LoadBotAPIKey(cfgPath)
+	if err != nil || stored != "sk-bot-secret-123" {
+		t.Fatalf("LoadBotAPIKey = (%q, %v)", stored, err)
 	}
-	loaded, err := config.Load(cfgPath)
-	if err != nil {
-		t.Fatal(err)
+	code, out, err = run("", "bot-key", "delete", "--config", cfgPath)
+	if err != nil || code != 0 {
+		t.Fatalf("bot-key delete failed: code=%d err=%v out=%s", code, err, out)
 	}
-	entry := config.DiscoveredMCPServer{ID: "docs", Source: "global", Config: loaded.NativeAgent.MCPServers["docs"]}
-	sec, rebind := config.ResolveBoundMCPSecrets(entry, loaded.AgentMCPSecrets)
-	if rebind || sec["Authorization"] != "Bearer super-secret-tok" {
-		t.Fatalf("rebound secret mismatch: sec=%v rebind=%v", sec, rebind)
+	stored, err = config.LoadBotAPIKey(cfgPath)
+	if err != nil || stored != "" {
+		t.Fatalf("expected deleted bot key, got (%q, %v)", stored, err)
 	}
 }

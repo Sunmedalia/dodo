@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"dodo/internal/config"
 	"dodo/internal/group"
 )
 
@@ -146,14 +145,6 @@ func (s *Service) UpdateGroupMember(ctx context.Context, req group.UpdateMemberR
 	}
 
 	if mem.Source == group.SourceSpawned {
-		if mem.AgentID == config.NativeAgentID && req.ProviderOverride == nil && req.ModelOverride != nil && strings.Contains(newModel, "/") {
-			p, mdl, _ := strings.Cut(newModel, "/")
-			p, mdl = strings.TrimSpace(p), strings.TrimSpace(mdl)
-			if p == "" || mdl == "" {
-				return group.Member{}, fmt.Errorf("invalid model override %q (expected provider/model)", newModel)
-			}
-			newProv, newModel = p, mdl
-		}
 		if newModel == "" && req.ModelOverride != nil && req.ProviderOverride == nil {
 			newProv = ""
 		}
@@ -235,11 +226,6 @@ func (s *Service) UpdateGroupMember(ctx context.Context, req group.UpdateMemberR
 		}
 		if adminChanged {
 			disp.ClearGroupSessions(g.ID)
-			if updated.PaneUID != "" && s.panes != nil {
-				if info, ok := s.panes.ResolvePane(updated.PaneUID); ok {
-					syncNativeGroupToolScope(eng.Store(), info.UID, info.Kind, info.Agent)
-				}
-			}
 		} else if skipHistoryChanged {
 			disp.ClearMemberSession(mem.ID)
 		}
@@ -259,11 +245,6 @@ func (s *Service) UpdateGroupMember(ctx context.Context, req group.UpdateMemberR
 		}
 		if adminChanged {
 			disp.ClearGroupSessions(g.ID)
-			if updated.PaneUID != "" && s.panes != nil {
-				if info, ok := s.panes.ResolvePane(updated.PaneUID); ok {
-					syncNativeGroupToolScope(eng.Store(), info.UID, info.Kind, info.Agent)
-				}
-			}
 		} else if skipHistoryChanged {
 			disp.ClearMemberSession(mem.ID)
 		}
@@ -311,16 +292,6 @@ func (s *Service) UpdateGroupMember(ctx context.Context, req group.UpdateMemberR
 		return group.Member{}, err
 	}
 
-	resumed := false
-	if targetPane.Agent != nil && memory.NativeSession != "" {
-		resumed = targetPane.Agent.ResumeSession(memory.NativeSession) == nil
-	}
-	if resumed && newEffort != "" {
-		_ = targetPane.Agent.SetReasoningEffort(newEffort)
-	}
-	if resumed && newPrivilege == "full" {
-		_ = targetPane.Agent.SetMode("bypass")
-	}
 	rebound, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
 		if target.ID != mem.ID {
 			return group.ErrMemberNotFound
@@ -340,9 +311,7 @@ func (s *Service) UpdateGroupMember(ctx context.Context, req group.UpdateMemberR
 		if req.Admin != nil {
 			target.Admin = newAdmin
 		}
-		if !resumed {
-			target.LastSeenSeq = min(target.LastSeenSeq, memory.JoinedSeq)
-		}
+		target.LastSeenSeq = min(target.LastSeenSeq, memory.JoinedSeq)
 		target.ProviderOverride = newProv
 		target.ModelOverride = newModel
 		target.ReasoningEffort = newEffort
@@ -357,7 +326,6 @@ func (s *Service) UpdateGroupMember(ctx context.Context, req group.UpdateMemberR
 		_ = s.panes.ClosePane(targetPane.ID, false)
 		return group.Member{}, err
 	}
-	BindGroupSession(eng.Store(), disp, rebound, targetPane.UID, targetPane.Kind, targetPane.Agent)
 	if binding != nil {
 		disp.BindTerminal(rebound.ID, *binding)
 	}
@@ -370,7 +338,5 @@ func (s *Service) UpdateGroupMember(ctx context.Context, req group.UpdateMemberR
 		disp.ClearMemberSession(mem.ID)
 	}
 	s.publishGroupEvent("group.member", g.ID, rebound.Alias, "restarted", rebound.AgentID)
-	result := s.enrichMembers(g.ID, []group.Member{rebound})[0]
-	result.SessionResumed = resumed
-	return result, nil
+	return s.enrichMembers(g.ID, []group.Member{rebound})[0], nil
 }

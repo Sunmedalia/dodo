@@ -61,7 +61,7 @@ func muxCmdToggle(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		return 1, err
 	}
 	if len(posArgs) == 0 {
-		return 1, errors.New("toggle requires a pane kind (terminal|diff|files|agent)")
+		return 1, errors.New("toggle requires a pane kind (terminal|diff|files)")
 	}
 	rd, err := resolveMuxDaemonWithEnv(g, env)
 	if err != nil {

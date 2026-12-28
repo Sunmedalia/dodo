@@ -137,12 +137,6 @@ type groupMemberModelsLoadedMsg struct {
 	err     error
 }
 
-type groupNativeModelsLoadedMsg struct {
-	paneUID string
-	models  []string
-	err     error
-}
-
 type groupFilesLoadedMsg struct {
 	paneUID string
 	seq     uint64

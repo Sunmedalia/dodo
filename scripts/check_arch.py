@@ -73,6 +73,14 @@ BANNED_GLOBAL = (
     "codeberg.org/tslocum/cview",
     "codeberg.org/tslocum/cbind",
     "dodo/internal/tui",
+    "dodo/internal/agent",
+    "dodo/internal/agentbackend/native",
+    "dodo/internal/agentport",
+    "dodo/internal/acp",
+    "dodo/internal/core/agentctrl",
+    "dodo/internal/ui/panes/agent",
+    "dodo/cmd/dodo-agent",
+    "dodo/sdk/agent",
 )
 
 LEAF_PACKAGES = {
@@ -81,8 +89,8 @@ LEAF_PACKAGES = {
     "dodo/internal/textdiff",
     "dodo/internal/textutil",
     "dodo/internal/toolpath",
-    "dodo/internal/acp",
     "dodo/internal/cmdguard",
+    "dodo/internal/llm",
     "dodo/internal/terminal/shellinit",
 }
 
@@ -117,12 +125,6 @@ PURE_STDLIB_PKGS = {
     "dodo/internal/group/proto",
 }
 
-NATIVE_AGENT_PREFIXES = (
-    "dodo/internal/agent",
-    "dodo/cmd/dodo-agent",
-    "dodo/sdk/agent",
-)
-
 INDEPENDENT_CLIENT_PKGS = {
     "dodo/internal/client",
     "dodo/cmd/dodo-tui",
@@ -139,11 +141,34 @@ PURE_UI_FRAMEWORK_PKGS = {
 UI_PANES_PREFIX = "dodo/internal/ui/panes/"
 
 TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
+    "dodo/internal/bot": (
+        "dodo/internal/core",
+        "dodo/internal/server",
+        "dodo/internal/daemon",
+        "dodo/internal/terminal",
+        "dodo/internal/hostexec",
+        "dodo/internal/hookrunner",
+        "dodo/internal/git",
+        "dodo/internal/review",
+        "dodo/internal/search",
+        "dodo/internal/workspace",
+        "dodo/internal/inbox",
+        "dodo/internal/group",
+        "dodo/internal/orchestration",
+        "dodo/internal/ui",
+        "dodo/internal/cli",
+        "github.com/creack/pty",
+        "modernc.org/sqlite",
+        "github.com/gdamore/tcell",
+        "github.com/charmbracelet/ultraviolet",
+        "github.com/charmbracelet/x/vt",
+    ),
     "dodo/internal/ui": (
         "dodo/internal/server",
         "dodo/internal/daemon",
         "dodo/internal/terminal",
-        "dodo/internal/agent",
+        "dodo/internal/bot",
+        "dodo/internal/llm",
         "dodo/internal/group",
         "dodo/internal/inbox",
         "dodo/internal/orchestration",
@@ -163,8 +188,8 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/tui",
         "dodo/internal/ui",
         "dodo/internal/cli",
-        "dodo/internal/agent/harness",
-        "dodo/internal/agent/runtime",
+        "dodo/internal/bot",
+        "dodo/internal/llm",
         "github.com/gdamore/tcell",
         "dodo/internal/clipboard",
     ),
@@ -173,8 +198,6 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/clipboard",
-        "dodo/internal/agent/harness",
-        "dodo/internal/agent/runtime",
         "github.com/gdamore/tcell",
     ),
     "dodo/cmd/dodo-server": (
@@ -189,17 +212,8 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/daemon",
-        "github.com/gdamore/tcell",
-    ),
-    "dodo/internal/agentport": (
-        "dodo/internal/core",
-        "dodo/internal/tui",
-        "dodo/internal/ui",
-        "dodo/internal/cli",
-        "dodo/internal/daemon",
-        "dodo/internal/terminal",
-        "dodo/internal/inbox",
-        "dodo/internal/review",
+        "dodo/internal/bot",
+        "dodo/internal/llm",
         "github.com/gdamore/tcell",
     ),
     "dodo/internal/daemon": (
@@ -215,7 +229,8 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/review",
         "dodo/internal/git",
         "dodo/internal/workspace",
-        "dodo/internal/agent",
+        "dodo/internal/bot",
+        "dodo/internal/llm",
         "dodo/internal/clipboard",
         "modernc.org/sqlite",
         "github.com/gdamore/tcell",
@@ -236,6 +251,8 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/core",
         "dodo/internal/tui",
         "dodo/internal/ui",
+        "dodo/internal/bot",
+        "dodo/internal/llm",
         "dodo/internal/clipboard",
         "modernc.org/sqlite",
         "github.com/creack/pty",
@@ -250,6 +267,8 @@ TRANSITIVE_FORBIDDEN: dict[str, tuple[str, ...]] = {
         "dodo/internal/ui",
         "dodo/internal/cli",
         "dodo/internal/daemon",
+        "dodo/internal/bot",
+        "dodo/internal/llm",
         "github.com/gdamore/tcell",
     ),
 }
@@ -258,37 +277,18 @@ DIRECT_FORBIDDEN: dict[str, tuple[str, ...]] = {
     "dodo/internal/core": (
         "dodo/internal/daemon",
         "dodo/internal/server",
-        "dodo/internal/acp",
-        "dodo/internal/agent/contract",
-        "dodo/internal/agent/skills",
-        "dodo/internal/agent/llm",
-        "dodo/internal/agent/tools",
         "dodo/internal/atomicfile",
         "dodo/internal/search",
         "github.com/charmbracelet/ultraviolet",
         "image/color",
     ),
     "dodo/internal/server": (
-        "dodo/internal/agent/llm",
-        "dodo/internal/agent/tools",
         "github.com/charmbracelet/ultraviolet",
         "image/color",
-    ),
-    "dodo/cmd/dodo-agent": (
-        "dodo/internal/agent/harness",
-    ),
-    "dodo/sdk/agent": (
-        "dodo/internal/agent/harness",
-    ),
-    "dodo/internal/cli": (
-        "dodo/internal/agent/harness",
     ),
 }
 
 DIRECT_EXACT_FORBIDDEN: dict[str, tuple[str, ...]] = {
-    "dodo/internal/core": (
-        "dodo/internal/agent",
-    ),
     "dodo/internal/cli": (
         "dodo/internal/terminal",
         "dodo/internal/group",
@@ -467,7 +467,6 @@ CORE_SUBPKGS_NO_CORE = {
     "dodo/internal/core/orchsvc",
     "dodo/internal/core/grouporch",
     "dodo/internal/core/groupctx",
-    "dodo/internal/core/agentctrl",
     "dodo/internal/core/reviewctrl",
     "dodo/internal/core/hookctrl",
 }
@@ -481,7 +480,6 @@ CORE_SUBPKGS_NO_TERMINAL = {
     "dodo/internal/core/gitworkbench",
     "dodo/internal/core/orchsvc",
     "dodo/internal/core/groupctx",
-    "dodo/internal/core/agentctrl",
     "dodo/internal/core/reviewctrl",
     "dodo/internal/core/hookctrl",
     "dodo/internal/server/muxrpc",
@@ -556,32 +554,12 @@ def check_imports(root: pathlib.Path) -> list[str]:
                 if dep.startswith("dodo/") or has_prefix(dep, "github.com/gdamore/tcell") or has_prefix(dep, "github.com/charmbracelet/ultraviolet") or has_prefix(dep, "github.com/charmbracelet/x/vt") or has_prefix(dep, "github.com/charmbracelet/x/ansi"):
                     errors.append(f"dep: pure package {path} must not transitively depend on {dep}")
 
-            if any(has_prefix(path, pfx) for pfx in NATIVE_AGENT_PREFIXES):
-                for forbid in (
-                    "dodo/internal/core",
-                    "dodo/internal/server",
-                    "dodo/internal/tui",
-                    "dodo/internal/ui",
-                    "dodo/internal/cli",
-                    "dodo/internal/daemon",
-                    "dodo/internal/inbox",
-                    "dodo/internal/review",
-                    "dodo/internal/terminal",
-                    "github.com/creack/pty",
-                    "github.com/charmbracelet/x/vt",
-                    "github.com/charmbracelet/ultraviolet",
-                    "github.com/charmbracelet/x/ansi",
-                    "github.com/gdamore/tcell",
-                    "modernc.org/sqlite",
-                ):
-                    if has_prefix(dep, forbid):
-                        errors.append(f"dep: Native Agent package {path} must not transitively depend on {dep}")
-
             if any(has_prefix(path, pfx) for pfx in INDEPENDENT_CLIENT_PKGS):
                 for forbid in (
                     "dodo/internal/core",
                     "dodo/internal/server",
-                    "dodo/internal/agent",
+                    "dodo/internal/bot",
+                    "dodo/internal/llm",
                     "dodo/internal/cli",
                     "dodo/internal/terminal",
                     "dodo/internal/inbox",
@@ -678,19 +656,6 @@ def check_imports(root: pathlib.Path) -> list[str]:
             for forbid in TEST_FORBIDDEN.get(path, ()):
                 if has_prefix(timp, forbid):
                     errors.append(f"test-import: {path} tests must not import {timp}")
-            if any(has_prefix(path, pfx) for pfx in NATIVE_AGENT_PREFIXES):
-                for forbid in (
-                    "dodo/internal/core",
-                    "dodo/internal/tui",
-                    "dodo/internal/cli",
-                    "dodo/internal/daemon",
-                    "dodo/internal/inbox",
-                    "dodo/internal/review",
-                    "dodo/internal/terminal",
-                    "github.com/gdamore/tcell",
-                ):
-                    if has_prefix(timp, forbid):
-                        errors.append(f"test-import: Native Agent package {path} tests must not import {timp}")
             if has_prefix(path, "dodo/internal/agentbackend") and has_prefix(timp, "dodo/internal/core"):
                 errors.append(f"test-import: backend adapter {path} tests must not import {timp}")
 

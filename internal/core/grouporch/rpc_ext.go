@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"dodo/internal/appport"
-	"dodo/internal/config"
 	"dodo/internal/group"
 	o "dodo/internal/orchestration"
 )
@@ -184,7 +183,7 @@ func (s *Service) groupRPCMemberModels(ctx context.Context, eng *group.Engine, _
 	if err != nil {
 		return group.Response{}, mapGroupErr(err)
 	}
-	if !req.IncludeCatalog || agentID == config.NativeAgentID {
+	if !req.IncludeCatalog {
 		return group.Response{OK: true, Models: recent}, nil
 	}
 	binaryPath := strings.TrimSpace(req.BinaryPath)

@@ -130,18 +130,6 @@ func (s *Service) reopenGroupMemberHeld(ctx context.Context, eng *group.Engine, 
 		return group.Member{}, err
 	}
 
-	// Resume only this member's exact session in the target workspace. A
-	// missing session or unavailable provider falls back to group context.
-	resumed := false
-	if mem.Source == group.SourceSpawned && targetPane.Agent != nil && memory.NativeSession != "" {
-		resumed = targetPane.Agent.ResumeSession(memory.NativeSession) == nil
-	}
-	if resumed && mem.ReasoningEffort != "" {
-		_ = targetPane.Agent.SetReasoningEffort(mem.ReasoningEffort)
-	}
-	if resumed && mem.PrivilegeMode == "full" {
-		_ = targetPane.Agent.SetMode("bypass")
-	}
 	updated, err := eng.Store().UpdateMember(g.ID, mem.ID, func(target *group.Member) error {
 		if target.ID != mem.ID {
 			return group.ErrMemberNotFound
@@ -150,11 +138,9 @@ func (s *Service) reopenGroupMemberHeld(ctx context.Context, eng *group.Engine, 
 		if target.PaneUID != "" && target.PaneUID != mem.PaneUID {
 			return errors.New("member pane changed while reopening")
 		}
-		if !resumed {
-			// Reuse normal policy-aware context selection on the next dispatch.
-			// Never submit a synthetic turn or replay old commands on reopen.
-			target.LastSeenSeq = min(target.LastSeenSeq, memory.JoinedSeq)
-		}
+		// Reuse normal policy-aware context selection on the next dispatch.
+		// Never submit a synthetic turn or replay old commands on reopen.
+		target.LastSeenSeq = min(target.LastSeenSeq, memory.JoinedSeq)
 		target.PaneUID = targetPane.UID
 		target.WorkspaceUID = wsUID
 		target.Source = group.SourceSpawned
@@ -166,7 +152,6 @@ func (s *Service) reopenGroupMemberHeld(ctx context.Context, eng *group.Engine, 
 		_ = s.panes.ClosePane(targetPane.ID, false)
 		return group.Member{}, err
 	}
-	BindGroupSession(eng.Store(), disp, updated, targetPane.UID, targetPane.Kind, targetPane.Agent)
 	if binding != nil {
 		disp.BindTerminal(updated.ID, *binding)
 	}
@@ -174,9 +159,7 @@ func (s *Service) reopenGroupMemberHeld(ctx context.Context, eng *group.Engine, 
 		_ = s.panes.ClosePane(oldPaneID, true)
 	}
 	s.publishGroupEvent("group.member", g.ID, updated.Alias, "reopened", updated.AgentID)
-	result := s.enrichMembers(g.ID, []group.Member{updated})[0]
-	result.SessionResumed = resumed
-	return result, nil
+	return s.enrichMembers(g.ID, []group.Member{updated})[0], nil
 }
 
 // selectGroupMembers resolves all targets before any pane changes. Only an
@@ -371,11 +354,6 @@ func (s *Service) removeGroupMember(groupRef, alias, id string, closePane bool) 
 			}
 		} else {
 			s.panes.ClearPaneOwnerGroup(mem.PaneUID, mem.GroupID)
-		}
-	}
-	if !closePane && mem.PaneUID != "" && s.panes != nil {
-		if info, ok := s.panes.ResolvePane(mem.PaneUID); ok {
-			syncNativeGroupToolScope(eng.Store(), info.UID, info.Kind, info.Agent)
 		}
 	}
 	disp.ClearMemberSession(mem.ID)

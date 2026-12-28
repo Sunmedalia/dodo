@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"dodo/internal/agentport"
 	"dodo/internal/appport"
 	"dodo/internal/core/events"
 	"dodo/internal/core/layout"
@@ -39,24 +38,24 @@ func newFakeInboxPaneLocator() *fakeInboxPaneLocator {
 		PaneUID: "pn_unnamed", PaneRef: "w1:t1:p4", PaneKind: layout.PaneTerminal,
 		RecipientName: "", PaneName: "claude", ExternalAgent: "claude",
 	}
-	native := InboxPaneInfo{
+	claude := InboxPaneInfo{
 		WorkspaceID: 1, WorkspaceName: "main", PaneID: 1,
-		PaneUID: "pn_native", PaneRef: "w1:t1:p1", PaneKind: layout.PaneAgent,
-		RecipientName: "dodo", PaneName: "dodo",
+		PaneUID: "pn_claude", PaneRef: "w1:t1:p1", PaneKind: layout.PaneTerminal,
+		RecipientName: "claude", PaneName: "claude", ExternalAgent: "claude",
 	}
 	return &fakeInboxPaneLocator{
 		panes: map[string]InboxPaneInfo{
 			"pn_pi1": pi1, "w1:t1:p2": pi1,
 			"pn_pi2": pi2, "w1:t1:p3": pi2,
 			"pn_unnamed": unnamed, "w1:t1:p4": unnamed,
-			"pn_native": native, "w1:t1:p1": native,
+			"pn_claude": claude, "w1:t1:p1": claude,
 		},
 		wsTitles: map[int]string{1: "main"},
 		liveAddrs: map[string]bool{
 			"pn_pi1": true, "w1:t1:p2": true,
 			"pn_pi2": true, "w1:t1:p3": true,
 			"pn_unnamed": true, "w1:t1:p4": true,
-			"pn_native": true, "w1:t1:p1": true,
+			"pn_claude": true, "w1:t1:p1": true,
 		},
 		activeWS: 1, activeTitle: "main", activePaneID: 1,
 	}
@@ -214,7 +213,7 @@ func TestInboxServiceContractMemoryAndFile(t *testing.T) {
 
 			// 1. Normal recipient delivery emits exactly 1 inbox.message event.
 			m1, err := svc.PostErr(inbox.Message{
-				WorkspaceID: 1, From: "codex", To: "dodo", Kind: "handoff", Title: "Review ready",
+				WorkspaceID: 1, From: "codex", To: "claude", Kind: "handoff", Title: "Review ready",
 			})
 			if err != nil {
 				t.Fatalf("PostErr normal: %v", err)
@@ -283,26 +282,25 @@ func TestInboxServiceContractMemoryAndFile(t *testing.T) {
 				t.Fatalf("repeat ack emitted events=%+v or changed=%d", evs, changes-changesBefore)
 			}
 
-			// 5. Native Inbox tool shares exact same ack + event emission rules as RPC/TUI!
-			out, err := svc.HandleAgentTool(context.Background(), 1, 1, "dodo", agentport.InboxRequest{
-				Action:    "ack",
-				MessageID: m1.ID,
+			// 5. AckMessages via RPC service path shares exact same ack + event emission rules.
+			ackRes, err := svc.AckMessages(InboxAckInput{
+				InboxAckRequest: appport.InboxAckRequest{Reader: "claude", WorkspaceID: 1, IDs: []uint64{m1.ID}},
 			})
-			if err != nil || !strings.Contains(out, "Marked 1 message(s) read") {
-				t.Fatalf("HandleAgentTool(ack) = (%q, %v)", out, err)
+			if err != nil || ackRes.Affected != 1 {
+				t.Fatalf("AckMessages = (%+v, %v)", ackRes, err)
 			}
 			evs = drainBusEvents(ch)
 			if len(evs) != 1 || evs[0].Type != "inbox.acked" || evs[0].InboxID != m1.DisplayID() {
-				t.Fatalf("native tool ack must emit 1 inbox.acked event, got %+v", evs)
+				t.Fatalf("AckMessages must emit 1 inbox.acked event, got %+v", evs)
 			}
-			// Re-ack via native tool emits 0 events.
-			if _, err := svc.HandleAgentTool(context.Background(), 1, 1, "dodo", agentport.InboxRequest{
-				Action: "ack", MessageID: m1.ID,
+			// Re-ack emits 0 events.
+			if _, err := svc.AckMessages(InboxAckInput{
+				InboxAckRequest: appport.InboxAckRequest{Reader: "claude", WorkspaceID: 1, IDs: []uint64{m1.ID}},
 			}); err != nil {
-				t.Fatalf("repeat HandleAgentTool(ack): %v", err)
+				t.Fatalf("repeat AckMessages: %v", err)
 			}
 			if evs := drainBusEvents(ch); len(evs) != 0 {
-				t.Fatalf("repeat native tool ack emitted %+v", evs)
+				t.Fatalf("repeat AckMessages emitted %+v", evs)
 			}
 
 			// 6. Domain error code mapping: invalid vs not_found.
@@ -432,127 +430,6 @@ func TestInboxEventsTrackCommittedWrites(t *testing.T) {
 			if evs = drainBusEvents(ch); len(evs) != 1 || evs[0].InboxID != two.DisplayID() || changes != 2 {
 				t.Fatalf("retry: events=%v changes=%d", evs, changes)
 			}
-		})
-	}
-}
-
-func TestInboxToolParityStandaloneVsWorkbench(t *testing.T) {
-	t.Parallel()
-
-	runDriver := func(t *testing.T, name string, execReq func(wsID int, agent string, req agentport.InboxRequest) (string, error), seed func(inbox.Message) inbox.Message) {
-		t.Helper()
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			m1 := seed(inbox.Message{WorkspaceID: 1, From: "claude", To: "dodo", Kind: "message", Title: "WS1 initial", Body: "body 1"})
-			m2 := seed(inbox.Message{WorkspaceID: 2, From: "codex", To: "dodo", Kind: "message", Title: "WS2 cross", Body: "body 2"})
-
-			out, err := execReq(1, "claude", agentport.InboxRequest{
-				Action:        "send",
-				To:            "dodo",
-				Kind:          "message",
-				Title:         "WS1 replacement",
-				Message:       "updated body",
-				SupersedesRef: m1.DisplayID(),
-			})
-			if err != nil || !strings.Contains(out, "Posted inbox") || !strings.Contains(out, "WS1 replacement") {
-				t.Fatalf("send supersedes = (%q, %v)", out, err)
-			}
-
-			listDefault, err := execReq(1, "dodo", agentport.InboxRequest{Action: "list"})
-			if err != nil {
-				t.Fatalf("list default: %v", err)
-			}
-			if !strings.Contains(listDefault, "WS1 replacement") || strings.Contains(listDefault, "WS1 initial") || strings.Contains(listDefault, "WS2 cross") {
-				t.Fatalf("list default mismatch:\n%s", listDefault)
-			}
-
-			listAll, err := execReq(1, "dodo", agentport.InboxRequest{Action: "list", AllWorkspaces: true, IncludeSuperseded: true})
-			if err != nil {
-				t.Fatalf("list all+superseded: %v", err)
-			}
-			if !strings.Contains(listAll, "WS1 initial") || !strings.Contains(listAll, "WS2 cross") || !strings.Contains(listAll, "[superseded by") {
-				t.Fatalf("list all+superseded mismatch:\n%s", listAll)
-			}
-
-			got, err := execReq(1, "dodo", agentport.InboxRequest{Action: "get", MessageRef: m2.DisplayID()})
-			if err != nil || !strings.Contains(got, "WS2 cross") {
-				t.Fatalf("get valid = (%q, %v)", got, err)
-			}
-			if _, err := execReq(1, "dodo", agentport.InboxRequest{Action: "get", MessageRef: "999999"}); err == nil {
-				t.Fatal("expected error for invalid get ref")
-			}
-
-			ackOut, err := execReq(2, "dodo", agentport.InboxRequest{Action: "ack", MessageRef: m2.DisplayID()})
-			if err != nil || !strings.Contains(ackOut, "Marked 1 message(s) read") {
-				t.Fatalf("ack = (%q, %v)", ackOut, err)
-			}
-			unackOut, err := execReq(2, "dodo", agentport.InboxRequest{Action: "unack", MessageRef: m2.DisplayID()})
-			if err != nil || !strings.Contains(unackOut, "Marked 1 message(s) unread") {
-				t.Fatalf("unack = (%q, %v)", unackOut, err)
-			}
-			delOut, err := execReq(2, "dodo", agentport.InboxRequest{Action: "delete", MessageRef: m2.DisplayID()})
-			if err != nil || !strings.Contains(delOut, "Deleted 1 inbox message(s)") {
-				t.Fatalf("delete = (%q, %v)", delOut, err)
-			}
-		})
-	}
-
-	stStandalone, err := inbox.Open("", inbox.DefaultMaxMessages)
-	if err != nil {
-		t.Fatal(err)
-	}
-	toInboxToolReq := func(req agentport.InboxRequest) inbox.ToolRequest {
-		return inbox.ToolRequest{
-			Action: req.Action, To: req.To, UnreadOnly: req.UnreadOnly,
-			IncludeBroadcasts: req.IncludeBroadcasts, IncludeSuperseded: req.IncludeSuperseded,
-			AllWorkspaces: req.AllWorkspaces, SinceID: req.SinceID, SinceRef: req.SinceRef,
-			MessageID: req.MessageID, MessageRef: req.MessageRef, ReplyTo: req.ReplyTo,
-			ReplyToRef: req.ReplyToRef, Supersedes: req.Supersedes, SupersedesRef: req.SupersedesRef,
-			Limit: req.Limit, Kind: req.Kind, Title: req.Title, Message: req.Message,
-			IDs: req.IDs, IDRefs: req.IDRefs, UpToID: req.UpToID, UpToRef: req.UpToRef,
-		}
-	}
-	runDriver(t, "StandaloneTool", func(wsID int, agent string, req agentport.InboxRequest) (string, error) {
-		return inbox.ExecuteToolRequestWithAliases(stStandalone, agent, nil, wsID, "", 0, toInboxToolReq(req))
-	}, func(m inbox.Message) inbox.Message {
-		saved, err := stStandalone.Post(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return saved
-	})
-
-	if _, err := inbox.ExecuteToolRequestWithAliases(stStandalone, "dodo", nil, 1, "", 0, inbox.ToolRequest{
-		Action: "send", To: "task:t1", Message: "ping",
-	}); err == nil || !strings.Contains(err.Error(), "standalone Inbox tool cannot schedule") {
-		t.Fatalf("expected standalone orchestration capability error, got %v", err)
-	}
-	if _, err := inbox.ExecuteToolRequestWithAliases(stStandalone, "dodo", nil, 1, "", 0, inbox.ToolRequest{
-		Action: "send", To: "pn_abc12345", Message: "ping",
-	}); err == nil || !strings.Contains(err.Error(), "standalone Inbox tool cannot resolve pane") {
-		t.Fatalf("expected standalone pane capability error, got %v", err)
-	}
-
-	for _, storeKind := range []struct {
-		name string
-		path func(t *testing.T) string
-	}{
-		{"WorkbenchMemory", func(t *testing.T) string { return "" }},
-		{"WorkbenchFile", func(t *testing.T) string { return filepath.Join(t.TempDir(), "inbox.jsonl") }},
-	} {
-		st, err := inbox.Open(storeKind.path(t), inbox.DefaultMaxMessages)
-		if err != nil {
-			t.Fatal(err)
-		}
-		svc := NewInboxService(InboxServiceOptions{Store: st, Publisher: events.NewBus()})
-		runDriver(t, storeKind.name, func(wsID int, agent string, req agentport.InboxRequest) (string, error) {
-			return svc.HandleAgentTool(context.Background(), wsID, 0, agent, req)
-		}, func(m inbox.Message) inbox.Message {
-			saved, err := svc.PostErr(m)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return saved
 		})
 	}
 }

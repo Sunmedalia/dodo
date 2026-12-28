@@ -9,7 +9,6 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
-	"dodo/internal/ui/panes/agent"
 	"dodo/internal/ui/panes/config"
 	"dodo/internal/ui/panes/files"
 	"dodo/internal/ui/panes/group"
@@ -24,7 +23,6 @@ import (
 type integratedPorts struct {
 	mu sync.Mutex
 
-	agentSnap     appport.AgentTranscriptSnapshot
 	filesTree     appport.FilesTreeResult
 	filePreviews  map[string]appport.FilePreviewResult
 	reviewSnap    appport.ReviewSnapshot
@@ -32,46 +30,6 @@ type integratedPorts struct {
 	termResizes   [][2]int
 	termSentKeys  []appport.TerminalSendRequest
 	termMouseReqs []appport.TerminalMouseRequest
-}
-
-func (p *integratedPorts) AgentSnapshot(context.Context, string) (appport.AgentTranscriptSnapshot, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.agentSnap, nil
-}
-func (p *integratedPorts) SendPrompt(context.Context, appport.PromptRequest) error { return nil }
-func (p *integratedPorts) QueuePrompt(context.Context, string, string, bool) (appport.AgentActionResult, error) {
-	return appport.AgentActionResult{OK: true}, nil
-}
-func (p *integratedPorts) CancelAgent(context.Context, string) (appport.AgentActionResult, error) {
-	return appport.AgentActionResult{OK: true}, nil
-}
-func (p *integratedPorts) ClearAgent(context.Context, string) (appport.AgentActionResult, error) {
-	return appport.AgentActionResult{OK: true}, nil
-}
-func (p *integratedPorts) CompactAgent(context.Context, string, string) (appport.AgentActionResult, error) {
-	return appport.AgentActionResult{OK: true}, nil
-}
-func (p *integratedPorts) SetAgentMode(context.Context, string, string) (appport.AgentActionResult, error) {
-	return appport.AgentActionResult{OK: true}, nil
-}
-func (p *integratedPorts) SetAgentModel(context.Context, string, string, string) (appport.AgentActionResult, error) {
-	return appport.AgentActionResult{OK: true}, nil
-}
-func (p *integratedPorts) ListRewindPoints(context.Context, string) ([]appport.RewindPointInfo, error) {
-	return nil, nil
-}
-func (p *integratedPorts) RewindAgent(context.Context, string, string) (appport.AgentActionResult, error) {
-	return appport.AgentActionResult{OK: true}, nil
-}
-func (p *integratedPorts) ListAgentSessions(context.Context, string) ([]appport.AgentSessionSummary, error) {
-	return nil, nil
-}
-func (p *integratedPorts) ResumeAgentSession(context.Context, string, string) (appport.AgentActionResult, error) {
-	return appport.AgentActionResult{OK: true}, nil
-}
-func (p *integratedPorts) AgentCapabilities(context.Context, string) (appport.AgentCapabilities, error) {
-	return appport.AgentCapabilities{}, nil
 }
 
 func (p *integratedPorts) ListFilesTree(context.Context, appport.FilesTreeRequest) (appport.FilesTreeResult, error) {
@@ -163,10 +121,9 @@ func (p *integratedPorts) SwitchTerminalTab(context.Context, string, int) error 
 func (p *integratedPorts) CloseTerminalTab(context.Context, string, int) error  { return nil }
 func (p *integratedPorts) RestartTerminalTab(context.Context, string) error     { return nil }
 
-func TestDefaultPaneFactoryWiresAllFourWaveU2PanesAndFallback(t *testing.T) {
+func TestDefaultPaneFactoryWiresAllConcretePanesAndFallback(t *testing.T) {
 	ip := &integratedPorts{}
 	client := appport.WorkbenchClient{
-		Agent:          ip,
 		Files:          ip,
 		Review:         ip,
 		Terminal:       ip,
@@ -174,9 +131,6 @@ func TestDefaultPaneFactoryWiresAllFourWaveU2PanesAndFallback(t *testing.T) {
 	}
 	factory := DefaultPaneFactory()
 
-	if _, ok := factory("agent", "p1", 1, client).(*agent.Model); !ok {
-		t.Fatalf("expected *agent.Model for kind 'agent'")
-	}
 	if _, ok := factory("terminal", "p2", 1, client).(*terminal.Model); !ok {
 		t.Fatalf("expected *terminal.Model for kind 'terminal'")
 	}
@@ -229,15 +183,6 @@ func TestMultiPaneIntegrationAsyncRoutingClicksOpenFileAndNoDoubleOSC52(t *testi
 	fb.snap.Panes[3].TabID = 10 // Move pn_diff into Tab 1 so all 4 real panes are simultaneously visible.
 
 	ip := &integratedPorts{
-		agentSnap: appport.AgentTranscriptSnapshot{
-			PaneUID:  "pn_agent",
-			Revision: 3,
-			AgentID:  "dodo",
-			Model:    "gemini-2.5",
-			Items: []appport.TranscriptItem{
-				{ID: "m1", Kind: "assistant", Text: "Ready to review main.go"},
-			},
-		},
 		filesTree: appport.FilesTreeResult{
 			WorkspaceID: 1,
 			Root:        "/repo/main-app",
@@ -285,7 +230,6 @@ func TestMultiPaneIntegrationAsyncRoutingClicksOpenFileAndNoDoubleOSC52(t *testi
 	}
 
 	client := fb.client()
-	client.Agent = ip
 	client.Files = ip
 	client.Review = ip
 	client.Terminal = ip
@@ -313,9 +257,9 @@ func TestMultiPaneIntegrationAsyncRoutingClicksOpenFileAndNoDoubleOSC52(t *testi
 	}
 	h.Draw()
 
-	// 1. Verify all 4 concrete panes loaded even though ONLY pn_agent was focused!
+	// 1. Verify concrete panes loaded even though non-focused!
 	view := h.ViewText()
-	for _, want := range []string{"Ready to review main.go", "main.go", "UNIFIED"} {
+	for _, want := range []string{"main.go", "UNIFIED"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected integrated 4-pane view to contain %q", want)
 		}

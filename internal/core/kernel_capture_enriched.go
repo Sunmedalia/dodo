@@ -31,7 +31,6 @@ type KernelCapturedPane struct {
 	CmdSeq         uint64
 	ShellState     string
 	LastExitCode   *int
-	AgentSnapshot  *AgentSnapshot
 	Hash           string
 	Changed        bool
 	Text           string
@@ -103,17 +102,6 @@ func KernelComputeUnifiedPaneState(info KernelPaneInfo, badge *KernelAgentBadge)
 			return "idle"
 		}
 		return "busy"
-	case PaneAgent:
-		if info.AgentTurnActive {
-			return "running"
-		}
-		if info.Blocked || info.PendingPermissions > 0 {
-			return "blocked"
-		}
-		if info.AgentState != "" {
-			return info.AgentState
-		}
-		return "idle"
 	default:
 		return ""
 	}
@@ -234,7 +222,6 @@ func (k *Kernel) CapturePaneEnriched(req KernelCaptureRequest, lastLines int, si
 		CmdSeq:         cap.CmdSeq,
 		ShellState:     cap.ShellState,
 		LastExitCode:   cap.LastExitCode,
-		AgentSnapshot:  cap.AgentSnapshot,
 		Hash:           hash,
 		Changed:        changed,
 		Text:           text,

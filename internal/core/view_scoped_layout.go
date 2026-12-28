@@ -143,7 +143,7 @@ func (s *LayoutCommandService) newTabIn(wsID int, kind PaneKind, activateGlobal 
 		return nil, 0
 	}
 	if kind == "" {
-		kind = PaneAgent
+		kind = PaneTerminal
 	}
 	m := s.m
 	m.mu.Lock()
@@ -566,7 +566,7 @@ func (s *LayoutCommandService) focusOrOpenTab(wsID, tabID int, kind PaneKind, gr
 		return nil, 0, 0, false
 	}
 	if kind == "" {
-		kind = PaneAgent
+		kind = PaneTerminal
 	}
 	m := s.m
 	m.mu.Lock()

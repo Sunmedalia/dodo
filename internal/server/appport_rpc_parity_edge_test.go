@@ -79,25 +79,11 @@ func TestAppPortLocalVsRPCParityEdgeCases(t *testing.T) {
 		t.Fatalf("0-hunk ReviewFileSummary.Hunks parity mismatch: local=%#v rpc=%#v", locRev.Files[0].Hunks, rpcRev.Files[0].Hunks)
 	}
 
-	// 3. ListPermissions: a permission with 0 options must return non-nil []appport.PermissionOption{} on both local & RPC.
-	agPane := ws.ActivePane()
-	if agPane == nil || agPane.Agent == nil {
-		t.Fatalf("expected active agent pane, got %+v", agPane)
-	}
-	instID := agPane.Agent.InstanceID()
-	agPane.Agent.SetPermissionsForTest([]*core.PendingPermission{{
-		ID:         instID + ":perm-empty-opts",
-		InstanceID: instID,
-		Title:      "Confirm action",
-		Options:    nil,
-	}})
-	locPerms, lErr := local.Approvals.ListPermissions(ctx, "")
-	rpcPerms, rErr := rpc.Approvals.ListPermissions(ctx, "")
-	if lErr != nil || rErr != nil || len(locPerms) != 1 || len(rpcPerms) != 1 {
-		t.Fatalf("ListPermissions parity mismatch: local=(%+v,%v) rpc=(%+v,%v)", locPerms, lErr, rpcPerms, rErr)
-	}
-	if locPerms[0].Options == nil || rpcPerms[0].Options == nil || len(locPerms[0].Options) != 0 || len(rpcPerms[0].Options) != 0 {
-		t.Fatalf("0-option PermissionItem.Options parity mismatch: local=%#v rpc=%#v", locPerms[0].Options, rpcPerms[0].Options)
+	// 3. BotSnapshot: empty messages must return non-nil slice on RPC and matching state on local & RPC.
+	locBot, lErr := local.Bot.BotSnapshot(ctx)
+	rpcBot, rErr := rpc.Bot.BotSnapshot(ctx)
+	if lErr != nil || rErr != nil || locBot.Busy != rpcBot.Busy || len(locBot.Messages) != len(rpcBot.Messages) || rpcBot.Messages == nil {
+		t.Fatalf("BotSnapshot parity mismatch: local=(%+v,%v) rpc=(%+v,%v)", locBot, lErr, rpcBot, rErr)
 	}
 
 	// 4. RetryInboxSchedule: lookup failure (rec == nil) must return Path=="" & Delivery==nil on both local & RPC.

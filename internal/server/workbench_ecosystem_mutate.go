@@ -3,11 +3,10 @@ package server
 import (
 	"context"
 	"maps"
-	"path/filepath"
+	"os"
 	"slices"
 	"strings"
 
-	"dodo/internal/agent/skills"
 	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core/events"
@@ -74,174 +73,51 @@ func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, r
 		}
 		h := config.AgentHookConfig{Event: ev, MatchTool: matchTool, Command: cmdStr, Args: args}
 		if cfg.FilePath != "" {
-			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				na.Hooks = append(append([]config.AgentHookConfig(nil), na.Hooks...), h)
+			persistErr = config.UpdateHooksConfig(cfg.FilePath, func(hooks *[]config.AgentHookConfig) error {
+				*hooks = append(append([]config.AgentHookConfig(nil), (*hooks)...), h)
 				return nil
 			})
 		}
-		next.NativeAgent.Hooks = append(append([]config.AgentHookConfig(nil), next.NativeAgent.Hooks...), h)
+		next.Hooks = append(append([]config.AgentHookConfig(nil), next.Hooks...), h)
 
 	case "delete_hook":
-		if req.Index < 0 || req.Index >= len(next.NativeAgent.Hooks) {
+		if req.Index < 0 || req.Index >= len(next.Hooks) {
 			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "hook index out of range")
 		}
-		target := next.NativeAgent.Hooks[req.Index]
+		target := next.Hooks[req.Index]
 		if cfg.FilePath != "" {
-			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				idx := findMatchingHook(na.Hooks, req.Index, target)
+			persistErr = config.UpdateHooksConfig(cfg.FilePath, func(hooks *[]config.AgentHookConfig) error {
+				idx := findMatchingHook(*hooks, req.Index, target)
 				if idx < 0 {
 					return appport.NewError(appport.CodeNotFound, "hook is defined in project config and cannot be deleted from global config")
 				}
-				na.Hooks = slices.Delete(append([]config.AgentHookConfig(nil), na.Hooks...), idx, idx+1)
+				*hooks = slices.Delete(append([]config.AgentHookConfig(nil), (*hooks)...), idx, idx+1)
 				return nil
 			})
 		}
-		hooks := append([]config.AgentHookConfig(nil), next.NativeAgent.Hooks...)
-		next.NativeAgent.Hooks = slices.Delete(hooks, req.Index, req.Index+1)
+		hooks := append([]config.AgentHookConfig(nil), next.Hooks...)
+		next.Hooks = slices.Delete(hooks, req.Index, req.Index+1)
 
 	case "toggle_hook":
-		if req.Index < 0 || req.Index >= len(next.NativeAgent.Hooks) {
+		if req.Index < 0 || req.Index >= len(next.Hooks) {
 			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "hook index out of range")
 		}
-		target := next.NativeAgent.Hooks[req.Index]
+		target := next.Hooks[req.Index]
 		if cfg.FilePath != "" {
-			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				idx := findMatchingHook(na.Hooks, req.Index, target)
+			persistErr = config.UpdateHooksConfig(cfg.FilePath, func(hooks *[]config.AgentHookConfig) error {
+				idx := findMatchingHook(*hooks, req.Index, target)
 				if idx < 0 {
 					return appport.NewError(appport.CodeNotFound, "hook is defined in project config and cannot be toggled in global config")
 				}
-				hooks := append([]config.AgentHookConfig(nil), na.Hooks...)
-				hooks[idx].Disabled = !hooks[idx].Disabled
-				na.Hooks = hooks
+				cp := append([]config.AgentHookConfig(nil), (*hooks)...)
+				cp[idx].Disabled = !cp[idx].Disabled
+				*hooks = cp
 				return nil
 			})
 		}
-		hooks := append([]config.AgentHookConfig(nil), next.NativeAgent.Hooks...)
+		hooks := append([]config.AgentHookConfig(nil), next.Hooks...)
 		hooks[req.Index].Disabled = !hooks[req.Index].Disabled
-		next.NativeAgent.Hooks = hooks
-
-	case "toggle_mcp":
-		id := strings.TrimSpace(req.Key)
-		srv, ok := next.NativeAgent.MCPServers[id]
-		if !ok {
-			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeNotFound, "global MCP server not found: "+id)
-		}
-		newDisabled := !srv.Disabled
-		if cfg.FilePath != "" {
-			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				gs, gOK := na.MCPServers[id]
-				if !gOK {
-					return appport.NewError(appport.CodeNotFound, "MCP server is project-scoped; edit .dodo/mcp.json to modify")
-				}
-				cp := make(map[string]config.MCPServerConfig, len(na.MCPServers))
-				maps.Copy(cp, na.MCPServers)
-				gs.Disabled = newDisabled
-				cp[id] = gs
-				na.MCPServers = cp
-				return nil
-			})
-		}
-		cp := make(map[string]config.MCPServerConfig, len(next.NativeAgent.MCPServers))
-		maps.Copy(cp, next.NativeAgent.MCPServers)
-		srv.Disabled = newDisabled
-		cp[id] = srv
-		next.NativeAgent.MCPServers = cp
-
-	case "toggle_skill":
-		target := strings.TrimSpace(req.Key)
-		if target == "" {
-			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "skill name is required")
-		}
-		// Resolve canonical skill ID + Name so toggling works whether the client
-		// passed skill ID or display Name and cleanly clears legacy entries of either.
-		canonicalID := target
-		altName := target
-		if s.m != nil && s.m.Catalog() != nil {
-			cfgDir := ""
-			if strings.TrimSpace(cfg.FilePath) != "" {
-				cfgDir = filepath.Dir(cfg.FilePath)
-			}
-			if cat := s.m.Catalog().DiscoverSkills(ctx, skills.DiscoverOptions{
-				WorkspaceRoot: s.k.Root(),
-				ConfigDir:     cfgDir,
-				Config:        cfg.NativeAgent.Skills,
-			}); cat != nil {
-				for _, sk := range cat.All() {
-					if strings.EqualFold(sk.ID, target) || strings.EqualFold(sk.Name, target) {
-						if strings.TrimSpace(sk.ID) != "" {
-							canonicalID = sk.ID
-						}
-						if strings.TrimSpace(sk.Name) != "" {
-							altName = sk.Name
-						}
-						break
-					}
-				}
-			}
-		}
-		matchesSkill := func(entry string) bool {
-			e := strings.TrimSpace(entry)
-			return strings.EqualFold(e, target) || strings.EqualFold(e, canonicalID) || strings.EqualFold(e, altName)
-		}
-		toggleList := func(in []string) []string {
-			wasDisabled := false
-			out := make([]string, 0, len(in)+1)
-			for _, d := range in {
-				if matchesSkill(d) {
-					wasDisabled = true
-					continue
-				}
-				out = append(out, d)
-			}
-			if !wasDisabled {
-				out = append(out, canonicalID)
-			}
-			return out
-		}
-		if cfg.FilePath != "" {
-			persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-				na.Skills.Disabled = toggleList(na.Skills.Disabled)
-				return nil
-			})
-		}
-		next.NativeAgent.Skills.Disabled = toggleList(next.NativeAgent.Skills.Disabled)
-
-	case "set_safety":
-		key := strings.ToLower(strings.TrimSpace(req.Key))
-		switch key {
-		case "sandbox":
-			if cfg.FilePath != "" {
-				persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-					na.SandboxCommands = req.BoolVal
-					return nil
-				})
-			}
-			next.NativeAgent.SandboxCommands = req.BoolVal
-		case "sensitive_file_policy":
-			pol := strings.ToLower(strings.TrimSpace(req.Value))
-			if pol != "confirm" && pol != "block" && pol != "allow" {
-				return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "invalid sensitive file policy (expected confirm, block, or allow)")
-			}
-			if cfg.FilePath != "" {
-				persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-					na.SensitiveFilePolicy = pol
-					return nil
-				})
-			}
-			next.NativeAgent.SensitiveFilePolicy = pol
-		case "require_cmd_permission":
-			v := req.BoolVal
-			if cfg.FilePath != "" {
-				persistErr = config.UpdateNativeAgentConfig(cfg.FilePath, func(na *config.NativeAgentConfig) error {
-					vv := v
-					na.RequireCommandPermission = &vv
-					return nil
-				})
-			}
-			next.NativeAgent.RequireCommandPermission = &v
-		default:
-			return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, "unknown safety key "+req.Key)
-		}
+		next.Hooks = hooks
 
 	case "add_path":
 		p := strings.TrimSpace(req.Value)
@@ -324,8 +200,10 @@ func (s *WorkbenchDomainService) WorkbenchMutateEcosystem(ctx context.Context, r
 
 	case "fix_secrets_perm":
 		if cfg.FilePath != "" {
-			if err := config.FixAgentSecretsPermissions(cfg.FilePath); err != nil {
-				return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+			if secPath := config.BotSecretPath(cfg.FilePath); secPath != "" {
+				if err := os.Chmod(secPath, 0o600); err != nil && !os.IsNotExist(err) {
+					return appport.EcosystemSnapshot{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+				}
 			}
 		}
 

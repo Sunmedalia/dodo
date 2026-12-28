@@ -73,7 +73,6 @@ type opsState struct {
 	pendingGroupID        string
 	pendingGroupAction    string
 	pendingConfigSection  string
-	pendingAgentAction    string
 	sidebarGroupTarget    string
 	sidebarScrollRect     layout.Rect
 	sidebarScrollTotal    int

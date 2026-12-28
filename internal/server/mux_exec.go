@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent"
 	"dodo/internal/appport"
 	"dodo/internal/core"
+	"dodo/internal/hostexec"
 	"dodo/internal/server/muxrpc"
 	"dodo/internal/terminal"
 )
@@ -41,9 +41,9 @@ func (d *ControlDispatcher) ExecCommandDomain(ctx context.Context, req muxrpc.Ex
 		timeout = 60 * time.Second
 	}
 	start := time.Now()
-	host := agent.NewLocalHostEnvWithBackend(execEnv.CWD, false, true, d.k.Backend())
+	host := hostexec.NewLocalHostEnvWithBackend(execEnv.CWD, false, d.k.Backend())
 	host.ExtraEnv = execEnv.MuxEnv
-	res, err := host.RunHostCommand(ctx, agent.CommandRequest{
+	res, err := host.RunHostCommand(ctx, hostexec.CommandRequest{
 		Command: req.Command,
 		CWD:     execEnv.CWD,
 		Timeout: timeout,

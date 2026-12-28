@@ -93,7 +93,7 @@ func TestGroupTaskFeedbackRestartRecoveryAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ge1.Store().AddMember(group.Member{GroupID: g.ID, Alias: "alice", AgentID: "dodo", PaneUID: "pn_alice"}, false); err != nil {
+	if _, err := ge1.Store().AddMember(group.Member{GroupID: g.ID, Alias: "alice", AgentID: "claude", PaneUID: "pn_alice"}, false); err != nil {
 		t.Fatal(err)
 	}
 	startMsg, err := ge1.PostMessage(group.PostInput{GroupRef: g.ID, Body: "review architecture"})
@@ -138,7 +138,7 @@ func TestGroupTaskFeedbackRestartRecoveryAndIdempotency(t *testing.T) {
 	}
 	cancelled, err := s.Do(t.Context(), o.Request{
 		Op:                  "worker.start",
-		Agent:               "dodo",
+		Agent:               "gemini",
 		Spec:                "obsolete work",
 		Worktree:            "new",
 		SourceGroupID:       g.ID,
@@ -293,7 +293,7 @@ func TestGroupTaskStartPersistsGroupLinkage(t *testing.T) {
 	}
 	out, err := m.Groups().StartGroupTask(t.Context(), g.ID, start.Message.Code, o.Request{
 		Op:        "worker.start",
-		Agent:     "dodo",
+		Agent:     "codex",
 		Spec:      "test linkage",
 		Worktree:  "new",
 		RequestID: group.NewMessageCode(),

@@ -448,7 +448,7 @@ func TestExternalToolHooksDoNotFalseReportInDodo(t *testing.T) {
 	}
 }
 
-func TestUntargetedHookNeverMarksNativeAgentPaneActive(t *testing.T) {
+func TestUntargetedHookNeverMarksNonTerminalPaneActive(t *testing.T) {
 	dir := t.TempDir()
 	mgr := NewWorkspaceManager(ManagerOptions{
 		Root:        dir,
@@ -457,15 +457,17 @@ func TestUntargetedHookNeverMarksNativeAgentPaneActive(t *testing.T) {
 	})
 	defer mgr.Close()
 
-	// Default workspace has ONLY a native PaneAgent (no PaneTerminal).
-	ws := mgr.ActiveWorkspace()
-	if ws == nil || ws.ActivePane() == nil || ws.ActivePane().Kind != PaneAgent {
-		t.Fatalf("expected default active pane to be PaneAgent")
+	// Replace active tab with a non-terminal Diff pane (no PaneTerminal in focus).
+	diffPane := mgr.NewWorkspaceTabWithKind(PaneDiff)
+	if diffPane == nil || diffPane.Kind != PaneDiff {
+		t.Fatalf("expected PaneDiff")
 	}
-	agentPane := ws.ActivePane()
+	if err := mgr.CloseWorkspaceTab(mgr.ActiveWorkspace().ID, 1); err != nil {
+		t.Fatalf("CloseWorkspaceTab(1): %v", err)
+	}
 
 	// Even an untargeted hook without RequireAgentMatch (e.g. older dodo binary on PATH)
-	// must NEVER set ExternalAgentStatus on PaneAgent or inflate GlobalStats().RunningAgents.
+	// must NEVER set ExternalAgentStatus on non-terminal panes or inflate GlobalStats().RunningAgents.
 	if _, err := mgr.muxHook(context.Background(), daemon.MuxHookRequest{
 		Agent:     "agy",
 		Event:     "PreInvocation",
@@ -474,8 +476,8 @@ func TestUntargetedHookNeverMarksNativeAgentPaneActive(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("unexpected error on CWD workspace hook: %v", err)
 	}
-	if ext := agentPane.ExternalAgentStatus(); ext != nil {
-		t.Fatalf("expected native PaneAgent never to receive ExternalAgentStatus, got %+v", ext)
+	if ext := diffPane.ExternalAgentStatus(); ext != nil {
+		t.Fatalf("expected non-terminal pane never to receive ExternalAgentStatus, got %+v", ext)
 	}
 	if g := mgr.GlobalStats(); g.RunningAgents != 0 {
 		t.Fatalf("expected GlobalStats().RunningAgents == 0 (no false '1 active'), got %+v", g)

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"dodo/internal/config"
 	group "dodo/internal/group/proto"
 	"errors"
 	"flag"
@@ -208,15 +207,7 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 	if len(pos) == 0 || (*agentID == "" && *pane == "") {
 		return 1, errors.New("usage: dodo group add <group> (--agent <id> | --pane <ref|uid>) [--as <alias>] [--role ...] [--admin] [--history on|off] [--worktree shared|new] [--model <id>] [--effort <level>] [--privilege-mode <mode>] [--visible]")
 	}
-	var provOverride string
 	modelOverride := strings.TrimSpace(*model)
-	if *model != "" && strings.EqualFold(*agentID, config.NativeAgentID) {
-		p, m, _ := strings.Cut(*model, "/")
-		provOverride, modelOverride = strings.TrimSpace(p), strings.TrimSpace(m)
-		if provOverride == "" || modelOverride == "" {
-			return 1, errors.New("--model requires provider/model")
-		}
-	}
 	hidden := !*visible
 	source := group.SourceSpawned
 	if strings.TrimSpace(*pane) != "" {
@@ -233,22 +224,21 @@ func groupCmdAdd(g muxGlobalOpts, args []string, env muxCLIEnv) (int, error) {
 		adminPtr = &v
 	}
 	resp, err := callGroupRPCWithEnv(*opts, 60*time.Second, group.Request{
-		Op:               "group.add_member",
-		Group:            pos[0],
-		AgentID:          *agentID,
-		Pane:             *pane,
-		Alias:            *alias,
-		Role:             *role,
-		Admin:            adminPtr,
-		SkipHistory:      &skip,
-		Source:           source,
-		WorktreeMode:     *worktree,
-		ManagedHidden:    &hidden,
-		ProviderOverride: provOverride,
-		ModelOverride:    modelOverride,
-		ReasoningEffort:  *effort,
-		PrivilegeMode:    *privilege,
-		AutoSuffixAlias:  *alias == "",
+		Op:              "group.add_member",
+		Group:           pos[0],
+		AgentID:         *agentID,
+		Pane:            *pane,
+		Alias:           *alias,
+		Role:            *role,
+		Admin:           adminPtr,
+		SkipHistory:     &skip,
+		Source:          source,
+		WorktreeMode:    *worktree,
+		ManagedHidden:   &hidden,
+		ModelOverride:   modelOverride,
+		ReasoningEffort: *effort,
+		PrivilegeMode:   *privilege,
+		AutoSuffixAlias: *alias == "",
 	}, env)
 	if err != nil {
 		return 1, err

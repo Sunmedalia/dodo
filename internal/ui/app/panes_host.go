@@ -52,7 +52,7 @@ func wrapPaneCmd(uid string, cmd runtime.Cmd) runtime.Cmd {
 		case paneCmdMsg,
 			runtime.QuitMsg, runtime.ErrMsg, pane.FocusActionMsg, pane.InsertTextMsg,
 			store.WorkspaceSnapshotMsg, store.EventEnvelopeMsg, store.TerminalFrameMsg,
-			store.AgentStreamMsg, store.ReconnectStateMsg, store.ActionResultMsg,
+			store.ReconnectStateMsg, store.ActionResultMsg,
 			toastExpireMsg, shutdownResultMsg, files.OpenFileMsg, group.SelectGroupMsg:
 			return msg
 		default:
@@ -106,7 +106,6 @@ func (m *WorkbenchModel) pruneClosedPanes() {
 			delete(m.panes, uid)
 			delete(m.paneSizes, uid)
 			delete(m.paneRects, uid)
-			delete(m.agentRevisions, uid)
 		}
 	}
 	if m.mouseCapturePaneUID != "" {
@@ -162,9 +161,6 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 		ASCII:       m.opts.ASCII,
 		UserName:    m.ops.userName,
 		Theme:       m.theme,
-	}
-	if canonicalKind(info.Kind) == "agent" {
-		ctx.RecentWorkspaces = m.recentWorkspaceChoices(info.WorkspaceID)
 	}
 	if appendCmd != nil {
 		ctx.HostAction = func(act pane.HostAction) {
@@ -447,23 +443,6 @@ func (m *WorkbenchModel) flushPendingConfigSection() runtime.Cmd {
 	return nil
 }
 
-func (m *WorkbenchModel) flushPendingAgentAction() runtime.Cmd {
-	act := strings.TrimSpace(m.ops.pendingAgentAction)
-	if act == "" {
-		return nil
-	}
-	for _, p := range m.store.VisiblePanes() {
-		if canonicalKind(p.Kind) == "agent" {
-			m.ops.pendingAgentAction = ""
-			return m.forwardToPaneUID(p.UID, pane.FocusActionMsg{
-				PaneUID: p.UID,
-				Action:  act,
-			})
-		}
-	}
-	return nil
-}
-
 func (m *WorkbenchModel) openSettingsSection(section string) runtime.Cmd {
 	sec := strings.TrimSpace(section)
 	if sec != "" && !strings.HasPrefix(sec, "section:") {
@@ -505,69 +484,62 @@ func (m *WorkbenchModel) openSettingsSection(section string) runtime.Cmd {
 	return m.openOrFocusTabKind("config", "Settings")
 }
 
-func (m *WorkbenchModel) openAgentConfigTab(tab string) runtime.Cmd {
-	t := strings.ToLower(strings.TrimSpace(tab))
-	act := "open_agent_config"
-	if t != "" {
-		act = "open_agent_config:" + t
-	}
-	for _, p := range m.activeTabAllPanes() {
-		if canonicalKind(p.Kind) == "agent" {
-			var cmds []runtime.Cmd
-			if cmd := m.focusPaneByUID(p.UID); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			if cmd := m.forwardToPaneUID(p.UID, pane.FocusActionMsg{PaneUID: p.UID, Action: act}); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-			return runtime.Batch(cmds...)
-		}
-	}
-	m.ops.pendingAgentAction = act
-	return m.focusOrSplitKind("agent")
-}
-
 func (m *WorkbenchModel) sendTextToAgentPane(text string) runtime.Cmd {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil
 	}
-	// Prefer an agent pane visible in the active tab; fallback to any agent pane in active workspace.
-	var target *appport.PaneInfo
-	for _, p := range m.activeTabAllPanes() {
-		if canonicalKind(p.Kind) == "agent" {
-			cp := p
-			target = &cp
-			break
+	// Prefer a visible Group pane or external-agent Terminal pane in the active tab;
+	// fallback to the active workspace, else copy to clipboard.
+	findTarget := func(panes []appport.PaneInfo) *appport.PaneInfo {
+		for _, p := range panes {
+			if canonicalKind(p.Kind) == "group" {
+				cp := p
+				return &cp
+			}
 		}
+		for _, p := range panes {
+			if canonicalKind(p.Kind) == "terminal" && strings.TrimSpace(p.ExternalAgent) != "" {
+				cp := p
+				return &cp
+			}
+		}
+		return nil
 	}
+	target := findTarget(m.activeTabAllPanes())
 	if target == nil {
 		ws := m.store.ActiveWorkspace()
+		var wsPanes []appport.PaneInfo
 		for _, p := range m.store.Snapshot.Panes {
 			if ws != nil && p.WorkspaceID != ws.ID {
 				continue
 			}
-			if canonicalKind(p.Kind) == "agent" {
-				cp := p
-				target = &cp
-				break
+			if !p.Collapsed {
+				wsPanes = append(wsPanes, p)
 			}
 		}
+		target = findTarget(wsPanes)
 	}
 	if target == nil {
 		return runtime.Batch(
 			m.copyText(text),
-			m.pushToast(kit.ToastInfo, "Agent", "No agent pane — copied: "+text),
+			m.pushToast(kit.ToastInfo, "Copied Reference", text),
 		)
 	}
 	var cmds []runtime.Cmd
 	if cmd := m.focusPaneByUID(target.UID); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	if cmd := m.forwardToPaneUID(target.UID, pane.InsertTextMsg{PaneUID: target.UID, Text: text}); cmd != nil {
-		cmds = append(cmds, cmd)
+	if canonicalKind(target.Kind) == "group" {
+		if cmd := m.forwardToPaneUID(target.UID, pane.InsertTextMsg{PaneUID: target.UID, Text: text}); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	} else {
+		if cmd := m.forwardToPaneUID(target.UID, runtime.PasteMsg{Text: text}); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	}
-	cmds = append(cmds, m.pushToast(kit.ToastSuccess, "Sent to Agent", text))
+	cmds = append(cmds, m.pushToast(kit.ToastSuccess, "Sent Reference", text))
 	return runtime.Batch(cmds...)
 }
 

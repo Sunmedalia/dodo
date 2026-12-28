@@ -53,7 +53,7 @@ func TestDodoServerHeadlessLifecycleTasksRecoveryAndShutdown(t *testing.T) {
 			daemonID:   "srv-1",
 			socketPath: sock1,
 			metaPath:   meta1,
-		}, nil)
+		})
 	}()
 
 	// Wait until socket responds to mux.list.
@@ -118,7 +118,7 @@ func TestDodoServerHeadlessLifecycleTasksRecoveryAndShutdown(t *testing.T) {
 			socketPath:     sock2,
 			metaPath:       meta2,
 			restoreSession: true,
-		}, nil)
+		})
 	}()
 
 	list2 := waitControl(sock2)

@@ -39,17 +39,6 @@ func (d *ControlDispatcher) SendToPaneDomain(ctx context.Context, req muxrpc.Sen
 	sent := 0
 
 	switch rp.Kind {
-	case core.PaneAgent:
-		if ioPane.Agent == nil {
-			return muxrpc.SendResult{}, invalidControl("agent pane has no controller")
-		}
-		prompt := strings.Join(req.Args, " ")
-		if prompt != "" {
-			if err := ioPane.Agent.Send(prompt, nil); err != nil {
-				return muxrpc.SendResult{}, invalidControl(err.Error())
-			}
-			sent = 1
-		}
 	case core.PaneTerminal:
 		if ioPane.Session == nil {
 			return muxrpc.SendResult{}, invalidControl("terminal pane has no running shell")

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"dodo/internal/agentbackend/external"
 	"dodo/internal/config"
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/core/events"
 	"dodo/internal/core/grouporch"
 	"dodo/internal/core/ports"
@@ -31,8 +31,6 @@ var (
 
 func paneKindToGroupOrch(k PaneKind) grouporch.PaneKind {
 	switch k {
-	case PaneAgent:
-		return grouporch.PaneKindAgent
 	case PaneTerminal:
 		return grouporch.PaneKindTerminal
 	case PaneGroup:
@@ -44,8 +42,6 @@ func paneKindToGroupOrch(k PaneKind) grouporch.PaneKind {
 
 func paneKindFromGroupOrch(k grouporch.PaneKind) PaneKind {
 	switch k {
-	case grouporch.PaneKindAgent:
-		return PaneAgent
 	case grouporch.PaneKindTerminal:
 		return PaneTerminal
 	case grouporch.PaneKindGroup:
@@ -68,7 +64,6 @@ func paneInfoLocked(ws *Workspace, p *Pane) grouporch.PaneInfo {
 		OwnerGroupID:  p.OwnerGroupID,
 		GroupID:       p.GroupID,
 		Hidden:        p.tab != nil && p.tab.hiddenIndex(p.ID) >= 0,
-		Agent:         p.Agent,
 	}
 	if p.Kind == PaneTerminal {
 		t := p.ActiveTerminal()
@@ -204,28 +199,19 @@ func (h *managerGroupWorkspaceHost) ResolveToolPath(req toolpath.ResolveRequest)
 	return res.Path, nil
 }
 
-func (h *managerGroupWorkspaceHost) ResolveExternalLaunch(ctx context.Context, agentID, model, effort string) (agentctrl.ExternalLaunchSpec, bool, error) {
+func (h *managerGroupWorkspaceHost) ResolveExternalLaunch(ctx context.Context, agentID, model, effort string) (external.LaunchSpec, bool, error) {
 	h.m.mu.RLock()
 	resolver := h.m.backend.ToolResolver()
 	h.m.mu.RUnlock()
 	if resolver == nil {
-		return agentctrl.ExternalLaunchSpec{}, false, errors.New("tool resolver unavailable")
+		return external.LaunchSpec{}, false, errors.New("tool resolver unavailable")
 	}
-	ext, ok := h.m.AgentBackendFor(agentID).(ExternalLaunchBackend)
-	if !ok || ext == nil {
-		return agentctrl.ExternalLaunchSpec{}, false, nil
+	ext := h.m.ExternalAgentFor(agentID)
+	if ext == nil {
+		return external.LaunchSpec{}, false, nil
 	}
 	spec, err := ext.ResolveLaunch(ctx, toolResolverAdapter{r: resolver}, "", model, effort, nil)
 	return spec, true, err
-}
-
-func (h *managerGroupWorkspaceHost) SummarizeWithNativeBackend(ctx context.Context, req agentctrl.SummaryRequest) (string, bool, error) {
-	sumBackend, ok := h.m.AgentBackendFor(config.NativeAgentID).(SummaryBackend)
-	if !ok || sumBackend == nil {
-		return "", false, nil
-	}
-	out, err := sumBackend.Summarize(ctx, req)
-	return out, true, err
 }
 
 func (h *managerGroupWorkspaceHost) ResolveOrCreateMemberWorkspace(ctx context.Context, req grouporch.MemberWorkspaceRequest) (grouporch.MemberWorkspaceInfo, error) {

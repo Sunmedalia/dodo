@@ -185,22 +185,14 @@ func (s *LayoutCommandService) ensureVisibleLocked(p *Pane) {
 }
 
 // companionSlotLocked picks where a new or orphaned companion pane opens:
-// a single pane splits side by side (54|46); otherwise the last non-agent pane
-// splits downward so the Agent keeps full height on the left.
+// a single pane splits side by side (54|46); otherwise the last companion pane
+// splits downward so the primary left pane keeps full height.
 func (s *LayoutCommandService) companionSlotLocked(tab *WorkspaceTab) (int, SplitAxis, float64) {
 	leaves := tab.Layout.LeafIDs()
 	if len(leaves) == 1 {
 		return leaves[0], SplitHorizontal, 0.54
 	}
-	target := tab.ActivePaneID
-	if ws := s.workspaceOfTabLocked(tab); ws != nil {
-		for i := len(leaves) - 1; i >= 0; i-- {
-			if p := ws.Panes[leaves[i]]; p != nil && p.Kind != PaneAgent {
-				target = p.ID
-				break
-			}
-		}
-	}
+	target := leaves[len(leaves)-1]
 	return target, SplitVertical, 0.50
 }
 

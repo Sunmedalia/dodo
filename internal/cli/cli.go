@@ -236,9 +236,6 @@ func projectSocketWithRegistry(reg DaemonRegistry, cfgPath, targetDir string, op
 		if opts.NoSession {
 			spawnArgs = append(spawnArgs, "--no-session")
 		}
-		if opts.ResumeID != "" {
-			spawnArgs = append(spawnArgs, "--resume", opts.ResumeID)
-		}
 		if targetDir != "" {
 			targetDir = daemon.CanonicalPath(targetDir)
 		}
@@ -269,11 +266,10 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	cfgFlag := fs.String("config", config.ResolveGlobalConfigPath(""), "configuration file")
 	clientModeFlag := fs.String("client-mode", "", "interactive client UI mode: legacy or structured (precedence: --client-mode > DODO_CLIENT_MODE > config clientMode > legacy)")
 	uiFlag := fs.String("ui", "", "interactive UI version: v2 (default; env fallback DODO_UI)")
-	doctor := fs.Bool("doctor", false, "check toolchain and built-in dodo agent")
+	doctor := fs.Bool("doctor", false, "check toolchain, external CLI hooks, and Dodo Bot")
 	noDaemon := fs.Bool("no-daemon", false, "run directly in foreground without background daemon")
 	standaloneFlag := fs.Bool("standalone", false, "alias for --no-daemon: run directly in foreground without background daemon")
 	noSession := fs.Bool("no-session", false, "skip automatic session restoration on startup")
-	resumeFlag := fs.String("resume", "", "resume a saved Native Agent session on startup (session ID or 'latest')")
 	listDaemons := fs.Bool("list-daemons", false, "list running background project daemons")
 	killDaemon := fs.Bool("kill-daemon", false, "stop the background daemon matching the current or given directory")
 	killAllDaemons := fs.Bool("kill-all-daemons", false, "stop all running background daemons")
@@ -281,28 +277,6 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 	remoteFlag := fs.String("remote", "", "attach to a remote dodo daemon over SSH (e.g. user@host or user@host:2222)")
 	remoteBinFlag := fs.String("remote-bin", "", "remote dodo executable path when using --remote (default \"dodo\")")
 	showVersion := fs.Bool("version", false, "print version")
-
-	// Built-in dodo agent headless CLI flags.
-	agentRun := fs.String("agent-run", "", "run the built-in dodo agent headlessly on a single prompt ("+agentRunExitCodeHelp+")")
-	agentMode := fs.String("agent-mode", "", "override dodo mode for --agent-run (auto|plan|ask|bypass)")
-	agentProvider := fs.String("agent-provider", "", "override dodo LLM provider ID for --agent-run")
-	agentModel := fs.String("agent-model", "", "override dodo model ID for --agent-run")
-	agentAutoApprove := fs.Bool("agent-auto-approve", false, "auto-approve tool permissions in --agent-run mode")
-	agentTrustWorkspaceMCP := fs.Bool("agent-trust-workspace-mcp", false, "trust and launch workspace .dodo/mcp.json / .mcp.json servers during --agent-run")
-	agentJSON := fs.Bool("agent-json", false, "emit NDJSON harness events to stdout during --agent-run")
-	agentMaxSteps := fs.Int("agent-max-steps", -1, "optional per-turn model/tool step cap for --agent-run (-1 = use config, 0 = unlimited)")
-	agentMaxCost := fs.Float64("agent-max-cost", -1, "optional estimated USD budget for --agent-run (-1 = use config, 0 = unlimited)")
-	agentTimeout := fs.Duration("agent-timeout", 0, "optional wall-clock timeout for --agent-run, e.g. 30m (0 = none)")
-	agentGoal := fs.Bool("agent-goal", false, "run --agent-run prompt in autonomous Goal mode")
-	agentGoalVerify := fs.String("agent-goal-verify", "", "optional deterministic verification command for --agent-goal")
-	agentGoalMaxIters := fs.Int("agent-goal-max-iters", 0, "optional max iterations for --agent-goal (0 = config default)")
-	agentGoalAudit := fs.Bool("agent-goal-audit", false, "enable independent verification subagent audit for --agent-goal")
-	agentLoop := fs.Bool("agent-loop", false, "run --agent-run prompt in Loop mode (continuous or periodic)")
-	agentLoopInterval := fs.Duration("agent-loop-interval", 0, "interval between iterations for --agent-loop (0 = continuous)")
-	agentLoopMax := fs.Int("agent-loop-max", 0, "max iterations for --agent-loop (0 = default)")
-	agentLoopUntil := fs.String("agent-loop-until", "", "stop --agent-loop when command exits 0")
-	agentLoopUntilMatch := fs.String("agent-loop-until-match", "", "stop --agent-loop when reply matches regex")
-	agentLoopFresh := fs.Bool("agent-loop-fresh", false, "reset conversation context between --agent-loop iterations with carry-over digest")
 
 	// Internal daemon launcher flags.
 	daemonServe := fs.Bool("daemon-serve", false, "")
@@ -318,13 +292,13 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		fmt.Fprintln(stderr, "Usage: dodo [options] [directory]")
 		fmt.Fprintln(stderr, "       dodo --remote <user@host[:port]> [remote-dir]")
 		fmt.Fprintln(stderr, "       dodo mux [--remote <host>] <command> [args...]")
-		fmt.Fprintln(stderr, "       dodo search-sessions <query> [--all] [--role user|assistant|tool] [--regex] [--json]")
+		fmt.Fprintln(stderr, "       dodo bot [flags] \"<instruction>\"")
 		fmt.Fprintln(stderr, "       dodo hook <emit|config|install|uninstall|status|test> [args...]")
 		fmt.Fprintln(stderr, "       dodo run|task|worker|gate|workflow --help")
 		fmt.Fprintln(stderr, "       dodo inbox <list|send|ack|watch|clear|path> [args...]")
 		fmt.Fprintln(stderr, "       dodo group <create|list|show|add|remove|send|reply|history|continue|stop|watch> [args...]")
 		fmt.Fprintln(stderr, "       dodo mcp <group|print-config> [args...]")
-		fmt.Fprintln(stderr, "       dodo config <path|schema|validate|effective|reload|secret|mcp-secret|secret-backend> [args...]")
+		fmt.Fprintln(stderr, "       dodo config <path|schema|validate|effective|reload|bot-key> [args...]")
 		fmt.Fprintln(stderr, "")
 		fs.VisitAll(func(f *flag.Flag) {
 			if strings.HasPrefix(f.Name, "daemon-") {
@@ -398,7 +372,6 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 			NoTUI:          *daemonNoTUI,
 			NoSession:      *noSession,
 			RestoreSession: *daemonRestoreSession,
-			ResumeID:       strings.TrimSpace(*resumeFlag),
 			DaemonID:       *daemonID,
 			SocketPath:     *daemonSock,
 			MetaPath:       *daemonMeta,
@@ -443,7 +416,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 
 	posArg := fs.Arg(0)
 	standalone := *noDaemon || *standaloneFlag
-	isInteractive := strings.TrimSpace(*remoteFlag) != "" || (!*doctor && strings.TrimSpace(*agentRun) == "")
+	isInteractive := strings.TrimSpace(*remoteFlag) != "" || !*doctor
 	clientMode := ClientModeLegacy
 	uiVersion := ""
 	if isInteractive {
@@ -496,7 +469,7 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 			UIVersion:  uiVersion,
 		})
 	}
-	if !*doctor && strings.TrimSpace(*agentRun) == "" && !standalone && daemon.Supported() {
+	if !*doctor && !standalone && daemon.Supported() {
 		if hooks.AttachLocal == nil {
 			return 1, errors.New("interactive attach runtime is not available")
 		}
@@ -506,38 +479,15 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 			ConfigPath: cfgPath,
 			TargetArg:  posArg,
 			NoSession:  *noSession,
-			ResumeID:   strings.TrimSpace(*resumeFlag),
 			ClientMode: clientMode,
 			UIVersion:  uiVersion,
 		})
 	}
 
 	wsRoot, _ := ResolveRootArg(posArg)
-	var cliOverrides *config.CLIOverrides
-	if strings.TrimSpace(*agentMode) != "" ||
-		strings.TrimSpace(*agentProvider) != "" ||
-		strings.TrimSpace(*agentModel) != "" ||
-		*agentMaxSteps >= 0 ||
-		*agentMaxCost >= 0 {
-		ov := &config.CLIOverrides{
-			Mode:       strings.TrimSpace(*agentMode),
-			ProviderID: strings.TrimSpace(*agentProvider),
-			Model:      strings.TrimSpace(*agentModel),
-		}
-		if *agentMaxSteps >= 0 {
-			ms := *agentMaxSteps
-			ov.MaxSteps = &ms
-		}
-		if *agentMaxCost >= 0 {
-			mc := *agentMaxCost
-			ov.MaxCostUSD = &mc
-		}
-		cliOverrides = ov
-	}
 	cfg, err := config.LoadWithOptions(config.LoadOptions{
 		GlobalPath:    cfgPath,
 		WorkspaceRoot: wsRoot,
-		CLIOverrides:  cliOverrides,
 	})
 	if err != nil {
 		return 1, err
@@ -550,36 +500,11 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		appendLiveDoctorDiagnostics(env.stdout(), cfgPath, wsRoot, env)
 		return 0, nil
 	}
-	if strings.TrimSpace(*agentRun) != "" {
-		return runNativeAgentCLI(cfg, agentCLIOptions{
-			Prompt:            *agentRun,
-			Mode:              *agentMode,
-			ProviderID:        *agentProvider,
-			Model:             *agentModel,
-			AutoApprove:       *agentAutoApprove,
-			TrustWorkspaceMCP: *agentTrustWorkspaceMCP,
-			JSONOutput:        *agentJSON,
-			Workspace:         posArg,
-			MaxSteps:          *agentMaxSteps,
-			MaxCostUSD:        *agentMaxCost,
-			Timeout:           *agentTimeout,
-			Goal:              *agentGoal,
-			GoalVerify:        *agentGoalVerify,
-			GoalMaxIters:      *agentGoalMaxIters,
-			GoalAudit:         *agentGoalAudit,
-			Loop:              *agentLoop,
-			LoopInterval:      *agentLoopInterval,
-			LoopMax:           *agentLoopMax,
-			LoopUntil:         *agentLoopUntil,
-			LoopUntilMatch:    *agentLoopUntilMatch,
-			LoopFresh:         *agentLoopFresh,
-		})
-	}
 	if standalone || !daemon.Supported() {
 		if hooks.RunStandaloneV2 == nil {
 			return 1, errors.New("standalone UI runtime is not available")
 		}
-		return 0, hooks.RunStandaloneV2(cfg, posArg, strings.TrimSpace(*resumeFlag), *noSession)
+		return 0, hooks.RunStandaloneV2(cfg, posArg, "", *noSession)
 	}
 	if hooks.AttachLocal == nil {
 		return 1, errors.New("interactive attach runtime is not available")
@@ -588,7 +513,6 @@ func runRootFlags(args []string, env muxCLIEnv) (int, error) {
 		ConfigPath: cfgPath,
 		TargetArg:  posArg,
 		NoSession:  *noSession,
-		ResumeID:   strings.TrimSpace(*resumeFlag),
 		ClientMode: clientMode,
 		UIVersion:  uiVersion,
 	})

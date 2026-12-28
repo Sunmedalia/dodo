@@ -40,8 +40,7 @@ func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context
 		SidebarWidth: snap.SidebarWidth,
 	}
 
-	var agentTasks []agentRestoreTask
-	var agentPanes []*Pane
+	var restoredPanes []*Pane
 	var fileTasks []fileOpenTask
 	var starts []terminalStart
 	var queue *[]terminalStart
@@ -126,7 +125,7 @@ func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context
 		if len(tabs) == 0 {
 			tabs = []session.TabLayoutSpec{{
 				Active: true,
-				Layout: &session.LayoutNodeSpec{Kind: string(PaneAgent), Focused: true},
+				Layout: &session.LayoutNodeSpec{Kind: string(PaneTerminal), Focused: true},
 			}}
 		}
 
@@ -159,7 +158,9 @@ func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context
 			focusedPaneID := 0
 
 			spawnLeaf := func(leaf *session.LayoutNodeSpec) *Pane {
-				kind, ok := NormalizePaneKind(leaf.Kind)
+				rawKind := strings.ToLower(strings.TrimSpace(leaf.Kind))
+				migratedLegacyAgent := rawKind == "agent" || rawKind == "ai" || rawKind == "chat"
+				kind, ok := NormalizePaneKind(rawKind)
 				if !ok || kind == "" {
 					kind = PaneTerminal
 				}
@@ -237,22 +238,23 @@ func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context
 						p.ActiveTab = activeTermIdx
 					}
 				}
-				if kind == PaneAgent && p.Agent != nil {
-					agentPanes = append(agentPanes, p)
-					agentTasks = append(agentTasks, agentRestoreTask{
-						ag:         p.Agent,
-						agentID:    strings.TrimSpace(leaf.AgentID),
-						sessionID:  strings.TrimSpace(leaf.AgentSessionID),
-						providerID: strings.TrimSpace(leaf.ProviderID),
-						model:      strings.TrimSpace(leaf.Model),
-						mode:       strings.TrimSpace(leaf.Mode),
-						wsRoot:     ws.Root,
-						wsID:       ws.ID,
-						paneID:     p.ID,
-					})
+				if kind == PaneTerminal {
+					restoredPanes = append(restoredPanes, p)
 				}
 				p.CustomTitle = strings.TrimSpace(leaf.Title)
-				if kind == PaneTerminal {
+				if migratedLegacyAgent {
+					msg := "migrated retired built-in agent pane to terminal"
+					res.Warnings = append(res.Warnings, msg)
+					res.Report.Add(RestoreReportItem{
+						Category:    "layout",
+						ID:          fmt.Sprintf("pane-%d", p.ID),
+						Label:       p.CustomTitle,
+						Status:      "succeeded",
+						Detail:      msg,
+						WorkspaceID: ws.ID,
+						PaneID:      p.ID,
+					})
+				} else if kind == PaneTerminal {
 					res.Report.Add(RestoreReportItem{
 						Category:    "pty",
 						ID:          fmt.Sprintf("pane-%d", p.ID),
@@ -352,7 +354,7 @@ func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context
 
 		if len(ws.tabs) == 0 {
 			t := &WorkspaceTab{ID: 1, UID: NewEntityUID(UIDPrefixTab)}
-			p := m.newPaneLocked(ws, t, PaneAgent)
+			p := m.newPaneLocked(ws, t, PaneTerminal)
 			t.Layout = &LayoutNode{PaneID: p.ID}
 			t.ActivePaneID = p.ID
 			ws.tabs = []*WorkspaceTab{t}
@@ -383,7 +385,7 @@ func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context
 
 	// Safety net: ensure at least 1 main workspace exists even if every snapshot workspace vanished.
 	if len(m.workspaces) == 0 {
-		ws, _ := m.newWorkspaceLocked("main", m.root, false, "", "", PaneAgent)
+		ws, _ := m.newWorkspaceLocked("main", m.root, false, "", "", PaneTerminal)
 		m.workspaces = append(m.workspaces, ws)
 		createdWS = append(createdWS, ws)
 		res.Workspaces = 1
@@ -420,9 +422,8 @@ func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context
 	}
 	m.mu.Unlock()
 
-	// Bind before asynchronous replay so Clear and the first new turn both
-	// update the group member's saved session.
-	if err := m.Groups().bindRestoredGroupSessions(agentPanes); err != nil {
+	// Rebind restored group ownership markers on terminal panes.
+	if err := m.Groups().bindRestoredGroupSessions(restoredPanes); err != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("restore group memory: %v", err))
 	}
 
@@ -431,7 +432,7 @@ func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context
 		go closePaneResources(old)
 	}
 
-	w.runRestorePostTasks(ctx, createdWS, fileTasks, agentTasks, opts, res)
+	w.runRestorePostTasks(ctx, createdWS, fileTasks, opts, res)
 	w.recordRestoredWorkerVerification(ctx, &res.Report)
 
 	m.cbMu.RLock()

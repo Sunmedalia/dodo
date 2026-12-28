@@ -66,9 +66,6 @@ func New(opts Options) *App {
 	muxFn := func(args []string, e muxCLIEnv) (int, error) {
 		return runMuxCLIWithEnv(args[1:], e)
 	}
-	searchFn := func(args []string, e muxCLIEnv) (int, error) {
-		return runSearchSessionsCLIWithEnv(args[1:], e)
-	}
 	a.commands = map[string]commandHandler{
 		"run":      orch,
 		"task":     orch,
@@ -77,6 +74,9 @@ func New(opts Options) *App {
 		"workflow": orch,
 		"mux":      muxFn,
 		"mx":       muxFn,
+		"bot": func(args []string, e muxCLIEnv) (int, error) {
+			return runBotCLIWithEnv(args[1:], e)
+		},
 		"hook": func(args []string, e muxCLIEnv) (int, error) {
 			return runHookCLIWithEnv(args[1:], e)
 		},
@@ -101,8 +101,6 @@ func New(opts Options) *App {
 				Client: e.Client,
 			})
 		},
-		"search-sessions": searchFn,
-		"search":          searchFn,
 		"daemon": func(args []string, e muxCLIEnv) (int, error) {
 			return runDaemonSubcommandCLIWithEnv(args[1:], e)
 		},

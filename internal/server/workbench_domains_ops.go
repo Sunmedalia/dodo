@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"dodo/internal/appport"
@@ -29,8 +30,10 @@ const (
 // WorkbenchDomainService owns the transport-free Files, Git/Worktree, and
 // Config domain operations backing both muxrpc and localAppClient.
 type WorkbenchDomainService struct {
-	m *core.WorkspaceManager
-	k *core.Kernel
+	m         *core.WorkspaceManager
+	k         *core.Kernel
+	botKeyMu  sync.RWMutex
+	memBotKey string
 }
 
 // NewWorkbenchDomainService constructs a WorkbenchDomainService bound to mgr.

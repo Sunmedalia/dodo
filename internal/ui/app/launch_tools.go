@@ -196,7 +196,6 @@ func (m *WorkbenchModel) rebuildNewTabPickerItems() {
 	}
 	items := []kit.PickerItem{
 		{ID: "terminal", Title: "Terminal Tab", Category: "TERM", CategoryTone: kit.ToneSuccess, Detail: "Interactive shell pane", Keywords: "shell sh", Data: newTabChoice{Kind: "terminal"}},
-		{ID: "agent", Title: "dodo", Category: "AGENT", CategoryTone: kit.ToneAccent, Detail: "Built-in AI coding agent pane", Keywords: "ai chat agent dodo", Data: newTabChoice{Kind: "agent"}},
 		{ID: "files", Title: "Files Tab", Category: "FILES", CategoryTone: kit.ToneInfo, Detail: "Workspace file browser & preview", Keywords: "code tree", Data: newTabChoice{Kind: "files"}},
 		{ID: "diff", Title: "Diff & Git Review Tab", Category: "DIFF", CategoryTone: kit.ToneWarning, Detail: "Pending reviews, Git changes & history", Keywords: "review git", Data: newTabChoice{Kind: "diff"}},
 		{ID: "inbox", Title: "Inbox Tab", Category: "INBOX", CategoryTone: kit.ToneInfo, Detail: "Shared multi-agent inbox & notifications", Keywords: "messages handoff", Data: newTabChoice{Kind: "inbox"}},
@@ -318,8 +317,8 @@ func (m *WorkbenchModel) handlePaneHostAction(act pane.HostAction) runtime.Cmd {
 		return m.openTasksModal()
 	case "open_settings":
 		return m.openSettingsSection(act.Target)
-	case "open_agent_config":
-		return m.openAgentConfigTab(act.Target)
+	case "open_bot":
+		return m.openBotModal()
 	case "open_group":
 		return m.openGroupPaneWithID(strings.TrimSpace(act.Target))
 	case "hide_pane":

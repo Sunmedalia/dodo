@@ -7,73 +7,35 @@ import (
 
 	"dodo/internal/appport"
 	"dodo/internal/core"
-	"dodo/internal/core/agentctrl"
 	"dodo/internal/server/muxrpc"
 )
 
 const defaultPromptTimeoutMs = 10 * 60 * 1000 // 10m
 
-// PromptPaneDomain provides a first-class agent prompting primitive that works
-// across both built-in dodo Agent panes and external CLI agents running inside
-// Terminal panes, optionally waiting and classifying completion vs blocked vs stalled.
+// PromptPaneDomain sends a prompt to an external CLI agent running inside a
+// Terminal pane, optionally waiting and classifying completion vs blocked vs stalled.
 func (d *ControlDispatcher) PromptPaneDomain(ctx context.Context, req muxrpc.PromptRequest) (muxrpc.PromptResult, error) {
 	if err := d.requireReady(); err != nil {
 		return muxrpc.PromptResult{}, err
 	}
 	prompt := strings.TrimSpace(req.Prompt)
-	hasImageData := false
-	for _, att := range req.Attachments {
-		if strings.TrimSpace(att.Data) != "" {
-			hasImageData = true
-			break
-		}
-	}
-	if prompt == "" && !hasImageData {
+	if prompt == "" {
 		return muxrpc.PromptResult{}, invalidControl("prompt text is required")
 	}
 
 	target := strings.TrimSpace(req.Target)
 	if target == "" {
-		target = "agent"
+		target = "."
 	}
 	ioPane, err := d.k.ResolvePaneForIO(target)
 	if err != nil {
 		return muxrpc.PromptResult{}, err
 	}
 	rp := ioPane.Pane
-	if prompt == "" && rp.Kind != core.PaneAgent {
-		return muxrpc.PromptResult{}, invalidControl("prompt text is required")
-	}
 	preEventSeq := ioPane.PreEventSeq
 	var preFeedSeq, preCmdSeq uint64
 
 	switch rp.Kind {
-	case core.PaneAgent:
-		if ioPane.Agent == nil {
-			return muxrpc.PromptResult{}, invalidControl("agent pane has no controller")
-		}
-		preFeedSeq = ioPane.Agent.Revision()
-		if len(req.Attachments) > 0 {
-			imgs := make([]agentctrl.ImageAttachment, 0, len(req.Attachments))
-			focusPaths := append([]string(nil), req.FocusPaths...)
-			for _, att := range req.Attachments {
-				if att.Data != "" {
-					imgs = append(imgs, agentctrl.ImageAttachment{
-						Path:     att.Path,
-						Label:    att.Label,
-						MimeType: att.MimeType,
-						Data:     att.Data,
-					})
-				} else if att.Path != "" {
-					focusPaths = append(focusPaths, att.Path)
-				}
-			}
-			if err := ioPane.Agent.SendWithAttachments(prompt, focusPaths, imgs); err != nil {
-				return muxrpc.PromptResult{}, invalidControl(err.Error())
-			}
-		} else if err := ioPane.Agent.Send(prompt, req.FocusPaths); err != nil {
-			return muxrpc.PromptResult{}, invalidControl(err.Error())
-		}
 	case core.PaneTerminal:
 		if ioPane.Session == nil {
 			return muxrpc.PromptResult{}, invalidControl("terminal pane has no running shell/agent")
@@ -175,9 +137,6 @@ func (d *ControlDispatcher) PromptPaneDomain(ctx context.Context, req muxrpc.Pro
 func extractPromptReply(cap *muxrpc.CaptureResult) string {
 	if cap == nil {
 		return ""
-	}
-	if cap.Agent != nil && strings.TrimSpace(cap.Agent.LastAssistantText) != "" {
-		return strings.TrimSpace(cap.Agent.LastAssistantText)
 	}
 	return strings.TrimSpace(cap.Text)
 }

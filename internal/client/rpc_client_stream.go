@@ -14,7 +14,6 @@ const streamChannelBuffer = 128
 
 var (
 	_ appport.TerminalStreamPort   = (*RPCClient)(nil)
-	_ appport.AgentStreamPort      = (*RPCClient)(nil)
 	_ appport.WorkbenchSurfacePort = (*RPCClient)(nil)
 )
 
@@ -205,49 +204,6 @@ func (c *RPCClient) RestartTerminalTab(ctx context.Context, target string) error
 	return mapRPCErr(c.control(ctx, daemon.ActionMuxTermRestartTab, daemon.MuxTerminalTabsRequest{
 		Target: target,
 	}, nil))
-}
-
-// --- AgentStreamPort ---
-
-func (c *RPCClient) StreamAgent(ctx context.Context, target string, sinceRevision uint64) (<-chan appport.AgentStreamEvent, func(), error) {
-	return subscribeTyped(
-		c,
-		ctx,
-		daemon.MuxSubscribeRequest{
-			Kind:          daemon.SubscribeKindAgent,
-			Target:        target,
-			SinceRevision: sinceRevision,
-		},
-		func(raw json.RawMessage) (appport.AgentStreamEvent, bool) {
-			var ev daemon.MuxAgentStreamEvent
-			if json.Unmarshal(raw, &ev) != nil {
-				return appport.AgentStreamEvent{}, false
-			}
-			if ev.Snapshot != nil {
-				if ev.Snapshot.Items == nil {
-					ev.Snapshot.Items = []appport.TranscriptItem{}
-				}
-				ev.Snapshot.Permissions = normalizePermissionItems(ev.Snapshot.Permissions)
-			}
-			if ev.Permissions != nil || ev.Kind == "permissions" {
-				ev.Permissions = normalizePermissionItems(ev.Permissions)
-			}
-			return ev, true
-		},
-		func(ev *appport.AgentStreamEvent) {
-			ev.ResyncRequired = true
-			if ev.ResyncReason == "" {
-				ev.ResyncReason = appport.ResyncReasonBufferOverflow
-			}
-		},
-		func(err error) appport.AgentStreamEvent {
-			return appport.AgentStreamEvent{
-				Kind:           "resync_required",
-				ResyncRequired: true,
-				ResyncReason:   "stream_error: " + err.Error(),
-			}
-		},
-	)
 }
 
 // --- WorkbenchSurfacePort ---

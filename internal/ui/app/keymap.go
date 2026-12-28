@@ -26,9 +26,7 @@ type ShortcutEntry struct {
 func KeybindingTable() []ShortcutEntry {
 	return []ShortcutEntry{
 		{Group: "Splits & Panes", Key: "^B % / v", Label: "Split right (terminal)"},
-		{Group: "Splits & Panes", Key: "^B V", Label: "Split right (agent)"},
 		{Group: "Splits & Panes", Key: "^B \" / s", Label: "Split down (terminal)"},
-		{Group: "Splits & Panes", Key: "^B S", Label: "Split down (agent)"},
 		{Group: "Splits & Panes", Key: "^B z / I / R", Label: "Zoom / Hide / Restore hidden pane"},
 		{Group: "Splits & Panes", Key: "^B x / r", Label: "Close / Rename active pane"},
 		{Group: "Splits & Panes", Key: "^B { / }", Label: "Swap pane prev / next"},
@@ -37,9 +35,10 @@ func KeybindingTable() []ShortcutEntry {
 		{Group: "Navigation", Key: "^B Arrows", Label: "Focus pane in direction"},
 		{Group: "Navigation", Key: "^B H/J/K/L", Label: "Resize split Left/Down/Up/Right"},
 		{Group: "Navigation", Key: "^B o / ; / N", Label: "Next / Last / Jump to pane"},
-		{Group: "Navigation", Key: "^B a / t / f / g", Label: "Focus or split Agent/Term/Files/Diff"},
+		{Group: "Navigation", Key: "^B t / f / g", Label: "Focus or split Term/Files/Diff"},
 		{Group: "Navigation", Key: "^B : -> git.*", Label: "Git PRs / Issues / History / Branches / Commit"},
 		{Group: "Navigation", Key: "^B i / M / C", Label: "Inbox / Group Chat / Settings"},
+		{Group: "Navigation", Key: "Alt+B / ^B b", Label: "Dodo Bot (framework operator)"},
 		{Group: "Navigation", Key: "^B A / P", Label: "Agent switcher / Jump to approval"},
 		{Group: "Navigation", Key: "^B T / < / >", Label: "New / Prev / Next terminal sub-tab"},
 		{Group: "Tabs & Workspaces", Key: "^B c / , / &", Label: "New / Rename / Close active tab"},

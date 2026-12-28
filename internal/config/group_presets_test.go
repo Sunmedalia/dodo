@@ -23,12 +23,12 @@ func TestGroupPresetsBuiltinAndLayeredMerge(t *testing.T) {
 				"description": "Global team",
 				"topic": "Global topic",
 				"policy": { "dispatchMode": "parallel", "maxAgentHops": 4, "requireMention": false },
-				"members": [{ "agent": "dodo", "alias": "lead", "role": "Lead" }]
+				"members": [{ "agent": "claude", "alias": "lead", "role": "Lead" }]
 			},
 			"review-council": {
 				"description": "Global override council",
 				"policy": { "dispatchMode": "sequential", "maxAgentHops": 1 },
-				"members": [{ "agent": "dodo", "alias": "dodo" }]
+				"members": [{ "agent": "claude", "alias": "claude" }]
 			}
 		}
 	}`
@@ -42,12 +42,12 @@ func TestGroupPresetsBuiltinAndLayeredMerge(t *testing.T) {
 				"policy": { "dispatchMode": "independent", "maxAgentHops": 2, "maxParallelAgents": 4 },
 				"members": [
 					{ "agent": "codex", "alias": "codex", "effort": "high" },
-					{ "agent": "dodo", "alias": "dodo", "role": "Chair" }
+					{ "agent": "claude", "alias": "claude", "role": "Chair" }
 				]
 			},
 			"proj-only": {
 				"description": "Project only preset",
-				"members": [{ "agent": "dodo" }]
+				"members": [{ "agent": "claude" }]
 			}
 		}
 	}`
@@ -135,23 +135,26 @@ func TestValidateGroupPresets(t *testing.T) {
 		name    string
 		presets map[string]GroupPreset
 	}{
-		{"invalid id", map[string]GroupPreset{"bad id!": {Members: []GroupPresetMember{{Agent: "dodo"}}}}},
+		{"invalid id", map[string]GroupPreset{"bad id!": {Members: []GroupPresetMember{{Agent: "claude"}}}}},
 		{"invalid mode", map[string]GroupPreset{"ok": {Policy: &GroupPresetPolicy{DispatchMode: &badMode}}}},
 		{"empty agent", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Alias: "x"}}}}},
-		{"bad worktree", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "dodo", Worktree: "bogus"}}}}},
+		{"bad worktree", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "claude", Worktree: "bogus"}}}}},
 		{"invalid codex privilegeMode", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "codex", PrivilegeMode: "unsafe"}}}}},
 		{"non-codex privilegeMode", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "claude", PrivilegeMode: "read-only"}}}}},
-		{"dodo read-only privilegeMode", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "dodo", PrivilegeMode: "read-only"}}}}},
+		{"retired dodo privilegeMode", map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "dodo", PrivilegeMode: "full"}}}}},
 	}
 	for _, tc := range cases {
 		if err := ValidateGroupPresets(tc.presets); err == nil {
 			t.Errorf("%s: expected error, got nil", tc.name)
 		}
 	}
-	if !slices.Equal(GroupPrivilegeModes(NativeAgentID), []string{"full", "default"}) {
-		t.Fatalf("unexpected GroupPrivilegeModes(%s): %v", NativeAgentID, GroupPrivilegeModes(NativeAgentID))
+	if !slices.Equal(GroupPrivilegeModes("claude"), []string{"full", "default"}) {
+		t.Fatalf("unexpected GroupPrivilegeModes(claude): %v", GroupPrivilegeModes("claude"))
 	}
-	if err := ValidateGroupPresets(map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "codex", PrivilegeMode: "read-only"}, {Agent: "claude", PrivilegeMode: "full"}, {Agent: "agy", PrivilegeMode: "default"}, {Agent: "dodo", PrivilegeMode: "full"}, {Agent: "dodo", PrivilegeMode: "default"}}}}); err != nil {
+	if len(GroupPrivilegeModes("dodo")) != 0 {
+		t.Fatalf("expected retired dodo agent to have no privilege modes, got %v", GroupPrivilegeModes("dodo"))
+	}
+	if err := ValidateGroupPresets(map[string]GroupPreset{"ok": {Members: []GroupPresetMember{{Agent: "codex", PrivilegeMode: "read-only"}, {Agent: "claude", PrivilegeMode: "full"}, {Agent: "agy", PrivilegeMode: "default"}}}}); err != nil {
 		t.Fatalf("expected valid privilegeMode preset to pass, got %v", err)
 	}
 }

@@ -7,10 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
-	"dodo/internal/agent/llm"
-	"dodo/internal/agent/tools"
 	"dodo/internal/config"
 	"dodo/internal/daemon"
 	"dodo/internal/inbox"
@@ -73,19 +70,27 @@ func TestBugFixesAmbiguousTabRenamePaneTitleAndMoveTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	tabsAfterReset, _ := mgr.muxListTabs(daemon.MuxListTabsRequest{})
-	if len(tabsAfterReset.Tabs) != 2 || tabsAfterReset.Tabs[1].Title != "Term" {
-		t.Fatalf("expected empty rename-tab to restore auto title 'Term', got %+v", tabsAfterReset.Tabs)
+	if len(tabsAfterReset.Tabs) != 2 || tabsAfterReset.Tabs[1].Title != "Term 2" {
+		t.Fatalf("expected empty rename-tab to restore auto title 'Term 2', got %+v", tabsAfterReset.Tabs)
 	}
 
-	// Pane rename works for ANY pane kind (including agent panes), and empty title restores auto title.
-	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: "agent", Title: "Architect"}); err != nil {
-		t.Fatalf("expected rename-pane on agent pane to succeed, got %v", err)
+	// Pane rename works for terminal panes, and empty title restores auto title.
+	p0Ref := mgr.PaneRefByID(mgr.ActiveWorkspace().ActivePane().ID)
+	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: p0Ref, Title: "Architect"}); err != nil {
+		t.Fatalf("expected rename-pane to succeed, got %v", err)
 	}
 	listAfterRename := mgr.muxList(daemon.MuxListRequest{})
-	if len(listAfterRename.Workspaces) == 0 || listAfterRename.Workspaces[0].Panes[0].Title != "Architect" {
-		t.Fatalf("expected renamed agent pane title 'Architect', got %+v", listAfterRename)
+	foundRenamed := false
+	for _, p := range listAfterRename.Workspaces[0].Panes {
+		if p.Title == "Architect" {
+			foundRenamed = true
+			break
+		}
 	}
-	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: "agent", Title: ""}); err != nil {
+	if !foundRenamed {
+		t.Fatalf("expected renamed pane title 'Architect', got %+v", listAfterRename)
+	}
+	if _, err := mgr.muxRenamePane(daemon.MuxRenameRequest{Target: p0Ref, Title: ""}); err != nil {
 		t.Fatalf("expected empty rename-pane to restore auto title, got %v", err)
 	}
 	if got := mgr.PaneCustomTitle(mgr.ActiveWorkspace().ActivePane().ID); got != "" {
@@ -103,7 +108,7 @@ func TestBugFixesAmbiguousTabRenamePaneTitleAndMoveTab(t *testing.T) {
 	}
 }
 
-func TestInboxAgentToolReplyAndPaneTagHookDelivery(t *testing.T) {
+func TestInboxRPCReplyAndPaneTagHookDelivery(t *testing.T) {
 	dir := t.TempDir()
 	mgr := newTestManager(core.ManagerOptions{
 		Root:        dir,
@@ -114,48 +119,22 @@ func TestInboxAgentToolReplyAndPaneTagHookDelivery(t *testing.T) {
 	defer mgr.Close()
 
 	ws := mgr.ActiveWorkspace()
-	agentPane := ws.ActivePane()
-	termPane := mgr.FocusKind(core.PaneTerminal)
+	termPane := ws.ActivePane()
 	termRef := mgr.PaneRefByID(termPane.ID)
-	agentRef := mgr.PaneRefByID(agentPane.ID)
 
-	// Send message addressed directly to the agent's canonical pane ref (@w1:t1:p1).
 	m1 := mgr.PostInbox(inbox.Message{
 		WorkspaceID: ws.ID,
 		From:        "claude",
-		To:          "@" + agentRef,
+		To:          "@" + termRef,
 		Kind:        "message",
-		Title:       "ping agent ref",
+		Title:       "ping term ref",
 		Body:        "hello via pane ref",
 	})
-
-	// Agent's built-in Inbox tool sees messages addressed to its canonical pane ref!
-	listOut, err := mgr.Inbox().HandleAgentTool(context.Background(), ws.ID, agentPane.ID, "dodo", tools.InboxRequest{
-		Action: "list",
-	})
-	if err != nil || !strings.Contains(listOut, "ping agent ref") {
-		t.Fatalf("expected agent Inbox tool to read message addressed to @%s, got out=%q err=%v", agentRef, listOut, err)
-	}
-
-	// Agent replies using ReplyToRef (generated msg_ ID) and targets terminal pane ref (@w1:t1:p2).
 	if !strings.HasPrefix(m1.DisplayID(), "msg_") || len(m1.DisplayID()) != 16 {
 		t.Fatalf("expected generated msg_ id for m1, got %q", m1.DisplayID())
 	}
-	sendOut, err := mgr.Inbox().HandleAgentTool(context.Background(), ws.ID, agentPane.ID, "dodo", tools.InboxRequest{
-		Action:     "send",
-		To:         "@" + termRef,
-		ReplyToRef: m1.DisplayID(),
-		Message:    "ack from dodo",
-	})
-	m2, ok := mgr.GetInbox(2)
-	if !ok || m2.ReplyTo != m1.ID || m2.ReplyDisplayID() != m1.DisplayID() {
-		t.Fatalf("expected reply message to preserve ReplyTo=%d (%s), got (%+v, %v)", m1.ID, m1.DisplayID(), m2, ok)
-	}
-	if err != nil || !strings.Contains(sendOut, m2.DisplayID()) {
-		t.Fatalf("expected %s reply posted, got out=%q err=%v", m2.DisplayID(), sendOut, err)
-	}
 
-	// External hook UserPromptSubmit on termPane receives direct unread message addressed to @w1:t1:p2!
+	// External hook UserPromptSubmit on termPane receives direct unread message addressed to @w1:t1:p1!
 	raw, err := mgr.HandleControlRPC(context.Background(), daemon.ActionMuxHook, mustMarshal(t, daemon.MuxHookRequest{
 		Target: termRef,
 		Agent:  "claude",
@@ -166,64 +145,8 @@ func TestInboxAgentToolReplyAndPaneTagHookDelivery(t *testing.T) {
 	}
 	var hookResp daemon.MuxHookResponse
 	_ = json.Unmarshal(raw, &hookResp)
-	if !strings.Contains(hookResp.AdditionalContext, "ack from dodo") || !strings.Contains(hookResp.AdditionalContext, m2.DisplayID()) {
-		t.Fatalf("expected UserPromptSubmit to inject @%s message %s, got %q", termRef, m2.DisplayID(), hookResp.AdditionalContext)
-	}
-}
-
-func TestListRewindPointsAndConversationRewindRebuildsTranscript(t *testing.T) {
-	dir := t.TempDir()
-	mgr := newTestManager(core.ManagerOptions{
-		Root:        dir,
-		Config:      testNativeConfig("ollama", "qwen2.5-coder:14b"),
-		SkipTermPTY: true,
-	})
-	defer mgr.Close()
-
-	ag := mgr.ActiveWorkspace().PrimaryAgent()
-	turnNum := 0
-	ag.SetProviderFactory(func(string, config.LLMProviderConfig, string, string) (llm.Provider, error) {
-		return &stubLLMProvider{reply: "answer"}, nil
-	})
-	_ = turnNum
-	for _, prompt := range []string{"first question", "second question"} {
-		if err := ag.Send(prompt, nil); err != nil {
-			t.Fatalf("Send(%q): %v", prompt, err)
-		}
-		deadline := time.Now().Add(5 * time.Second)
-		for ag.Snapshot().TurnActive && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
-		}
-		if ag.Snapshot().TurnActive {
-			t.Fatalf("timed out waiting for turn %q", prompt)
-		}
-	}
-
-	pts := ag.ListRewindPoints()
-	if len(pts) != 2 {
-		t.Fatalf("expected 2 rewind points, got %+v", pts)
-	}
-	if pts[0].Prompt != "second question" || pts[1].Prompt != "first question" {
-		t.Fatalf("expected newest-first prompts, got %+v", pts)
-	}
-
-	// Rewind to before "second question" -> transcript keeps only first turn!
-	if _, err := ag.RewindToPoint(context.Background(), pts[0], false); err != nil {
-		t.Fatalf("RewindToPoint: %v", err)
-	}
-	snap := ag.Snapshot()
-	foundFirst := false
-	foundSecond := false
-	for _, it := range snap.Items {
-		if strings.Contains(it.Text, "first question") {
-			foundFirst = true
-		}
-		if strings.Contains(it.Text, "second question") {
-			foundSecond = true
-		}
-	}
-	if !foundFirst || foundSecond {
-		t.Fatalf("expected transcript rebuilt to first turn only, got items=%+v", snap.Items)
+	if !strings.Contains(hookResp.AdditionalContext, "hello via pane ref") || !strings.Contains(hookResp.AdditionalContext, m1.DisplayID()) {
+		t.Fatalf("expected UserPromptSubmit to inject @%s message %s, got %q", termRef, m1.DisplayID(), hookResp.AdditionalContext)
 	}
 }
 
@@ -367,14 +290,5 @@ func TestPRReviewPass1CoreHardening(t *testing.T) {
 	tabTitle, tabCustom := p3.ActiveTerminal().TitleSnapshot()
 	if tabCustom || strings.TrimSpace(tabTitle) == "" {
 		t.Fatalf("expected non-empty fallback shell title with CustomTitle=false, got (%q, %v)", tabTitle, tabCustom)
-	}
-
-	// 4. muxNewWorkspace with external ACP agent fails cleanly without leaking workspace.
-	beforeWS := len(mgr.Workspaces())
-	if _, err := mgr.muxNewWorkspace(context.Background(), daemon.MuxNewWorkspaceRequest{AgentID: "claude"}); err == nil {
-		t.Fatal("expected muxNewWorkspace --agent claude to return disabled-ACP error")
-	}
-	if len(mgr.Workspaces()) != beforeWS {
-		t.Fatalf("expected no leaked workspace on rejected AgentID, count changed %d -> %d", beforeWS, len(mgr.Workspaces()))
 	}
 }

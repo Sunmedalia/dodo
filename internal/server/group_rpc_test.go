@@ -31,13 +31,19 @@ func TestGroupRPCSenderIdentityEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureDefaultGroup: %v", err)
 	}
-	if _, err := mgr.AddGroupMember(context.Background(), group.AddMemberRequest{
-		Group:  g.ID,
-		Pane:   agentPane.UID,
-		Alias:  "dodo",
-		Source: group.SourceAttached,
-	}); err != nil {
-		t.Fatalf("AddGroupMember: %v", err)
+	eng, err := mgr.GroupEngine()
+	if err != nil {
+		t.Fatalf("GroupEngine: %v", err)
+	}
+	if _, err := eng.Store().AddMember(group.Member{
+		GroupID:      g.ID,
+		PaneUID:      agentPane.UID,
+		WorkspaceUID: ws.UID,
+		Alias:        "codex",
+		AgentID:      "codex",
+		Source:       group.SourceAttached,
+	}, false); err != nil {
+		t.Fatalf("AddMember: %v", err)
 	}
 
 	payload, _ := json.Marshal(group.Request{
@@ -54,8 +60,8 @@ func TestGroupRPCSenderIdentityEnforcement(t *testing.T) {
 	if err := json.Unmarshal(rawResp, &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if resp.Message == nil || resp.Message.SenderType != group.SenderAgent || resp.Message.SenderAlias != "dodo" {
-		t.Fatalf("expected sender agent @dodo, got %+v", resp.Message)
+	if resp.Message == nil || resp.Message.SenderType != group.SenderAgent || resp.Message.SenderAlias != "codex" {
+		t.Fatalf("expected sender agent @codex, got %+v", resp.Message)
 	}
 }
 

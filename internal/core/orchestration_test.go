@@ -132,7 +132,7 @@ exec -a codex /bin/cat > received
 	w := m.Orchestration().launcher
 	until := time.Now().Add(5 * time.Second)
 	for {
-		_, s, _ := w.target(p.UID)
+		s, _ := w.target(p.UID)
 		if s != nil && s.BracketedPasteEnabled() {
 			if s.IsShellIdle() || !s.IsCommandRunning() {
 				t.Fatal("direct CLI reported as idle shell")
@@ -144,7 +144,7 @@ exec -a codex /bin/cat > received
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	_, pty, _ := w.target(p.UID)
+	pty, _ := w.target(p.UID)
 	w.sessions.Store(p.UID, managedSession{pty: pty, agent: "codex", hook: "original"})
 	p.SetExternalAgent(&ExternalAgentStatus{Agent: "codex", SessionID: "replacement", State: "completed", UpdatedAt: time.Now().Add(-2 * time.Second)})
 	if w.WakeWorker(t.Context(), p.UID, "stale") {

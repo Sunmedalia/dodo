@@ -398,19 +398,6 @@ func SaveShellArgs(path string, args []string) error {
 	return saveSettings(path, map[string]any{"shellArgs": cleaned})
 }
 
-func SaveSecretBackend(path, backend string) error {
-	norm := strings.ToLower(strings.TrimSpace(backend))
-	switch norm {
-	case "", "file", "keychain":
-	default:
-		return fmt.Errorf("secretBackend must be file or keychain")
-	}
-	if norm == "" || norm == "file" {
-		return DeleteSettingPath(path, []string{"secretBackend"})
-	}
-	return saveSettings(path, map[string]any{"secretBackend": norm})
-}
-
 func SaveClientMode(path, mode string) error {
 	trimmed := strings.TrimSpace(mode)
 	if trimmed == "" {

@@ -2,41 +2,47 @@ package core
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
-	"strings"
+	"runtime"
 	"testing"
-	"time"
 
-	"dodo/internal/agent/llm"
 	"dodo/internal/config"
 	"dodo/internal/group"
 )
 
 func TestGroupPresetsCreateAndPartialSkip(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake CLI")
+	}
 	root := t.TempDir()
-	cfg := testNativeConfig("anthropic", "claude-sonnet-4-5")
-	cfg.AgentSecrets = map[string]string{"anthropic": "test-key"}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nif [ \"$1\" = --help ]; then echo --config; exit; fi\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	cfg := config.Default()
 	mode := "independent"
 	hops := 2
 	cfg.GroupPresets = map[string]config.GroupPreset{
 		"mixed": {
-			Description: "One valid native + one missing CLI",
+			Description: "One valid CLI + one missing CLI",
 			Topic:       "Preset topic",
 			Policy: &config.GroupPresetPolicy{
 				DispatchMode: &mode,
 				MaxAgentHops: &hops,
 			},
 			Members: []config.GroupPresetMember{
-				{Agent: config.NativeAgentID, Alias: "lead", Role: "Chair", Provider: "anthropic", Model: "claude-sonnet-4-5", Effort: "high"},
+				{Agent: "codex", Alias: "lead", Role: "Chair", Model: "gpt-5-codex", Effort: "high"},
 				{Agent: "definitely-nonexistent-cli-xyz", Alias: "missing", Role: "Missing"},
 			},
 		},
 	}
 	m := NewWorkspaceManager(ManagerOptions{
-		Root:        root,
-		Config:      cfg,
-		InboxPath:   filepath.Join(root, "inbox", "test.jsonl"),
-		SkipTermPTY: true,
+		Root:      root,
+		Config:    cfg,
+		InboxPath: filepath.Join(root, "inbox", "test.jsonl"),
 	})
 	t.Cleanup(m.Close)
 
@@ -58,140 +64,11 @@ func TestGroupPresetsCreateAndPartialSkip(t *testing.T) {
 	if res.Group.Topic != "Preset topic" || res.Group.Policy.DispatchMode != group.DispatchModeIndependent || res.Group.Policy.MaxAgentHops != 2 {
 		t.Fatalf("unexpected group from preset: %+v", res.Group)
 	}
-	if len(res.Added) != 1 || res.Added[0].Alias != "lead" || res.Added[0].ModelOverride != "claude-sonnet-4-5" || res.Added[0].ReasoningEffort != "high" {
+	if len(res.Added) != 1 || res.Added[0].Alias != "lead" || res.Added[0].ModelOverride != "gpt-5-codex" || res.Added[0].ReasoningEffort != "high" {
 		t.Fatalf("unexpected added members: %+v", res.Added)
 	}
 	if len(res.Skipped) != 1 || res.Skipped[0].Alias != "missing" || res.Skipped[0].Error == "" {
 		t.Fatalf("unexpected skipped members: %+v", res.Skipped)
-	}
-}
-
-func TestUpdateGroupMemberHotEditAndRestart(t *testing.T) {
-	root := t.TempDir()
-	cfg := testNativeConfig("anthropic", "claude-sonnet-4-5")
-	cfg.NativeAgent.Providers["anthropic"] = config.LLMProviderConfig{
-		Kind:    "anthropic",
-		BaseURL: "https://example.com",
-		Models: []config.ModelConfig{
-			{ID: "claude-sonnet-4-5"},
-			{ID: "claude-opus-4-5"},
-		},
-	}
-	cfg.AgentSecrets = map[string]string{"anthropic": "test-key"}
-	m := NewWorkspaceManager(ManagerOptions{
-		Root:        root,
-		Config:      cfg,
-		InboxPath:   filepath.Join(root, "inbox", "test.jsonl"),
-		SkipTermPTY: true,
-	})
-	t.Cleanup(m.Close)
-
-	g, err := m.EnsureDefaultGroup()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
-		Group:            g.ID,
-		Alias:            "dodo",
-		AgentID:          config.NativeAgentID,
-		ProviderOverride: "anthropic",
-		ModelOverride:    "claude-sonnet-4-5",
-		ReasoningEffort:  "low",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	eng, err := m.GroupEngine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := eng.Store().SaveNativeSession(mem.ID, mem.PaneUID, "sess_preserve"); err != nil {
-		t.Fatal(err)
-	}
-
-	// Reject invalid effort.
-	badEffort := "warp-speed"
-	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
-		Group:           g.ID,
-		Member:          mem.ID,
-		ReasoningEffort: &badEffort,
-	}); err == nil {
-		t.Fatal("expected invalid effort error")
-	}
-
-	// Reject unavailable model.
-	badModel := "anthropic/does-not-exist"
-	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
-		Group:         g.ID,
-		Member:        mem.ID,
-		ModelOverride: &badModel,
-	}); err == nil {
-		t.Fatal("expected unavailable model error")
-	}
-
-	// Save-only edit while online keeps original pane UID and updates stored config.
-	newModel := "claude-opus-4-5"
-	newProv := "anthropic"
-	newEffort := "high"
-	newRole := "Lead Reviewer"
-	saved, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
-		Group:            g.ID,
-		Member:           mem.ID,
-		NewAlias:         "lead",
-		Role:             &newRole,
-		ProviderOverride: &newProv,
-		ModelOverride:    &newModel,
-		ReasoningEffort:  &newEffort,
-		Restart:          false,
-	})
-	if err != nil {
-		t.Fatalf("save-only UpdateGroupMember: %v", err)
-	}
-	if saved.ID != mem.ID || saved.PaneUID != mem.PaneUID || saved.ModelOverride != "claude-opus-4-5" || saved.ReasoningEffort != "high" {
-		t.Fatalf("unexpected saved member: %+v", saved)
-	}
-	memory, err := eng.Store().MemberMemory(mem.ID)
-	if err != nil || memory.NativeSession != "sess_preserve" {
-		t.Fatalf("memory lost after save-only edit: %+v err=%v", memory, err)
-	}
-
-	// Restart edit replaces the pane with the new model & effort while preserving member ID & memory.
-	restarted, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
-		Group:   g.ID,
-		Member:  saved.ID,
-		Restart: true,
-	})
-	if err != nil {
-		t.Fatalf("restart UpdateGroupMember: %v", err)
-	}
-	if restarted.ID != mem.ID || restarted.PaneUID == mem.PaneUID {
-		t.Fatalf("expected same member ID and new pane UID, before=%s/%s after=%s/%s", mem.ID, mem.PaneUID, restarted.ID, restarted.PaneUID)
-	}
-	if restarted.EffectiveModel != "claude-opus-4-5" || restarted.EffectiveEffort != "high" {
-		t.Fatalf("restarted pane missing updated config: %+v", restarted)
-	}
-	memory, err = eng.Store().MemberMemory(mem.ID)
-	if err != nil || memory.NativeSession != "sess_preserve" {
-		t.Fatalf("memory lost after restart: %+v err=%v", memory, err)
-	}
-
-	// Attached member refuses launch overrides.
-	ws := m.ActiveWorkspace()
-	att, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
-		Group:  g.ID,
-		Pane:   ws.ActivePane().UID,
-		Alias:  "attached",
-		Source: group.SourceAttached,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
-		Group:           g.ID,
-		Member:          att.ID,
-		ReasoningEffort: &newEffort,
-	}); err == nil || !strings.Contains(err.Error(), "attached") {
-		t.Fatalf("expected attached rejection, got %v", err)
 	}
 }
 
@@ -239,103 +116,6 @@ func TestArchiveGroupCancelsDispatchesAndUnarchives(t *testing.T) {
 	}
 }
 
-func TestUpdateGroupMemberRestartPreservesReasoningEffortOnSessionResume(t *testing.T) {
-	home := t.TempDir()
-	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "APPDATA"} {
-		t.Setenv(key, home)
-	}
-	root := t.TempDir()
-	cfg := testNativeConfig("anthropic", "claude-sonnet-4-5")
-	cfg.AgentSecrets = map[string]string{"anthropic": "test-key"}
-	cfg.NativeAgent.ReasoningEffort = "low"
-	m := NewWorkspaceManager(ManagerOptions{Root: root, Config: cfg, InboxPath: filepath.Join(root, "inbox", "test.jsonl"), SkipTermPTY: true})
-	t.Cleanup(m.Close)
-
-	g, err := m.EnsureDefaultGroup()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
-		Group:   g.ID,
-		Alias:   "alice",
-		AgentID: config.NativeAgentID,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agentFor := func(uid string) *AgentController {
-		t.Helper()
-		m.mu.RLock()
-		defer m.mu.RUnlock()
-		_, p, err := m.Kernel().resolveTargetRLocked(uid)
-		if err != nil || p == nil || p.Agent == nil {
-			t.Fatal("missing agent", err)
-		}
-		return p.Agent
-	}
-	old := agentFor(mem.PaneUID)
-	old.SetProviderFactory(func(_ string, _ config.LLMProviderConfig, _, _ string) (llm.Provider, error) {
-		return noopCoreProvider{}, nil
-	})
-	if err := old.Send("remember this session", nil); err != nil {
-		t.Fatal(err)
-	}
-	for end := time.Now().Add(5 * time.Second); old.Snapshot().TurnActive; {
-		if time.Now().After(end) {
-			t.Fatal("turn still running")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	origSess := old.SessionID()
-	if origSess == "" {
-		t.Fatalf("missing session id: %s", old.Snapshot().LastError)
-	}
-
-	newEffort := "high"
-	restarted, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
-		Group:           g.ID,
-		Member:          mem.ID,
-		ReasoningEffort: &newEffort,
-		Restart:         true,
-	})
-	if err != nil {
-		t.Fatalf("UpdateGroupMember restart: %v", err)
-	}
-	if !restarted.SessionResumed {
-		t.Fatalf("expected original session %s to be resumed", origSess)
-	}
-	if restarted.PrivilegeMode != "full" || agentFor(restarted.PaneUID).Snapshot().Mode != "bypass" {
-		t.Fatalf("expected restarted member in full/bypass mode, got privilege=%q mode=%q", restarted.PrivilegeMode, agentFor(restarted.PaneUID).Snapshot().Mode)
-	}
-	if got := restarted.EffectiveEffort; got != "high" {
-		t.Fatalf("expected restarted EffectiveEffort=high after session resume, got %q", got)
-	}
-	if got := agentFor(restarted.PaneUID).Summary().ReasoningEffort; got != "high" {
-		t.Fatalf("expected controller ReasoningEffort=high after session resume, got %q", got)
-	}
-
-	// ReopenGroupMember must also reapply the member's saved effort on session resume.
-	if err := m.ClosePane(m.WorkerPaneID(restarted.PaneUID)); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := m.Groups().ReopenGroupMember(t.Context(), g.ID, mem.ID, nil)
-	if err != nil {
-		t.Fatalf("ReopenGroupMember: %v", err)
-	}
-	if !reopened.SessionResumed {
-		t.Fatalf("expected session %s resumed on reopen", origSess)
-	}
-	if reopened.PrivilegeMode != "full" || agentFor(reopened.PaneUID).Snapshot().Mode != "bypass" {
-		t.Fatalf("expected reopened member in full/bypass mode, got privilege=%q mode=%q", reopened.PrivilegeMode, agentFor(reopened.PaneUID).Snapshot().Mode)
-	}
-	if got := reopened.EffectiveEffort; got != "high" {
-		t.Fatalf("expected reopened EffectiveEffort=high after session resume, got %q", got)
-	}
-	if got := agentFor(reopened.PaneUID).Summary().ReasoningEffort; got != "high" {
-		t.Fatalf("expected reopened controller ReasoningEffort=high after session resume, got %q", got)
-	}
-}
-
 func TestArchivedGroupRejectsMutationsAndEnsureDefaultSkipsArchived(t *testing.T) {
 	m, eng, g := groupFixture(t)
 	if _, err := m.ArchiveGroup(g.ID); err != nil {
@@ -365,46 +145,6 @@ func TestArchivedGroupRejectsMutationsAndEnsureDefaultSkipsArchived(t *testing.T
 	}
 	if next.Archived || next.ID == gen.ID {
 		t.Fatalf("expected active replacement default group, got %+v", next)
-	}
-}
-
-func TestUpdateGroupMemberRejectsMalformedModelSlash(t *testing.T) {
-	root := t.TempDir()
-	cfg := testNativeConfig("anthropic", "claude-sonnet-4-5")
-	cfg.AgentSecrets = map[string]string{"anthropic": "test-key"}
-	m := NewWorkspaceManager(ManagerOptions{
-		Root:        root,
-		Config:      cfg,
-		InboxPath:   filepath.Join(root, "inbox", "test.jsonl"),
-		SkipTermPTY: true,
-	})
-	t.Cleanup(m.Close)
-	eng, err := m.GroupEngine()
-	if err != nil {
-		t.Fatal(err)
-	}
-	g, err := eng.Store().CreateGroup("edit-slash", "", 1, group.DefaultPolicy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	mem, err := m.AddGroupMember(t.Context(), group.AddMemberRequest{
-		Group:            g.ID,
-		AgentID:          config.NativeAgentID,
-		Alias:            "dodo",
-		Source:           group.SourceSpawned,
-		ProviderOverride: "anthropic",
-		ModelOverride:    "claude-sonnet-4-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	bad := "anthropic/"
-	if _, err := m.Groups().UpdateGroupMember(t.Context(), group.UpdateMemberRequest{
-		Group:         g.ID,
-		Member:        mem.ID,
-		ModelOverride: &bad,
-	}); err == nil {
-		t.Fatal("expected trailing-slash model override to fail")
 	}
 }
 
@@ -460,17 +200,6 @@ func TestGroupHistoryPerMember(t *testing.T) {
 			if (err != nil) != deny {
 				t.Fatalf("%s history deny=%v err=%v", alias, deny, err)
 			}
-			var tool AgentHostTool
-			for _, tl := range m.Groups().groupTools(uid) {
-				if tl.Name() == "GroupRead" {
-					tool = tl
-					break
-				}
-			}
-			out := tool.Execute(t.Context(), nil, []byte(`{"group":"`+g.ID+`"}`))
-			if out.IsError != deny {
-				t.Fatalf("%s GroupRead deny=%v output=%s", alias, deny, out.Text)
-			}
 		}
 	}
 }
@@ -503,7 +232,6 @@ func TestDeleteGroupClosesOwnedPanesOnly(t *testing.T) {
 	}
 	ws2, onlyVis := m.CreateSharedWorkspace("owned-only-ws", PaneTerminal)
 	m.mu.Lock()
-	// ws2 starts with 1 initial pane; claim it for g2 and add a hidden g2 pane in the same tab.
 	onlyVis.OwnerGroupID = g2.ID
 	onlyHidden := m.newPaneWithOptsLocked(ws2, ws2.WorkspaceTab, PaneTerminal, terminalSpawnOpts{})
 	onlyHidden.OwnerGroupID = g2.ID

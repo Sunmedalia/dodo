@@ -234,7 +234,6 @@ type Model struct {
 	includeSup      bool
 	searchResults   []appport.GroupMessageSummary
 	modelCatalogs   map[string]appport.GroupMemberModelsResult
-	nativeModels    []string
 
 	hasMoreHistory bool
 	loadingEarlier bool

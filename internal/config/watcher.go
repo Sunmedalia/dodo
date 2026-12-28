@@ -229,11 +229,7 @@ func (w *ConfigWatcher) targetFilesLocked() []string {
 	}
 	if w.opts.GlobalPath != "" {
 		add(w.opts.GlobalPath)
-		add(AgentSecretsPath(w.opts.GlobalPath))
-		add(w.opts.GlobalPath + ".agent-secrets.dpapi")
-		if alt := ResolveReadableAgentSecretsPath(w.opts.GlobalPath); alt != "" {
-			add(alt)
-		}
+		add(BotSecretPath(w.opts.GlobalPath))
 	}
 	if w.opts.WorkspaceRoot != "" {
 		add(filepath.Join(w.opts.WorkspaceRoot, ".dodo", "config.jsonc"))
@@ -477,7 +473,6 @@ func (w *ConfigWatcher) run() {
 		w.mu.Unlock()
 		w.scheduleWatchSync()
 
-		InvalidateSecretStoreCache()
 		fresh, err := LoadWithOptions(opts)
 
 		w.mu.Lock()

@@ -90,7 +90,8 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 	prevAgents := cloneAgentsMap(c.Agents)
 	prevGroupPresets := cloneGroupPresetsMap(c.GroupPresets)
 	prevTheme := c.Theme
-	prevNative := CloneNativeAgentConfig(c.NativeAgent)
+	prevBot := c.Bot.Clone()
+	prevHooks := append([]AgentHookConfig(nil), c.Hooks...)
 	prevReview := c.AgentReview
 
 	if err := json.Unmarshal(filteredBytes, c); err != nil {
@@ -302,128 +303,29 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 		c.Agents = prevAgents
 	}
 
-	// NativeAgent deep merge (preserves global providers/mcpServers/fields when project overrides a subset).
-	if _, naRaw, ok := findKey(rawMap, "nativeAgent"); ok && len(naRaw) > 0 {
-		mergedNA := CloneNativeAgentConfig(prevNative)
-		mergedNA.Models = nil
-		if err := json.Unmarshal(naRaw, &mergedNA); err != nil {
-			return fmt.Errorf("nativeAgent: %w", err)
+	// Bot deep merge (preserves global bot fields when project overrides a subset in trusted repos).
+	if _, botRaw, ok := findKey(rawMap, "bot"); ok && len(botRaw) > 0 {
+		mergedBot := prevBot.Clone()
+		if err := json.Unmarshal(botRaw, &mergedBot); err != nil {
+			return fmt.Errorf("bot: %w", err)
 		}
-		var naPartial struct {
-			Providers  map[string]json.RawMessage `json:"providers"`
-			MCPServers map[string]json.RawMessage `json:"mcpServers"`
-			UI         json.RawMessage            `json:"ui"`
-			Skills     json.RawMessage            `json:"skills"`
-		}
-		if err := json.Unmarshal(naRaw, &naPartial); err != nil {
-			return fmt.Errorf("nativeAgent: %w", err)
-		}
-		// Providers: per-key merge onto previous layer only (no hardcoded default injection).
-		mergedProviders := make(map[string]LLMProviderConfig, len(prevNative.Providers)+len(naPartial.Providers))
-		for k, v := range prevNative.Providers {
-			v.Models = nil
-			mergedProviders[k] = CloneLLMProviderConfig(v)
-		}
-		for key, pRaw := range naPartial.Providers {
-			prov := mergedProviders[key]
-			if err := json.Unmarshal(pRaw, &prov); err != nil {
-				return fmt.Errorf("nativeAgent.providers.%s: %w", key, err)
-			}
-			if _, existing := prevNative.Providers[key]; !existing {
-				prov = decodeLegacyEndpoint(key, prov, pRaw, mergedNA.Models)
-			}
-			seen := map[string]bool{}
-			for _, m := range prov.Models {
-				if err := validateModelConfig(fmt.Sprintf("nativeAgent.providers.%s.models", key), m); err != nil {
-					return err
-				}
-				k := modelKey(key, m.ID)
-				if seen[k] {
-					return fmt.Errorf("nativeAgent.providers.%s: duplicate model %q", key, m.ID)
-				}
-				seen[k] = true
-			}
-			mergedProviders[key] = prov
-		}
-		if len(mergedProviders) > 0 {
-			mergedNA.Providers = mergedProviders
-		} else {
-			mergedNA.Providers = nil
-		}
-
-		// Fold legacy model declarations before applying the next layer.
-		if err := validateLegacyModels(&mergedNA); err != nil {
-			return err
-		}
-		if !isProject {
-			mergedNA.importLegacyDefault()
-		}
-		mergedNA.migrateModels()
-
-		// Merge only after migrating each layer independently. A project override
-		// replaces its existing slot; new IDs follow inherited models.
-		inherited := make(map[string][]ModelConfig, len(prevNative.Providers))
-		for id, p := range prevNative.Providers {
-			inherited[id] = p.Models
-		}
-		// A previously unresolved reference may now have a project provider.
-		var unresolved []ModelConfig
-		for _, m := range prevNative.Models {
-			id := m.Provider
-			if _, bound := mergedNA.Providers[id]; !bound {
-				unresolved = append(unresolved, m)
-				continue
-			}
-			m.Provider = ""
-			inherited[id] = append(inherited[id], m)
-		}
-		for id, models := range inherited {
-			p := mergedNA.Providers[id]
-			p.Models = mergeLayerModels(models, p.Models)
-			mergedNA.Providers[id] = p
-		}
-		mergedNA.Models = mergeLayerModels(unresolved, mergedNA.Models)
-
-		// MCPServers: project-level .dodo/config.json(c) mcpServers MUST stay
-		// workspace-scoped in c.ProjectMCPServers and NEVER merge into global
-		// c.NativeAgent.MCPServers (which would bypass WorkspaceScope env scrubbing
-		// and allow hijacking global BoundMCPSecret entries).
-		if isProject {
-			mergedNA.MCPServers = CloneMCPServersMap(prevNative.MCPServers)
-			if len(naPartial.MCPServers) > 0 {
-				projMCP := make(map[string]MCPServerConfig, len(naPartial.MCPServers))
-				for id, mRaw := range naPartial.MCPServers {
-					var srv MCPServerConfig
-					if err := json.Unmarshal(mRaw, &srv); err != nil {
-						return fmt.Errorf("nativeAgent.mcpServers.%s: %w", id, err)
-					}
-					projMCP[id] = srv
-				}
-				c.ProjectMCPServers = projMCP
-			}
-		}
-
-		// UI & Skills: merge onto prevNative so partial project UI overrides don't clear sibling fields.
-		if isProject {
-			ui := prevNative.UI
-			if len(naPartial.UI) > 0 {
-				if err := json.Unmarshal(naPartial.UI, &ui); err != nil {
-					return fmt.Errorf("nativeAgent.ui: %w", err)
-				}
-			}
-			mergedNA.UI = ui
-
-			sk := prevNative.Skills
-			if len(naPartial.Skills) > 0 {
-				if err := json.Unmarshal(naPartial.Skills, &sk); err != nil {
-					return fmt.Errorf("nativeAgent.skills: %w", err)
-				}
-			}
-			mergedNA.Skills = sk
-		}
-		c.NativeAgent = mergedNA
+		c.Bot = mergedBot
 	} else {
-		c.NativeAgent = prevNative
+		c.Bot = prevBot
+	}
+
+	// Hooks: preserve previous layer hooks unless overridden; also migrate legacy nativeAgent.hooks.
+	if _, _, hasTopHooks := findKey(rawMap, "hooks"); !hasTopHooks {
+		c.Hooks = prevHooks
+		if _, naRaw, hasNA := findKey(rawMap, "nativeAgent"); hasNA && len(naRaw) > 0 {
+			var legacy struct {
+				Hooks []AgentHookConfig `json:"hooks"`
+			}
+			if json.Unmarshal(naRaw, &legacy) == nil && len(legacy.Hooks) > 0 {
+				c.Hooks = legacy.Hooks
+				c.Sources["hooks"] = source
+			}
+		}
 	}
 	return nil
 }

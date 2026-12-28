@@ -50,11 +50,6 @@ type TerminalStreamBackend interface {
 	SubscribeTerminalStream(ctx context.Context, req appport.TerminalStreamRequest, onReady func() error, emit func(appport.TerminalFrame) error) error
 }
 
-// AgentStreamBackend streams incremental AgentStreamEvent updates.
-type AgentStreamBackend interface {
-	SubscribeAgentStream(ctx context.Context, target string, sinceRevision uint64, onReady func() error, emit func(appport.AgentStreamEvent) error) error
-}
-
 // SubscribeHandler translates daemon subscribe payloads and MuxEvent frames to SubscribeBackend.
 type SubscribeHandler struct {
 	backend SubscribeBackend
@@ -127,24 +122,6 @@ func (h *SubscribeHandler) HandleSubscribeRPC(ctx context.Context, payload json.
 			return emit(nil)
 		}, func(frame appport.TerminalFrame) error {
 			raw, mErr := json.Marshal(frame)
-			if mErr != nil {
-				return mErr
-			}
-			return emit(raw)
-		})
-		if err != nil {
-			return MapDomainError(err)
-		}
-		return nil
-	case daemon.SubscribeKindAgent:
-		ab, ok := h.backend.(AgentStreamBackend)
-		if !ok {
-			return InvalidControl("agent streaming unavailable")
-		}
-		err := ab.SubscribeAgentStream(ctx, req.Target, req.SinceRevision, func() error {
-			return emit(nil)
-		}, func(ev appport.AgentStreamEvent) error {
-			raw, mErr := json.Marshal(ev)
 			if mErr != nil {
 				return mErr
 			}

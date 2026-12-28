@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -70,14 +71,10 @@ func runConfigCLIWithEnv(args []string, env configCLIEnv) (int, error) {
 		return configCmdEffective(rest, env)
 	case "reload":
 		return configCmdReload(rest, env)
-	case "secret":
-		return configCmdSecret(rest, env)
-	case "mcp-secret":
-		return configCmdMCPSecret(rest, env)
-	case "secret-backend":
-		return configCmdSecretBackend(rest, env)
+	case "bot-key":
+		return configCmdBotKey(rest, env)
 	default:
-		return 1, fmt.Errorf("unknown config subcommand %q (expected path|schema|validate|effective|reload|secret|mcp-secret|secret-backend)", sub)
+		return 1, fmt.Errorf("unknown config subcommand %q (expected path|schema|validate|effective|reload|bot-key)", sub)
 	}
 }
 
@@ -85,14 +82,12 @@ func printConfigCLIUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: dodo config <command> [flags]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Commands:")
-	fmt.Fprintln(w, "  path            Show resolved global, project, and secrets file paths")
-	fmt.Fprintln(w, "  schema          Print or write JSON Schema (Draft 2020-12) for editor autocomplete")
-	fmt.Fprintln(w, "  validate        Parse and validate layered global + project config")
-	fmt.Fprintln(w, "  effective       Show merged effective config (redacted secrets) and layer sources")
-	fmt.Fprintln(w, "  reload          Notify running daemons to reload config from disk")
-	fmt.Fprintln(w, "  secret          Manage provider API keys (list|set|delete)")
-	fmt.Fprintln(w, "  mcp-secret      Manage SHA-256 target-bound MCP secrets (list|set|rebind|delete)")
-	fmt.Fprintln(w, "  secret-backend  Inspect, switch, or migrate secret backend (status|set|migrate)")
+	fmt.Fprintln(w, "  path       Show resolved global, project, and Bot secret file paths")
+	fmt.Fprintln(w, "  schema     Print or write JSON Schema (Draft 2020-12) for editor autocomplete")
+	fmt.Fprintln(w, "  validate   Parse and validate layered global + project config")
+	fmt.Fprintln(w, "  effective  Show merged effective config (redacted secrets) and layer sources")
+	fmt.Fprintln(w, "  reload     Notify running daemons to reload config from disk")
+	fmt.Fprintln(w, "  bot-key    Manage the Dodo Operator Bot API key (set|status|delete)")
 }
 
 func resolveConfigCLIFiles(cfgFlag, wsFlag, cwd string) (cfgPath, wsRoot string) {
@@ -121,27 +116,27 @@ func configCmdPath(args []string, env configCLIEnv) (int, error) {
 	}
 	cfgPath, wsRoot := resolveConfigCLIFiles(*cfgFlag, *wsFlag, env.CWD)
 	projPath := config.ProjectConfigPath(wsRoot)
-	secPath := config.ResolveReadableAgentSecretsPath(cfgPath)
+	secPath := config.BotSecretPath(cfgPath)
 	schemaPath := config.DefaultSchemaPath(cfgPath)
 	if *asJSON {
 		out := map[string]string{
-			"global":  cfgPath,
-			"project": projPath,
-			"secrets": secPath,
-			"schema":  schemaPath,
+			"global":    cfgPath,
+			"project":   projPath,
+			"botSecret": secPath,
+			"schema":    schemaPath,
 		}
 		b, _ := config.MarshalJSONClean(out)
 		fmt.Fprintln(env.Stdout, string(b))
 		return 0, nil
 	}
-	fmt.Fprintf(env.Stdout, "Global:  %s\n", cfgPath)
+	fmt.Fprintf(env.Stdout, "Global:     %s\n", cfgPath)
 	if projPath != "" {
-		fmt.Fprintf(env.Stdout, "Project: %s\n", projPath)
+		fmt.Fprintf(env.Stdout, "Project:    %s\n", projPath)
 	} else {
-		fmt.Fprintf(env.Stdout, "Project: (none in %s)\n", filepath.Join(wsRoot, ".dodo"))
+		fmt.Fprintf(env.Stdout, "Project:    (none in %s)\n", filepath.Join(wsRoot, ".dodo"))
 	}
-	fmt.Fprintf(env.Stdout, "Secrets: %s\n", secPath)
-	fmt.Fprintf(env.Stdout, "Schema:  %s\n", schemaPath)
+	fmt.Fprintf(env.Stdout, "Bot Secret: %s\n", secPath)
+	fmt.Fprintf(env.Stdout, "Schema:     %s\n", schemaPath)
 	return 0, nil
 }
 
@@ -266,14 +261,13 @@ func configCmdEffective(args []string, env configCLIEnv) (int, error) {
 	}
 	fmt.Fprintf(env.Stdout, "Theme:   %s [%s]\n", cfg.Theme.Name, sourceLabel(cfg.Sources, "theme.name"))
 	fmt.Fprintf(env.Stdout, "Client:  %s [%s]\n", cfg.EffectiveClientMode(), sourceLabel(cfg.Sources, "clientMode"))
-	pid, _, model := config.ResolveActiveNativeProvider(cfg.NativeAgent, cfg.AgentSecrets)
-	modelDisplay := "(not configured)"
-	if pid != "" && model != "" {
-		modelDisplay = pid + " / " + model
+	storedKey, _ := config.LoadBotAPIKey(cfg.FilePath)
+	_, keySrc := config.ResolveBotAPIKey(cfg.Bot, storedKey)
+	botDisplay := "(not configured)"
+	if strings.TrimSpace(cfg.Bot.Model) != "" {
+		botDisplay = fmt.Sprintf("%s / %s (key=%s)", cfg.Bot.EffectiveKind(), cfg.Bot.Model, fallbackStr(keySrc, "missing"))
 	}
-	fmt.Fprintf(env.Stdout, "Model:   %s [%s]\n", modelDisplay, sourceLabel(cfg.Sources, "nativeAgent.defaultModel"))
-	fmt.Fprintf(env.Stdout, "Mode:    %s [%s]\n", cfg.NativeAgent.EffectiveMode(), sourceLabel(cfg.Sources, "nativeAgent.defaultMode"))
-	fmt.Fprintf(env.Stdout, "Backend: %s\n", fallbackStr(cfg.SecretBackend, "file"))
+	fmt.Fprintf(env.Stdout, "Bot:     %s [%s]\n", botDisplay, sourceLabel(cfg.Sources, "bot.model"))
 	if len(cfg.LoadWarnings) > 0 {
 		fmt.Fprintln(env.Stdout, "\nWarnings:")
 		for _, w := range cfg.LoadWarnings {
@@ -281,6 +275,109 @@ func configCmdEffective(args []string, env configCLIEnv) (int, error) {
 		}
 	}
 	return 0, nil
+}
+
+func configCmdBotKey(args []string, env configCLIEnv) (int, error) {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprintln(env.Stdout, "Usage: dodo config bot-key <set|status|delete> [--config <path>] [--json]")
+		return 0, nil
+	}
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	rest := args[1:]
+
+	fs := flag.NewFlagSet("config bot-key "+sub, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	cfgFlag := fs.String("config", "", "global config file")
+	asJSON := fs.Bool("json", false, "output JSON")
+	posArgs, err := parseInterspersedFlags(fs, rest)
+	if err != nil {
+		return 1, err
+	}
+	cfgPath, wsRoot := resolveConfigCLIFiles(*cfgFlag, "", env.CWD)
+
+	switch sub {
+	case "status":
+		cfg, _ := config.LoadWithOptions(config.LoadOptions{GlobalPath: cfgPath, WorkspaceRoot: wsRoot})
+		stored, loadErr := config.LoadBotAPIKey(cfgPath)
+		resolved, src := config.ResolveBotAPIKey(cfg.Bot, stored)
+		secPath, permOK := config.CheckBotSecretPermissions(cfgPath)
+		if *asJSON {
+			payload := map[string]any{
+				"configured":     strings.TrimSpace(resolved) != "" || src == "local",
+				"hasKey":         strings.TrimSpace(resolved) != "",
+				"source":         src,
+				"secretPath":     secPath,
+				"permissionsOk":  permOK,
+				"kind":           cfg.Bot.EffectiveKind(),
+				"model":          cfg.Bot.Model,
+				"apiKeyEnv":      cfg.Bot.APIKeyEnv,
+				"defaultEnvHint": config.DefaultBotAPIKeyEnv(cfg.Bot.EffectiveKind()),
+			}
+			if loadErr != nil {
+				payload["error"] = loadErr.Error()
+			}
+			b, _ := config.MarshalJSONClean(payload)
+			fmt.Fprintln(env.Stdout, string(b))
+			return 0, nil
+		}
+		fmt.Fprintf(env.Stdout, "Secret File: %s (modeOk=%v)\n", secPath, permOK)
+		fmt.Fprintf(env.Stdout, "Key Source:  %s\n", fallbackStr(src, "missing"))
+		fmt.Fprintf(env.Stdout, "Bot Model:   %s (%s)\n", fallbackStr(cfg.Bot.Model, "(unset)"), cfg.Bot.EffectiveKind())
+		if loadErr != nil {
+			fmt.Fprintf(env.Stdout, "Warning:     %v\n", loadErr)
+		}
+		return 0, nil
+
+	case "set":
+		var key string
+		if len(posArgs) > 0 {
+			key = strings.TrimSpace(posArgs[0])
+		} else {
+			reader := bufio.NewReader(env.Stdin)
+			line, rErr := reader.ReadString('\n')
+			if rErr != nil && rErr != io.EOF {
+				return 1, rErr
+			}
+			key = strings.TrimSpace(line)
+		}
+		if key == "" {
+			return 1, fmt.Errorf("API key is required (pass as argument or pipe via stdin)")
+		}
+		if err := config.SaveBotAPIKey(cfgPath, key); err != nil {
+			return 1, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		env.client().NotifyConfigChanged(ctx, cfgPath, "")
+		if *asJSON {
+			b, _ := config.MarshalJSONClean(map[string]any{
+				"ok":         true,
+				"secretPath": config.BotSecretPath(cfgPath),
+			})
+			fmt.Fprintln(env.Stdout, string(b))
+			return 0, nil
+		}
+		fmt.Fprintf(env.Stdout, "Saved Dodo Bot API key to %s (0600)\n", config.BotSecretPath(cfgPath))
+		return 0, nil
+
+	case "delete", "rm", "clear":
+		if err := config.DeleteBotAPIKey(cfgPath); err != nil {
+			return 1, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		env.client().NotifyConfigChanged(ctx, cfgPath, "")
+		if *asJSON {
+			b, _ := config.MarshalJSONClean(map[string]any{"ok": true})
+			fmt.Fprintln(env.Stdout, string(b))
+			return 0, nil
+		}
+		fmt.Fprintf(env.Stdout, "Deleted Dodo Bot API key from %s\n", config.BotSecretPath(cfgPath))
+		return 0, nil
+
+	default:
+		return 1, fmt.Errorf("unknown bot-key action %q (expected set|status|delete)", sub)
+	}
 }
 
 func sourceLabel(sources map[string]config.ConfigSource, key string) string {

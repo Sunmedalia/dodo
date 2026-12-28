@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -20,11 +22,15 @@ func TestGroupCLIWake(t *testing.T) {
 		t.Skip("daemon unsupported on this platform")
 	}
 	dir := t.TempDir()
+	fakeCodex := filepath.Join(dir, "fake-codex")
+	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\nsleep 30\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	cfg := config.Default()
+	cfg.Tools = map[string]string{"codex": fakeCodex}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:        dir,
-		Config:      cfg,
-		SkipTermPTY: true,
+		Root:   dir,
+		Config: cfg,
 	})
 	defer mgr.Close()
 
@@ -49,7 +55,7 @@ func TestGroupCLIWake(t *testing.T) {
 	if _, err := eng.Store().AddMember(group.Member{
 		GroupID:       g.ID,
 		Alias:         "helper",
-		AgentID:       config.NativeAgentID,
+		AgentID:       "codex",
 		Source:        group.SourceSpawned,
 		ManagedHidden: true,
 	}, false); err != nil {
@@ -106,11 +112,15 @@ func TestGroupCLIHide(t *testing.T) {
 		t.Skip("daemon unsupported on this platform")
 	}
 	dir := t.TempDir()
+	fakeCodex := filepath.Join(dir, "fake-codex")
+	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\nsleep 30\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	cfg := config.Default()
+	cfg.Tools = map[string]string{"codex": fakeCodex}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:        dir,
-		Config:      cfg,
-		SkipTermPTY: true,
+		Root:   dir,
+		Config: cfg,
 	})
 	defer mgr.Close()
 
@@ -134,7 +144,7 @@ func TestGroupCLIHide(t *testing.T) {
 	}
 	visible := false
 	if _, err := mgr.AddGroupMember(context.Background(), group.AddMemberRequest{
-		Group: g.ID, AgentID: config.NativeAgentID, Alias: "vis", Source: group.SourceSpawned, ManagedHidden: &visible,
+		Group: g.ID, AgentID: "codex", Alias: "vis", Source: group.SourceSpawned, ManagedHidden: &visible,
 	}); err != nil {
 		t.Fatal(err)
 	}

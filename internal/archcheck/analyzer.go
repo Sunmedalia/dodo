@@ -127,6 +127,12 @@ func CheckModule(root string) ([]Violation, error) {
 	}
 	all = append(all, tuiRetiredVs...)
 
+	nativeRetiredVs, err := checkNativeAgentRetired(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, nativeRetiredVs...)
+
 	coreDaemonVs, err := checkCoreDaemonImportAllowlist(absRoot)
 	if err != nil {
 		return nil, err

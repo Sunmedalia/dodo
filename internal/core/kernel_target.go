@@ -73,11 +73,10 @@ type ResolvedWorkspace struct {
 	Tabs          []KernelTabInfo
 }
 
-// KernelIOPane pairs a ResolvedPane with its thread-safe live I/O controllers
+// KernelIOPane pairs a ResolvedPane with its thread-safe live terminal.Session
 // and pre-operation event sequence captured atomically under a single RLock.
 type KernelIOPane struct {
 	Pane        ResolvedPane
-	Agent       *AgentController
 	Session     *terminal.Session
 	PreEventSeq uint64
 }
@@ -217,7 +216,6 @@ func (k *Kernel) ResolvePaneForIO(target string) (KernelIOPane, error) {
 		return KernelIOPane{}, err
 	}
 	rp := k.resolvedPaneRLocked(ws, p)
-	ag := p.Agent
 	var sess *terminal.Session
 	if p.Kind == PaneTerminal {
 		sess = p.ActiveTerminal().ActiveSession()
@@ -225,7 +223,6 @@ func (k *Kernel) ResolvePaneForIO(target string) (KernelIOPane, error) {
 	k.m.mu.RUnlock()
 	return KernelIOPane{
 		Pane:        rp,
-		Agent:       ag,
 		Session:     sess,
 		PreEventSeq: k.CurrentEventSeq(),
 	}, nil
@@ -497,15 +494,6 @@ func paneEffectiveCWDRLocked(ws *Workspace, p *Pane) string {
 func kernelPaneBusyRLocked(p *Pane) (bool, string) {
 	if p == nil {
 		return false, ""
-	}
-	if p.Agent != nil {
-		snap := p.Agent.Summary()
-		if snap.TurnActive {
-			return true, fmt.Sprintf("agent pane p%d has an active turn (use -f/--force to close)", p.ID)
-		}
-		if len(snap.Permissions) > 0 {
-			return true, fmt.Sprintf("agent pane p%d has %d pending permission(s) (use -f/--force to close)", p.ID, len(snap.Permissions))
-		}
 	}
 	if p.Kind == PaneTerminal {
 		ext := p.ExternalAgentStatus()

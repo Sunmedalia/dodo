@@ -1,0 +1,403 @@
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"dodo/internal/appport"
+	"dodo/internal/config"
+	"dodo/internal/llm"
+)
+
+type scriptProvider struct {
+	mu       sync.Mutex
+	reqs     []llm.StreamRequest
+	handlers []func(ctx context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error)
+}
+
+func (p *scriptProvider) ID() string   { return "mock" }
+func (p *scriptProvider) Kind() string { return "openai-chat" }
+func (p *scriptProvider) Capabilities() llm.ProviderCapabilities {
+	return llm.ProviderCapabilities{SupportsTools: true}
+}
+
+func (p *scriptProvider) Stream(ctx context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+	p.mu.Lock()
+	idx := len(p.reqs)
+	p.reqs = append(p.reqs, req)
+	var fn func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error)
+	if idx < len(p.handlers) {
+		fn = p.handlers[idx]
+	}
+	p.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req, emit)
+	}
+	emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "done"})
+	return llm.Usage{}, "end_turn", nil
+}
+
+type fakeOps struct {
+	mu          sync.Mutex
+	killedWS    []string
+	splitReqs   []appport.SplitRequest
+	startedWrks []appport.StartWorkerRequest
+	groupPosts  []appport.GroupPostRequest
+}
+
+func (f *fakeOps) ListWorkspaces(context.Context) (appport.WorkspaceSnapshot, error) {
+	return appport.WorkspaceSnapshot{
+		ActiveWorkspaceID: 1,
+		Workspaces: []appport.WorkspaceInfo{{
+			ID: 1, Ref: "w1", Title: "main", Root: "/repo", Branch: "main", Active: true,
+		}},
+		Panes: []appport.PaneInfo{{
+			WorkspaceID: 1, PaneID: 1, Ref: "w1:t1:p1", UID: "pn_1", Kind: "terminal", Title: "zsh", Focused: true, State: "idle",
+		}},
+	}, nil
+}
+func (f *fakeOps) NewWorkspace(_ context.Context, title, worktree, _ string, _ bool) (appport.WorkspaceInfo, error) {
+	return appport.WorkspaceInfo{ID: 2, Ref: "w2", Title: title, Branch: worktree, IsWorktree: worktree != ""}, nil
+}
+func (f *fakeOps) KillWorkspace(_ context.Context, target string, _, _ bool) error {
+	f.mu.Lock()
+	f.killedWS = append(f.killedWS, target)
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeOps) NewTab(_ context.Context, req appport.NewTabRequest) (appport.NewTabResult, error) {
+	return appport.NewTabResult{
+		Tab:  appport.TabInfo{ID: 2, Title: req.Title},
+		Pane: appport.PaneInfo{PaneID: 2, Ref: "w1:t2:p2", UID: "pn_2", Kind: req.Kind},
+	}, nil
+}
+func (f *fakeOps) SplitPane(_ context.Context, req appport.SplitRequest) (appport.PaneInfo, error) {
+	f.mu.Lock()
+	f.splitReqs = append(f.splitReqs, req)
+	f.mu.Unlock()
+	return appport.PaneInfo{PaneID: 2, Ref: "w1:t1:p2", UID: "pn_2", Kind: req.Kind, ExternalAgent: req.Agent}, nil
+}
+func (f *fakeOps) ClosePane(context.Context, string, bool) error { return nil }
+func (f *fakeOps) FocusPane(context.Context, string) error       { return nil }
+func (f *fakeOps) HidePane(context.Context, string) error        { return nil }
+func (f *fakeOps) ShowPane(context.Context, string) error        { return nil }
+func (f *fakeOps) SendKeys(context.Context, appport.TerminalSendRequest) error {
+	return nil
+}
+func (f *fakeOps) CapturePane(context.Context, string, int) (appport.TerminalCapture, error) {
+	return appport.TerminalCapture{PaneID: 1, Text: "$ ok\n"}, nil
+}
+func (f *fakeOps) WaitPane(context.Context, WaitPaneRequest) (WaitPaneResult, error) {
+	return WaitPaneResult{Matched: true, Reason: "idle"}, nil
+}
+func (f *fakeOps) ListScripts(context.Context, string) (appport.ScriptsListResult, error) {
+	return appport.ScriptsListResult{Scripts: []appport.ScriptInfo{{Name: "test", Cmd: "go test ./..."}}}, nil
+}
+func (f *fakeOps) RunScript(_ context.Context, req appport.RunScriptRequest) (appport.RunScriptResult, error) {
+	return appport.RunScriptResult{OK: true, Script: appport.ScriptInfo{Name: req.Name}}, nil
+}
+func (f *fakeOps) ListRuns(context.Context) ([]appport.RunSummary, error) { return nil, nil }
+func (f *fakeOps) CreateRun(context.Context, string) (string, error)      { return "run_1", nil }
+func (f *fakeOps) CreateTask(_ context.Context, req appport.CreateTaskRequest) (appport.RunActionResult, error) {
+	return appport.RunActionResult{RunID: req.RunID, TaskID: "tsk_1"}, nil
+}
+func (f *fakeOps) StartWorker(_ context.Context, req appport.StartWorkerRequest) (appport.RunActionResult, error) {
+	f.mu.Lock()
+	f.startedWrks = append(f.startedWrks, req)
+	f.mu.Unlock()
+	return appport.RunActionResult{RunID: "run_1", TaskID: "tsk_1", WorkerID: "wrk_1"}, nil
+}
+func (f *fakeOps) StopWorker(context.Context, string) error { return nil }
+func (f *fakeOps) RetryTask(context.Context, string, string, string) error {
+	return nil
+}
+func (f *fakeOps) DiffRun(context.Context, string) (appport.RunActionResult, error) {
+	return appport.RunActionResult{TreeHash: "th_1", Output: "diff"}, nil
+}
+func (f *fakeOps) IntegrateRun(context.Context, string, string) (appport.RunActionResult, error) {
+	return appport.RunActionResult{Output: "/wt"}, nil
+}
+func (f *fakeOps) ResolveGate(context.Context, string, string) error { return nil }
+func (f *fakeOps) ListWorkflows(context.Context) ([]WorkflowSummary, error) {
+	return []WorkflowSummary{{Name: "review"}}, nil
+}
+func (f *fakeOps) RunWorkflow(context.Context, string, map[string]string) (appport.RunActionResult, error) {
+	return appport.RunActionResult{RunID: "run_wf"}, nil
+}
+func (f *fakeOps) ListGroups(context.Context, bool) (appport.GroupListResult, error) {
+	return appport.GroupListResult{Groups: []appport.GroupSummary{{ID: "grp_1", Name: "general"}}}, nil
+}
+func (f *fakeOps) GetGroup(context.Context, string, int) (appport.GroupDetailResult, error) {
+	return appport.GroupDetailResult{Group: appport.GroupSummary{ID: "grp_1", Name: "general"}}, nil
+}
+func (f *fakeOps) CreateGroup(_ context.Context, req appport.GroupCreateRequest) (appport.GroupSummary, error) {
+	return appport.GroupSummary{ID: "grp_2", Name: req.Name}, nil
+}
+func (f *fakeOps) ListGroupCandidates(context.Context, string) ([]appport.GroupCandidate, error) {
+	return nil, nil
+}
+func (f *fakeOps) AddGroupMember(_ context.Context, req appport.GroupAddMemberRequest) (appport.GroupMemberSummary, error) {
+	return appport.GroupMemberSummary{ID: "m1", Alias: req.Alias, AgentID: req.AgentID}, nil
+}
+func (f *fakeOps) RemoveGroupMember(_ context.Context, req appport.GroupRemoveMemberRequest) (appport.GroupMemberSummary, error) {
+	return appport.GroupMemberSummary{Alias: req.Alias}, nil
+}
+func (f *fakeOps) PostGroupMessage(_ context.Context, req appport.GroupPostRequest) (appport.GroupPostResult, error) {
+	f.mu.Lock()
+	f.groupPosts = append(f.groupPosts, req)
+	f.mu.Unlock()
+	return appport.GroupPostResult{Message: &appport.GroupMessageSummary{Code: "gmsg_1", Body: req.Body}}, nil
+}
+func (f *fakeOps) GroupCritique(context.Context, string, string, []string, string) (appport.GroupPostResult, error) {
+	return appport.GroupPostResult{}, nil
+}
+func (f *fakeOps) GroupCouncil(context.Context, string, string, []string, string) (appport.GroupPostResult, error) {
+	return appport.GroupPostResult{}, nil
+}
+func (f *fakeOps) GroupSummarize(context.Context, string, string, string) (appport.GroupPostResult, error) {
+	return appport.GroupPostResult{}, nil
+}
+func (f *fakeOps) GroupDecision(context.Context, string, string, string) (appport.GroupPostResult, error) {
+	return appport.GroupPostResult{}, nil
+}
+func (f *fakeOps) StopGroup(context.Context, string) (int, error) { return 0, nil }
+func (f *fakeOps) ListInbox(context.Context, appport.InboxListRequest) (appport.InboxListResult, error) {
+	return appport.InboxListResult{}, nil
+}
+func (f *fakeOps) SendInbox(context.Context, appport.InboxSendRequest) (appport.InboxMessageResult, error) {
+	return appport.InboxMessageResult{}, nil
+}
+func (f *fakeOps) AckInbox(context.Context, appport.InboxAckRequest) (appport.InboxMutationResult, error) {
+	return appport.InboxMutationResult{}, nil
+}
+func (f *fakeOps) GitStatus(context.Context, string) (appport.GitStatusResult, error) {
+	return appport.GitStatusResult{Branch: "main"}, nil
+}
+func (f *fakeOps) GitDiff(context.Context, string, string, bool) (appport.GitDiffResult, error) {
+	return appport.GitDiffResult{Path: "a.go", Diff: "+ok"}, nil
+}
+func (f *fakeOps) WorkspacePS(context.Context, bool) (appport.WorkspacePSResult, error) {
+	return appport.WorkspacePSResult{}, nil
+}
+func (f *fakeOps) ListPorts(context.Context, string) (appport.PortsListResult, error) {
+	return appport.PortsListResult{}, nil
+}
+func (f *fakeOps) Diagnostics(context.Context) (appport.DiagnosticsSummary, error) {
+	return appport.DiagnosticsSummary{Workspaces: 1}, nil
+}
+func (f *fakeOps) ListExternalAgents(context.Context) ([]appport.EcosystemExternalHarnessInfo, error) {
+	return []appport.EcosystemExternalHarnessInfo{{ID: "claude", Name: "Claude Code", Detected: true}}, nil
+}
+
+func testBotCfg() config.BotConfig {
+	cfg := config.DefaultBotConfig()
+	cfg.Model = "gpt-4o-mini"
+	return cfg
+}
+
+func TestBotMultiStepToolLoopAndStreaming(t *testing.T) {
+	ops := &fakeOps{}
+	prov := &scriptProvider{
+		handlers: []func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+			func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				// Ensure no coding/file-edit tools exist.
+				for _, tl := range req.Tools {
+					if tl.Name == "Edit" || tl.Name == "Write" || tl.Name == "Bash" {
+						t.Fatalf("unexpected non-dodo coding tool exposed: %s", tl.Name)
+					}
+				}
+				emit(llm.StreamEvent{
+					Kind:       llm.EventToolCallDone,
+					ToolCallID: "c1",
+					ToolName:   "dodo_split_pane",
+					Args:       json.RawMessage(`{"direction":"right","kind":"terminal","agent":"claude"}`),
+				})
+				return llm.Usage{}, "tool_use", nil
+			},
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "Opened Claude Code in "})
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "w1:t1:p2."})
+				return llm.Usage{}, "end_turn", nil
+			},
+		},
+	}
+
+	var evMu sync.Mutex
+	var events []Event
+	sess := NewSession(Options{
+		Ops: ops,
+		ConfigProvider: func() (config.BotConfig, string) {
+			return testBotCfg(), "sk-test-key"
+		},
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return prov, nil },
+		OnEvent: func(ev Event) {
+			evMu.Lock()
+			events = append(events, ev)
+			evMu.Unlock()
+		},
+	})
+	defer sess.Close()
+
+	res, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "右侧分屏启动 claude"})
+	if err != nil || !res.OK || !res.Busy {
+		t.Fatalf("Send failed: res=%+v err=%v", res, err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := sess.Snapshot()
+	if snap.Busy || len(snap.Messages) != 2 {
+		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+	assist := snap.Messages[1]
+	if assist.Text != "Opened Claude Code in w1:t1:p2." || !assist.Finished {
+		t.Fatalf("unexpected assistant message: %+v", assist)
+	}
+	if len(assist.Tools) != 1 || assist.Tools[0].Name != "dodo_split_pane" || assist.Tools[0].Status != "done" {
+		t.Fatalf("unexpected tool calls: %+v", assist.Tools)
+	}
+	if len(ops.splitReqs) != 1 || ops.splitReqs[0].Agent != "claude" {
+		t.Fatalf("expected split request for claude, got %+v", ops.splitReqs)
+	}
+}
+
+func TestBotDestructiveConfirmationAllowAndDeny(t *testing.T) {
+	for _, allow := range []bool{true, false} {
+		name := "deny"
+		if allow {
+			name = "allow"
+		}
+		t.Run(name, func(t *testing.T) {
+			ops := &fakeOps{}
+			prov := &scriptProvider{
+				handlers: []func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+					func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+						emit(llm.StreamEvent{
+							Kind:       llm.EventToolCallDone,
+							ToolCallID: "c_kill",
+							ToolName:   "dodo_kill_workspace",
+							Args:       json.RawMessage(`{"target":"w2","removeWorktree":true}`),
+						})
+						return llm.Usage{}, "tool_use", nil
+					},
+					func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+						emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "handled"})
+						return llm.Usage{}, "end_turn", nil
+					},
+				},
+			}
+			confirmCh := make(chan string, 1)
+			sess := NewSession(Options{
+				Ops:            ops,
+				ConfigProvider: func() (config.BotConfig, string) { return testBotCfg(), "sk-test" },
+				ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) {
+					return prov, nil
+				},
+				OnEvent: func(ev Event) {
+					if ev.Type == "bot.confirm" && ev.Confirm != nil {
+						confirmCh <- ev.Confirm.ID
+					}
+				},
+			})
+			defer sess.Close()
+
+			if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "kill w2"}); err != nil {
+				t.Fatal(err)
+			}
+			var cfID string
+			select {
+			case cfID = <-confirmCh:
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for bot.confirm event")
+			}
+			if _, err := sess.Confirm(appport.BotConfirmRequest{ConfirmID: cfID, Allow: allow}); err != nil {
+				t.Fatalf("Confirm: %v", err)
+			}
+			if err := sess.WaitIdle(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if allow {
+				if len(ops.killedWS) != 1 || ops.killedWS[0] != "w2" {
+					t.Fatalf("expected w2 killed when allowed, got %v", ops.killedWS)
+				}
+			} else {
+				if len(ops.killedWS) != 0 {
+					t.Fatalf("expected w2 NOT killed when denied, got %v", ops.killedWS)
+				}
+				snap := sess.Snapshot()
+				if snap.Messages[1].Tools[0].Status != "denied" {
+					t.Fatalf("expected denied tool status, got %+v", snap.Messages[1].Tools[0])
+				}
+			}
+		})
+	}
+}
+
+func TestBotReadOnlyModeBlocksMutations(t *testing.T) {
+	ops := &fakeOps{}
+	prov := &scriptProvider{
+		handlers: []func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+			func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				for _, tl := range req.Tools {
+					if tl.Name == "dodo_kill_workspace" || tl.Name == "dodo_split_pane" || tl.Name == "dodo_group_send" {
+						t.Fatalf("mutating tool %s leaked in read-only mode", tl.Name)
+					}
+				}
+				// Even if model hallucinates a mutating tool call, execution must deny it.
+				emit(llm.StreamEvent{
+					Kind:       llm.EventToolCallDone,
+					ToolCallID: "c_mut",
+					ToolName:   "dodo_kill_workspace",
+					Args:       json.RawMessage(`{"target":"w2"}`),
+				})
+				return llm.Usage{}, "tool_use", nil
+			},
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "read-only respected"})
+				return llm.Usage{}, "end_turn", nil
+			},
+		},
+	}
+
+	sess := NewSession(Options{
+		Ops:             ops,
+		ConfigProvider:  func() (config.BotConfig, string) { return testBotCfg(), "sk-test" },
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return prov, nil },
+	})
+	defer sess.Close()
+
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "status", ReadOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(ops.killedWS) != 0 {
+		t.Fatalf("read-only mode executed destructive op: %v", ops.killedWS)
+	}
+	snap := sess.Snapshot()
+	if snap.Messages[1].Tools[0].Status != "denied" || !strings.Contains(snap.Messages[1].Tools[0].Result, "read-only") {
+		t.Fatalf("expected denied read-only tool result, got %+v", snap.Messages[1].Tools[0])
+	}
+}
+
+func TestBotUnconfiguredValidationAndClear(t *testing.T) {
+	sess := NewSession(Options{
+		Ops: &fakeOps{},
+		ConfigProvider: func() (config.BotConfig, string) {
+			return config.DefaultBotConfig(), ""
+		},
+	})
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "hello"}); !appport.IsCode(err, appport.CodeUnavailable) {
+		t.Fatalf("expected CodeUnavailable when model unset, got %v", err)
+	}
+	cleared := sess.Clear()
+	if !cleared.OK || len(cleared.Snapshot.Messages) != 0 {
+		t.Fatalf("unexpected Clear result: %+v", cleared)
+	}
+}

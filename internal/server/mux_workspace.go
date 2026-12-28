@@ -42,18 +42,13 @@ func (d *ControlDispatcher) NewWorkspaceDomain(ctx context.Context, req muxrpc.N
 	if err := d.requireReady(); err != nil {
 		return muxrpc.WorkspaceInfo{}, err
 	}
-	kind := core.PaneAgent
+	kind := core.PaneTerminal
 	if req.Kind != "" {
 		k, ok := core.NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
 		if !ok {
 			return muxrpc.WorkspaceInfo{}, invalidControl("unknown pane kind " + req.Kind)
 		}
 		kind = k
-	}
-	if req.AgentID != "" {
-		if !config.SelectsNativeAgent(d.k.Config().Agents, req.AgentID) {
-			return muxrpc.WorkspaceInfo{}, invalidControl("external ACP agents are disabled; built-in dodo agent is active")
-		}
 	}
 	var ws *core.Workspace
 	var err error
@@ -73,13 +68,6 @@ func (d *ControlDispatcher) NewWorkspaceDomain(ctx context.Context, req muxrpc.N
 		}
 	} else {
 		ws, _ = d.m.CreateSharedWorkspace(req.Title, kind)
-	}
-	if req.AgentID != "" {
-		if ag, ok := d.k.WorkspacePrimaryAgent(ws.ID); ok && ag != nil {
-			if err := ag.SwitchAgent(req.AgentID); err != nil {
-				return muxrpc.WorkspaceInfo{}, invalidControl(err.Error())
-			}
-		}
 	}
 	wi, err := d.k.SnapshotWorkspaceByID(ws.ID)
 	if err != nil {
@@ -109,10 +97,7 @@ func (d *ControlDispatcher) NewTabDomain(req muxrpc.NewTabRequest) (muxrpc.NewTa
 	if err := d.requireReady(); err != nil {
 		return muxrpc.NewTabResult{}, err
 	}
-	kind := core.PaneAgent
-	if req.Agent != "" {
-		kind = core.PaneTerminal
-	}
+	kind := core.PaneTerminal
 	if req.Kind != "" {
 		k, ok := core.NormalizePaneKind(strings.ToLower(strings.TrimSpace(req.Kind)))
 		if !ok {

@@ -142,10 +142,6 @@ func (s *Service) CreateGroupFromPreset(
 		}
 		provOverride := strings.TrimSpace(pm.Provider)
 		modelOverride := strings.TrimSpace(pm.Model)
-		if agentID == config.NativeAgentID && provOverride == "" && strings.Contains(modelOverride, "/") {
-			p, mdl, _ := strings.Cut(modelOverride, "/")
-			provOverride, modelOverride = strings.TrimSpace(p), strings.TrimSpace(mdl)
-		}
 
 		mem, merr := s.AddGroupMember(ctx, group.AddMemberRequest{
 			Group:            g.ID,

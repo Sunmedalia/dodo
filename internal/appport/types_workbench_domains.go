@@ -357,50 +357,7 @@ type GitPort interface {
 	RemoveWorktree(ctx context.Context, req WorktreeRemoveRequest) (GitActionResult, error)
 }
 
-// --- Settings, Theme & Model Catalog Domain Models & Port ---
-
-// ProviderSummary describes a configured LLM provider without leaking secret values.
-type ProviderSummary struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name"`
-	Kind              string            `json:"kind"`
-	BaseURL           string            `json:"baseUrl,omitempty"`
-	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
-	HasAPIKey         bool              `json:"hasApiKey,omitempty"`
-	KeySource         string            `json:"keySource,omitempty"` // "env:<VAR>" | "secrets" | "keychain" | ""
-	IsLocal           bool              `json:"isLocal,omitempty"`
-	NeedsAPIKey       bool              `json:"needsApiKey,omitempty"`
-	AllowInsecureHTTP bool              `json:"allowInsecureHttp,omitempty"`
-	TimeoutSec        int               `json:"timeoutSec,omitempty"`
-	ContextWindow     int               `json:"contextWindow,omitempty"`
-	MaxInputTokens    int               `json:"maxInputTokens,omitempty"`
-	MaxOutputTokens   int               `json:"maxOutputTokens,omitempty"`
-	Headers           map[string]string `json:"headers,omitempty"`
-	Disabled          bool              `json:"disabled,omitempty"`
-	ModelCount        int               `json:"modelCount"`
-}
-
-// ModelSummary describes one selectable model bound to an LLM provider.
-type ModelSummary struct {
-	ProviderID                string  `json:"providerId"`
-	ModelID                   string  `json:"modelId"`
-	Name                      string  `json:"name"`
-	ContextWindow             int     `json:"contextWindow,omitempty"`
-	MaxInputTokens            int     `json:"maxInputTokens,omitempty"`
-	MaxOutputTokens           int     `json:"maxOutputTokens,omitempty"`
-	EffectiveContextWindow    int     `json:"effectiveContextWindow,omitempty"`
-	EffectiveMaxInputTokens   int     `json:"effectiveMaxInputTokens,omitempty"`
-	EffectiveMaxOutputTokens  int     `json:"effectiveMaxOutputTokens,omitempty"`
-	SupportsThinking          bool    `json:"supportsThinking,omitempty"`
-	EffectiveSupportsThinking bool    `json:"effectiveSupportsThinking,omitempty"`
-	ThinkingMode              string  `json:"thinkingMode,omitempty"` // "" ("auto") | "on" | "off"
-	SupportsTools             bool    `json:"supportsTools,omitempty"`
-	InputPricePerMTok         float64 `json:"inputPricePerMTok,omitempty"`
-	OutputPricePerMTok        float64 `json:"outputPricePerMTok,omitempty"`
-	MetadataSource            string  `json:"metadataSource,omitempty"`
-	Disabled                  bool    `json:"disabled,omitempty"`
-	IsDefault                 bool    `json:"isDefault,omitempty"`
-}
+// --- Settings & Theme Domain Models & Port ---
 
 // ThemePresetSummary describes one available built-in or external theme preset.
 type ThemePresetSummary struct {
@@ -412,18 +369,13 @@ type ThemePresetSummary struct {
 	Featured    bool   `json:"featured,omitempty"`
 }
 
-// ConfigSnapshot is a redacted snapshot of effective workbench settings, themes, and models.
+// ConfigSnapshot is a redacted snapshot of effective workbench settings, themes, and Bot config.
 type ConfigSnapshot struct {
 	ConfigPath                 string               `json:"configPath,omitempty"`
 	ProjectConfigPath          string               `json:"projectConfigPath,omitempty"`
 	ConfigWatchError           string               `json:"configWatchError,omitempty"`
 	UserName                   string               `json:"userName"`
 	UserNameConfigured         bool                 `json:"userNameConfigured,omitempty"`
-	DefaultAgent               string               `json:"defaultAgent,omitempty"`
-	DefaultProvider            string               `json:"defaultProvider,omitempty"`
-	DefaultModel               string               `json:"defaultModel,omitempty"`
-	DefaultMode                string               `json:"defaultMode,omitempty"`
-	ReasoningEffort            string               `json:"reasoningEffort,omitempty"`
 	ThemeName                  string               `json:"themeName,omitempty"`
 	ThemeMode                  string               `json:"themeMode,omitempty"`
 	ThemeDark                  string               `json:"themeDark,omitempty"`
@@ -442,7 +394,6 @@ type ConfigSnapshot struct {
 	TerminalScrollback         int                  `json:"terminalScrollback,omitempty"`
 	SessionRestore             string               `json:"sessionRestore,omitempty"`
 	ReviewDefaultViewMode      string               `json:"reviewDefaultViewMode,omitempty"`
-	SecretBackend              string               `json:"secretBackend,omitempty"`
 	Shell                      string               `json:"shell,omitempty"`
 	ShellArgs                  []string             `json:"shellArgs,omitempty"`
 	WorkspaceRoot              string               `json:"workspaceRoot,omitempty"`
@@ -455,44 +406,39 @@ type ConfigSnapshot struct {
 	Keybindings                map[string]string    `json:"keybindings,omitempty"`
 	AvailableThemes            []string             `json:"availableThemes"`
 	ThemePresets               []ThemePresetSummary `json:"themePresets,omitempty"`
-	Providers                  []ProviderSummary    `json:"providers"`
-	Models                     []ModelSummary       `json:"models"`
+	Bot                        BotConfigInfo        `json:"bot"`
 }
 
 // ConfigUpdateRequest patches one or more safe workbench settings and optionally persists them.
 type ConfigUpdateRequest struct {
-	UserName                   *string   `json:"userName,omitempty"`
-	ThemeName                  *string   `json:"themeName,omitempty"`
-	ThemeMode                  *string   `json:"themeMode,omitempty"`
-	ThemeDark                  *string   `json:"themeDark,omitempty"`
-	ThemeLight                 *string   `json:"themeLight,omitempty"`
-	ThemeBackground            *string   `json:"themeBackground,omitempty"`
-	ThemeForeground            *string   `json:"themeForeground,omitempty"`
-	ThemeAccent                *string   `json:"themeAccent,omitempty"`
-	ThemeSyntax                *string   `json:"themeSyntax,omitempty"`
-	ResetThemeOverrides        bool      `json:"resetThemeOverrides,omitempty"`
-	MouseCapture               *bool     `json:"mouseCapture,omitempty"`
-	SidebarShowPanes           *bool     `json:"sidebarShowPanes,omitempty"`
-	SidebarLayout              *string   `json:"sidebarLayout,omitempty"`
-	ActivityIcons              *string   `json:"activityIcons,omitempty"`
-	DesktopNotifications       *string   `json:"desktopNotifications,omitempty"`
-	TerminalNotificationsInbox *bool     `json:"terminalNotificationsInbox,omitempty"`
-	TerminalScrollback         *int      `json:"terminalScrollback,omitempty"`
-	SessionRestore             *string   `json:"sessionRestore,omitempty"`
-	ReviewDefaultViewMode      *string   `json:"reviewDefaultViewMode,omitempty"`
-	SecretBackend              *string   `json:"secretBackend,omitempty"`
-	Shell                      *string   `json:"shell,omitempty"`
-	ShellArgs                  *[]string `json:"shellArgs,omitempty"`
-	DefaultProvider            *string   `json:"defaultProvider,omitempty"`
-	DefaultModel               *string   `json:"defaultModel,omitempty"`
-	DefaultMode                *string   `json:"defaultMode,omitempty"`
-	ReasoningEffort            *string   `json:"reasoningEffort,omitempty"`
-	TrustWorkspace             *bool     `json:"trustWorkspace,omitempty"`
-	ResetSettingKey            string    `json:"resetSettingKey,omitempty"`
-	Persist                    bool      `json:"persist,omitempty"`
+	UserName                   *string                 `json:"userName,omitempty"`
+	ThemeName                  *string                 `json:"themeName,omitempty"`
+	ThemeMode                  *string                 `json:"themeMode,omitempty"`
+	ThemeDark                  *string                 `json:"themeDark,omitempty"`
+	ThemeLight                 *string                 `json:"themeLight,omitempty"`
+	ThemeBackground            *string                 `json:"themeBackground,omitempty"`
+	ThemeForeground            *string                 `json:"themeForeground,omitempty"`
+	ThemeAccent                *string                 `json:"themeAccent,omitempty"`
+	ThemeSyntax                *string                 `json:"themeSyntax,omitempty"`
+	ResetThemeOverrides        bool                    `json:"resetThemeOverrides,omitempty"`
+	MouseCapture               *bool                   `json:"mouseCapture,omitempty"`
+	SidebarShowPanes           *bool                   `json:"sidebarShowPanes,omitempty"`
+	SidebarLayout              *string                 `json:"sidebarLayout,omitempty"`
+	ActivityIcons              *string                 `json:"activityIcons,omitempty"`
+	DesktopNotifications       *string                 `json:"desktopNotifications,omitempty"`
+	TerminalNotificationsInbox *bool                   `json:"terminalNotificationsInbox,omitempty"`
+	TerminalScrollback         *int                    `json:"terminalScrollback,omitempty"`
+	SessionRestore             *string                 `json:"sessionRestore,omitempty"`
+	ReviewDefaultViewMode      *string                 `json:"reviewDefaultViewMode,omitempty"`
+	Shell                      *string                 `json:"shell,omitempty"`
+	ShellArgs                  *[]string               `json:"shellArgs,omitempty"`
+	TrustWorkspace             *bool                   `json:"trustWorkspace,omitempty"`
+	Bot                        *BotConfigUpdateRequest `json:"bot,omitempty"`
+	ResetSettingKey            string                  `json:"resetSettingKey,omitempty"`
+	Persist                    bool                    `json:"persist,omitempty"`
 }
 
-// ConfigPort reads, updates, and reloads workbench settings and model configuration.
+// ConfigPort reads, updates, and reloads workbench settings.
 type ConfigPort interface {
 	GetConfig(ctx context.Context) (ConfigSnapshot, error)
 	UpdateConfig(ctx context.Context, req ConfigUpdateRequest) (ConfigSnapshot, error)

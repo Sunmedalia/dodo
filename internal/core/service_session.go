@@ -68,26 +68,8 @@ func (w managerSessionWorkbench) CheckBusyForRestore() (bool, string) {
 }
 
 func (w managerSessionWorkbench) ResumePrimaryAgent(resumeID string) string {
-	resumeID = strings.TrimSpace(resumeID)
-	if resumeID == "" {
-		return ""
-	}
-	ws := w.m.ActiveWorkspace()
-	if ws == nil || ws.PrimaryAgent() == nil {
-		return ""
-	}
-	ag := ws.PrimaryAgent()
-	if strings.EqualFold(resumeID, "latest") {
-		sid, err := ag.ResumeLatestSession()
-		if err != nil {
-			return "Resume failed: " + err.Error()
-		}
-		return "Resumed session " + sid
-	}
-	if err := ag.ResumeSession(resumeID); err != nil {
-		return "Resume failed: " + err.Error()
-	}
-	return "Resumed session " + resumeID
+	_ = strings.TrimSpace(resumeID)
+	return ""
 }
 
 // Sessions returns the persistent SessionService owned by this WorkspaceManager.

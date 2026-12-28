@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"dodo/internal/agent"
 	"dodo/internal/appport"
 	"dodo/internal/config"
 	"dodo/internal/core"
+	"dodo/internal/hostexec"
 	"dodo/internal/server/muxrpc"
 )
 
@@ -190,9 +190,9 @@ func (d *ControlDispatcher) RunScriptDomain(ctx context.Context, req muxrpc.RunS
 			timeout = 5 * time.Minute
 		}
 		start := time.Now()
-		host := agent.NewLocalHostEnvWithBackend(runDir, false, true, d.k.Backend())
+		host := hostexec.NewLocalHostEnvWithBackend(runDir, false, d.k.Backend())
 		host.ExtraEnv = append(muxEnv, extraEnv...)
-		res, runErr := host.RunHostCommand(ctx, agent.CommandRequest{
+		res, runErr := host.RunHostCommand(ctx, hostexec.CommandRequest{
 			Command: chosen.Cmd,
 			CWD:     runDir,
 			Timeout: timeout,

@@ -207,19 +207,11 @@ func (s *GroupService) bindRestoredGroupSessions(panes []*Pane) error {
 			continue
 		}
 		items = append(items, grouporch.RestoredPane{
-			UID:   p.UID,
-			Kind:  paneKindToGroupOrch(p.Kind),
-			Agent: p.Agent,
+			UID:  p.UID,
+			Kind: paneKindToGroupOrch(p.Kind),
 		})
 	}
 	return svc.BindRestoredGroupSessions(items)
-}
-
-func (s *GroupService) groupTools(paneUID string) []AgentHostTool {
-	if svc := s.init(); svc != nil {
-		return svc.GroupTools(paneUID)
-	}
-	return nil
 }
 
 // RegisterAgentCmdPID registers an active host command PID owned by paneUID

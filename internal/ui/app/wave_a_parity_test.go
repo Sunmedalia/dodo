@@ -140,18 +140,11 @@ func TestFloatingPopupBackdropBlocksClickAndBusyCloseConfirmModal(t *testing.T) 
 		Width:   40,
 		Height:  10,
 	}
-	fb.snap.Panes = append(fb.snap.Panes, appport.PaneInfo{
-		WorkspaceID:     1,
-		TabID:           10,
-		PaneID:          1,
-		UID:             "pn_agent",
-		Kind:            "agent",
-		AgentTurnActive: true,
-	})
-	// Mark existing pn_agent as busy.
+	// Mark existing pn_agent as busy (running external CLI agent).
 	for i := range fb.snap.Panes {
 		if fb.snap.Panes[i].UID == "pn_agent" {
-			fb.snap.Panes[i].AgentTurnActive = true
+			fb.snap.Panes[i].ExternalAgent = "claude"
+			fb.snap.Panes[i].ExternalState = "running"
 		}
 	}
 
@@ -208,8 +201,8 @@ func TestDesktopNotificationEncodingAndAttentionTracker(t *testing.T) {
 	snap1.Panes = append([]appport.PaneInfo(nil), fb.snap.Panes...)
 	for i := range snap1.Panes {
 		if snap1.Panes[i].UID == "pn_agent" {
-			snap1.Panes[i].AgentTurnActive = true
-			snap1.Panes[i].AgentState = "running"
+			snap1.Panes[i].ExternalAgent = "claude"
+			snap1.Panes[i].ExternalState = "running"
 			snap1.Panes[i].PendingPermissions = 0
 		}
 	}
@@ -221,8 +214,7 @@ func TestDesktopNotificationEncodingAndAttentionTracker(t *testing.T) {
 	snap2.Panes = append([]appport.PaneInfo(nil), snap1.Panes...)
 	for i := range snap2.Panes {
 		if snap2.Panes[i].UID == "pn_agent" {
-			snap2.Panes[i].AgentTurnActive = false
-			snap2.Panes[i].AgentState = "idle"
+			snap2.Panes[i].ExternalState = "idle"
 			snap2.Panes[i].PendingPermissions = 0
 		}
 	}

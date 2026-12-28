@@ -21,7 +21,7 @@ func (m *WorkspaceManager) CreateSharedWorkspace(title string, initialKind PaneK
 // CreateSharedWorkspaceIn creates a new shared workspace and optionally switches global activeWSID to it.
 func (m *WorkspaceManager) CreateSharedWorkspaceIn(title string, initialKind PaneKind, activate bool) (*Workspace, *Pane) {
 	if initialKind == "" {
-		initialKind = PaneAgent
+		initialKind = PaneTerminal
 	}
 	// Read git status before taking the lock: it spawns a subprocess and
 	// every render path needs m.mu.
@@ -70,7 +70,7 @@ func (m *WorkspaceManager) CreateWorktreeWorkspaceIn(ctx context.Context, name, 
 func (m *WorkspaceManager) CreateWorktreeWorkspaceWithOptions(ctx context.Context, opts WorktreeCreateOptions) (*Workspace, *Pane, error) {
 	initialKind := opts.InitialKind
 	if initialKind == "" {
-		initialKind = PaneAgent
+		initialKind = PaneTerminal
 	}
 	slug := gitservice.SanitizeWorktreeSlug(opts.Name)
 	branch := opts.Name
@@ -135,7 +135,7 @@ func (m *WorkspaceManager) CreateWorktreeWorkspaceWithOptions(ctx context.Contex
 // exists so we never fail with git.ErrWorktreeExists).
 func (m *WorkspaceManager) AttachExistingWorktreeWorkspace(ctx context.Context, title, wtDir, branch, baseRef string, initialKind PaneKind) (*Workspace, *Pane, error) {
 	if initialKind == "" {
-		initialKind = PaneAgent
+		initialKind = PaneTerminal
 	}
 	wtDir = filepath.Clean(strings.TrimSpace(wtDir))
 	if wtDir == "" {
@@ -189,7 +189,7 @@ func (m *WorkspaceManager) ResetLastWorkspace(wsID int) error {
 	if oldWS.Floating != nil && oldWS.Floating.Pane != nil {
 		panes = append(panes, oldWS.Floating.Pane)
 	}
-	freshWS, _ := m.newWorkspaceLocked("main", m.root, false, branch, "", PaneAgent)
+	freshWS, _ := m.newWorkspaceLocked("main", m.root, false, branch, "", PaneTerminal)
 	m.workspaces[idx] = freshWS
 	m.activeWSID = freshWS.ID
 	m.mu.Unlock()

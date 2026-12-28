@@ -176,22 +176,6 @@ func TestResolveMuxDaemonRemoteSSHEndpoint(t *testing.T) {
 	}
 }
 
-func TestParseSinceFilter(t *testing.T) {
-	now := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
-	if got, err := parseSinceFilter("7d", now); err != nil || !got.Equal(now.Add(-7*24*time.Hour)) {
-		t.Fatalf("parseSinceFilter(7d) = (%v, %v)", got, err)
-	}
-	if got, err := parseSinceFilter("24h", now); err != nil || !got.Equal(now.Add(-24*time.Hour)) {
-		t.Fatalf("parseSinceFilter(24h) = (%v, %v)", got, err)
-	}
-	if got, err := parseSinceFilter("2026-01-15", now); err != nil || got.Year() != 2026 || got.Month() != 1 || got.Day() != 15 {
-		t.Fatalf("parseSinceFilter(date) = (%v, %v)", got, err)
-	}
-	if _, err := parseSinceFilter("not-a-date", now); err == nil {
-		t.Fatal("expected error for invalid --since filter")
-	}
-}
-
 func TestEffectivePaneTargetEnvFallback(t *testing.T) {
 	t.Setenv("DODO_PANE_REF", "")
 	t.Setenv("DODO_PANE_UID", "")
@@ -258,9 +242,6 @@ func TestMuxSubcommandsDoNotPanicOnFlagRegistration(t *testing.T) {
 		{"ps", muxCmdPS},
 		{"kill-pane", muxCmdKillPane},
 		{"kill-workspace", muxCmdKillWorkspace},
-		{"permissions", muxCmdPermissions},
-		{"approve", muxCmdApprove},
-		{"agent", muxCmdAgent},
 		{"open", muxCmdOpen},
 		{"dump-layout", muxCmdDumpLayout},
 		{"apply", muxCmdApplyLayout},
@@ -299,11 +280,6 @@ func TestMuxShellInitAndBatchParsing(t *testing.T) {
 	arrItems, err := parseMuxBatchItems([]byte(`[{"action":"mux.list"}]`))
 	if err != nil || len(arrItems) != 1 || arrItems[0].Action != "mux.list" {
 		t.Fatalf("parseMuxBatchItems JSON array failed: %+v err=%v", arrItems, err)
-	}
-
-	// Conflicting approve flags must error before dialing daemon.
-	if code, err := runMuxCLIWithEnv([]string{"approve", "--allow", "--deny"}, muxCLIEnv{Stdout: &out, Stderr: &errb}); err == nil || code == 0 {
-		t.Fatalf("expected error on conflicting approve flags, got code=%d err=%v", code, err)
 	}
 }
 

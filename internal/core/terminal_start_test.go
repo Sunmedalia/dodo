@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 type delayedShell struct {
 	*workspace.LocalBackend
+	armed            atomic.Bool
 	entered, release chan struct{}
 	pipe             *pipeTermBackend
 	writes           chan string
@@ -22,6 +24,9 @@ type delayedShell struct {
 }
 
 func (b *delayedShell) StartTerminalWithOptions(ctx context.Context, o terminal.StartOptions) (*terminal.Session, error) {
+	if !b.armed.Load() {
+		return terminal.StartBackendWithOptions(newPipeTermBackend(nil), o)
+	}
 	close(b.entered)
 	select {
 	case <-ctx.Done():
@@ -56,6 +61,7 @@ func TestInteractiveTerminalStartup(t *testing.T) {
 				snap = seed.DumpWorkbenchSnapshot(nil)
 				seed.Close()
 			}
+			b.armed.Store(true)
 			go func() {
 				if scenario == "restore" {
 					_, err := m.Sessions().RestoreWithOptions(context.Background(), snap, RestoreOptions{AsyncViews: true})
@@ -63,7 +69,7 @@ func TestInteractiveTerminalStartup(t *testing.T) {
 						t.Error(err)
 					}
 				} else {
-					m.Layouts().FocusKindIn(0, 0, PaneTerminal)
+					m.NewWorkspaceTabIn(0, PaneTerminal, true)
 				}
 				result <- m.ViewSnapshotFor(0, 0).ActivePane
 			}()

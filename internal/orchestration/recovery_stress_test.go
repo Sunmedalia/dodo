@@ -120,7 +120,7 @@ func TestFaultInjectionRestartPreservesGateAndCarriesDecisionOnRetry(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eng.Do(ctx, Request{Op: "task.create", Run: created.RunID, ID: "tB", Title: "Integration", Spec: "verify API", Agent: "dodo", Depends: []string{"tA"}}); err != nil {
+	if _, err := eng.Do(ctx, Request{Op: "task.create", Run: created.RunID, ID: "tB", Title: "Integration", Spec: "verify API", Agent: "claude", Depends: []string{"tA"}}); err != nil {
 		t.Fatal(err)
 	}
 

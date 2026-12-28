@@ -5,9 +5,20 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"time"
 
 	"dodo/internal/core/events"
 )
+
+// PendingPermission describes a pending external CLI agent permission prompt
+// surfaced via `dodo hook` on a workbench terminal pane.
+type PendingPermission struct {
+	ID        string
+	AgentName string
+	ToolName  string
+	Title     string
+	CreatedAt time.Time
+}
 
 func (s *LayoutCommandService) resolveWorkspaceTabLocked(wsID, tabID int) (*Workspace, *WorkspaceTab) {
 	m := s.m
@@ -182,25 +193,17 @@ func (m *WorkspaceManager) JumpToPendingPermissionIn(mutateGlobal bool) (*Worksp
 					continue
 				}
 				var perm *PendingPermission
-				if p.Agent != nil {
-					snap := p.Agent.Summary()
-					if len(snap.Permissions) > 0 {
-						perm = snap.Permissions[0]
+				if ext := p.ExternalAgentStatus(); ext != nil && ext.State == "permission" {
+					title := ext.Message
+					if title == "" {
+						title = ext.Agent + " waiting for approval"
 					}
-				}
-				if perm == nil {
-					if ext := p.ExternalAgentStatus(); ext != nil && ext.State == "permission" {
-						title := ext.Message
-						if title == "" {
-							title = ext.Agent + " waiting for approval"
-						}
-						perm = &PendingPermission{
-							ID:        fmt.Sprintf("ext-perm-%d", p.ID),
-							AgentName: ext.Agent,
-							ToolName:  ext.Tool,
-							Title:     title,
-							CreatedAt: ext.UpdatedAt,
-						}
+					perm = &PendingPermission{
+						ID:        fmt.Sprintf("ext-perm-%d", p.ID),
+						AgentName: ext.Agent,
+						ToolName:  ext.Tool,
+						Title:     title,
+						CreatedAt: ext.UpdatedAt,
 					}
 				}
 				if perm == nil {

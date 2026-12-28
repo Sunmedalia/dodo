@@ -19,7 +19,6 @@ func (r Rect) Contains(x, y int) bool {
 type PaneKind string
 
 const (
-	PaneAgent    PaneKind = "agent"
 	PaneTerminal PaneKind = "terminal"
 	PaneDiff     PaneKind = "diff"
 	PaneFiles    PaneKind = "files"
@@ -31,8 +30,6 @@ const (
 // NormalizePaneKind maps aliases (including legacy "code" / "review") to canonical PaneKind values.
 func NormalizePaneKind(raw string) (PaneKind, bool) {
 	switch raw {
-	case "agent", "ai", "chat":
-		return PaneAgent, true
 	case "terminal", "term", "shell", "sh":
 		return PaneTerminal, true
 	case "diff", "review":

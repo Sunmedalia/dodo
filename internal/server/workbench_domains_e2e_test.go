@@ -62,38 +62,24 @@ func TestHeadlessServerRPCWorkbenchDomainsE2E(t *testing.T) {
 	runGitCmd(t, repoDir, "add", ".")
 	runGitCmd(t, repoDir, "commit", "-m", "initial commit")
 
-	// 2. Create a real config file with providers & models (and an API key secret that must stay redacted).
+	// 2. Create a real config file with Bot config (and an API key secret that must stay redacted).
 	cfgDir := t.TempDir()
+	fakeCodex := filepath.Join(cfgDir, "fake-codex")
+	if err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cfgPath := filepath.Join(cfgDir, "config.json")
 	cfg := config.Default()
 	cfg.FilePath = cfgPath
 	cfg.UserName = "alice"
-	cfg.NativeAgent.DefaultProvider = "openai"
-	cfg.NativeAgent.DefaultModel = "gpt-5"
-	cfg.NativeAgent.Providers = map[string]config.LLMProviderConfig{
-		"openai": {
-			Kind:    "openai-responses",
-			Name:    "OpenAI",
-			BaseURL: "https://api.openai.com/v1",
-			Headers: map[string]string{
-				"Authorization": "Bearer super-secret-header-token",
-				"X-Tenant":      "${env:TENANT_ID}",
-			},
-			Models: []config.ModelConfig{
-				{ID: "gpt-5", Name: "GPT-5", ContextWindow: 128000},
-				{ID: "gpt-5-mini", Name: "GPT-5 Mini", ContextWindow: 128000},
-			},
-		},
-		"anthropic": {
-			Kind:    "anthropic",
-			Name:    "Anthropic",
-			BaseURL: "https://api.anthropic.com",
-			Models: []config.ModelConfig{
-				{ID: "claude-sonnet", Name: "Claude Sonnet", ContextWindow: 200000},
-			},
-		},
+	cfg.Tools = map[string]string{"codex": fakeCodex}
+	cfg.Bot.Kind = "openai-responses"
+	cfg.Bot.Model = "gpt-4.1-mini"
+	cfg.Bot.BaseURL = "https://api.openai.com/v1"
+	cfg.Bot.Headers = map[string]string{
+		"Authorization": "Bearer super-secret-header-token",
+		"X-Tenant":      "${env:TENANT_ID}",
 	}
-	cfg.AgentSecrets = map[string]string{"openai": "sk-super-secret-value-never-leak"}
 	rawCfg, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -101,17 +87,18 @@ func TestHeadlessServerRPCWorkbenchDomainsE2E(t *testing.T) {
 	if err := os.WriteFile(cfgPath, rawCfg, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := config.SaveBotAPIKey(cfgPath, "sk-super-secret-value-never-leak"); err != nil {
+		t.Fatal(err)
+	}
 
 	// 3. Start a pure headless backend server (DaemonHost + daemon.Server).
 	sock, meta := testParityEndpoint(t, cfgPath, "e2e-wb-1")
-	backend := &focusCaptureBackend{}
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
-		Root:         repoDir,
-		Config:       cfg,
-		AgentBackend: backend,
-		DaemonID:     "e2e-wb-1",
-		DaemonSock:   sock,
-		SkipTermPTY:  true,
+		Root:        repoDir,
+		Config:      cfg,
+		DaemonID:    "e2e-wb-1",
+		DaemonSock:  sock,
+		SkipTermPTY: true,
 	})
 	defer mgr.Close()
 
@@ -287,17 +274,13 @@ func TestHeadlessServerRPCWorkbenchDomainsE2E(t *testing.T) {
 		t.Fatal("ConfigSnapshot leaked secret API key value!")
 	}
 	if strings.Contains(string(rawSnap), "super-secret-header-token") {
-		t.Fatal("ConfigSnapshot leaked literal provider Authorization header value!")
+		t.Fatal("ConfigSnapshot leaked literal Bot Authorization header value!")
 	}
-	for _, p := range cfgSnap.Providers {
-		if p.ID == "openai" {
-			if p.Headers["Authorization"] != "[REDACTED]" {
-				t.Fatalf("expected Authorization header redacted, got %q", p.Headers["Authorization"])
-			}
-			if p.Headers["X-Tenant"] != "${env:TENANT_ID}" {
-				t.Fatalf("expected ${env:...} header reference preserved, got %q", p.Headers["X-Tenant"])
-			}
-		}
+	if cfgSnap.Bot.Headers["Authorization"] != "[REDACTED]" {
+		t.Fatalf("expected Authorization header redacted, got %q", cfgSnap.Bot.Headers["Authorization"])
+	}
+	if cfgSnap.Bot.Headers["X-Tenant"] != "${env:TENANT_ID}" {
+		t.Fatalf("expected ${env:...} header reference preserved, got %q", cfgSnap.Bot.Headers["X-Tenant"])
 	}
 
 	// Ecosystem validation guardrails: relative set_tool & relative add_trusted_folder must be rejected.
@@ -315,41 +298,31 @@ func TestHeadlessServerRPCWorkbenchDomainsE2E(t *testing.T) {
 			t.Fatalf("set_theme_override(warning) failed: %v", err)
 		}
 	}
-	if cfgSnap.UserName != "alice" || len(cfgSnap.Providers) != 2 || len(cfgSnap.Models) != 3 {
-		t.Fatalf("unexpected ConfigSnapshot: user=%q providers=%d models=%d", cfgSnap.UserName, len(cfgSnap.Providers), len(cfgSnap.Models))
-	}
-	hasOpenAIKey := false
-	for _, p := range cfgSnap.Providers {
-		if p.ID == "openai" && p.HasAPIKey {
-			hasOpenAIKey = true
-		}
-	}
-	if !hasOpenAIKey {
-		t.Fatalf("expected openai HasAPIKey=true in redacted summary, got %+v", cfgSnap.Providers)
+	if cfgSnap.UserName != "alice" || !cfgSnap.Bot.HasAPIKey || cfgSnap.Bot.Model != "gpt-4.1-mini" {
+		t.Fatalf("unexpected ConfigSnapshot: user=%q bot=%+v", cfgSnap.UserName, cfgSnap.Bot)
 	}
 
 	newUser := "bob"
 	lightMode := "light"
-	newProv := "anthropic"
-	newMod := "claude-sonnet"
+	newBotKind := "anthropic"
+	newBotMod := "claude-sonnet"
 	updated, err := rpcA.Config.UpdateConfig(ctx, appport.ConfigUpdateRequest{
-		UserName:        &newUser,
-		ThemeMode:       &lightMode,
-		DefaultProvider: &newProv,
-		DefaultModel:    &newMod,
-		Persist:         true,
+		UserName:  &newUser,
+		ThemeMode: &lightMode,
+		Bot:       &appport.BotConfigUpdateRequest{Kind: &newBotKind, Model: &newBotMod},
+		Persist:   true,
 	})
 	if err != nil {
 		t.Fatalf("UpdateConfig: %v", err)
 	}
-	if updated.UserName != "bob" || updated.ThemeMode != "light" || updated.DefaultProvider != "anthropic" || updated.DefaultModel != "claude-sonnet" {
+	if updated.UserName != "bob" || updated.ThemeMode != "light" || updated.Bot.Kind != "anthropic" || updated.Bot.Model != "claude-sonnet" {
 		t.Fatalf("unexpected updated config snapshot: %+v", updated)
 	}
 	reloaded, err := rpcA.Config.ReloadConfig(ctx)
 	if err != nil {
 		t.Fatalf("ReloadConfig: %v", err)
 	}
-	if reloaded.UserName != "bob" || reloaded.DefaultProvider != "anthropic" || reloaded.DefaultModel != "claude-sonnet" {
+	if reloaded.UserName != "bob" || reloaded.Bot.Kind != "anthropic" || reloaded.Bot.Model != "claude-sonnet" {
 		t.Fatalf("persisted config did not survive reload: %+v", reloaded)
 	}
 	badScroll := 10
@@ -378,22 +351,11 @@ func TestHeadlessServerRPCWorkbenchDomainsE2E(t *testing.T) {
 	if err != nil || len(locCands) != len(cands) {
 		t.Fatalf("ListGroupCandidates parity mismatch: local=%d remote=%d err=%v", len(locCands), len(cands), err)
 	}
-	wsSnap, _ := rpcA.Queries.ListWorkspaces(ctx)
-	var agentPaneUID string
-	for _, p := range wsSnap.Panes {
-		if p.Kind == "agent" {
-			agentPaneUID = p.UID
-			break
-		}
-	}
-	if agentPaneUID == "" {
-		t.Fatalf("expected an agent pane in workspace snapshot: %+v", wsSnap.Panes)
-	}
 	addedMem, err := rpcA.GroupMembers.AddGroupMember(ctx, appport.GroupAddMemberRequest{
-		Group: createdGrp.ID,
-		Pane:  agentPaneUID,
-		Alias: "architect",
-		Role:  "lead",
+		Group:   createdGrp.ID,
+		AgentID: "codex",
+		Alias:   "architect",
+		Role:    "lead",
 	})
 	if err != nil || addedMem.Alias != "architect" {
 		t.Fatalf("AddGroupMember: %+v err=%v", addedMem, err)

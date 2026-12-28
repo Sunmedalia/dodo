@@ -9,7 +9,7 @@
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-64748B)](#快速开始)
 [![CGO](https://img.shields.io/badge/CGO-free-2E8B57)](#快速开始)
 
-[快速开始](#快速开始) · [核心能力](#核心能力) · [快捷键](#快捷键速查) · [Agent](#原生-agent) · [Agent 群聊](#agent-群聊与-group-mcp) · [多项目控制台](#多项目控制台) · [多 Agent 编排](#多-agent-编排) · [Agent Skills](#agent-skills) · [`dodo mux`](#dodo-mux) · [配置](#配置) · [使用指南](docs/usage.md)
+[快速开始](#快速开始) · [核心能力](#核心能力) · [快捷键](#快捷键速查) · [Dodo Bot](#dodo-bot框架操作助手) · [Agent 群聊](#agent-群聊与-group-mcp) · [多项目控制台](#多项目控制台) · [多 Agent 编排](#多-agent-编排) · [外部 Agent 协议](#外部-agent-协作技能与协议) · [`dodo mux`](#dodo-mux) · [配置](#配置) · [使用指南](docs/usage.md)
 
 </div>
 
@@ -39,7 +39,7 @@
 ## 为什么是 dodo
 
 - **并行而不混乱**：每个 Workspace 都有独立的分支、终端目录与 Diff 基线，多个 Agent 同时工作互不干扰。
-- **自带 Agent，也能编排外部 CLI**：内置 `dodo` Agent，同时可在真实 PTY 终端中并行运行 Claude Code、Codex、Gemini CLI 等外部 Agent 并通过 `dodo hook` 桥接实时状态与审阅体验。
+- **默认原生终端 + 编排外部 CLI + 轻量 Dodo Bot**：启动默认打开真实 PTY 终端，并行运行 Claude Code、Codex、Gemini CLI、Pi、OpenCode 或自建外部 CLI Agent，并通过 `dodo hook`、`dodo mcp group`、`dodo inbox` 与 `dodo run` 桥接；同时按需提供轻量 **Dodo Bot**（`Alt+B` / `dodo bot`），只操作 Dodo 框架本身而不修改业务代码。
 - **改动可控**：每一处 Agent 或 Git 改动都经过逐 Hunk / 逐文件的审阅，接受或拒绝由你决定。
 - **可脚本化**：`dodo mux` 提供类 tmux 的命令行接口，方便自动化与 Agent 之间的协作。
 
@@ -59,9 +59,9 @@ curl -fsSL https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.sh | s
 irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 ```
 
-安装后重新打开终端，在项目目录运行 `dodo .` 启动工作台。[安装指南](docs/usage.md#安装与升级)
+安装后重新打开终端，在项目目录运行 `dodo .` 启动工作台（默认打开终端面板）。[安装指南](docs/usage.md#安装与升级)
 
-首次打开空白 Agent 面板，用 `↑/↓` 选择已安装的 Claude Code、Codex、Gemini CLI 或 Terminal，按 `Enter` 在新 Tab 中启动。也可以直接输入，使用内置 Agent。外部 CLI 使用各自的登录和配置。
+在终端面板中可直接运行已安装的 Claude Code、Codex、Gemini CLI、Pi、OpenCode 或任意自建外部 CLI Agent（使用各自的登录和配置），或按 `Alt+B` 呼出轻量 **Dodo Bot** 用自然语言编排工作区、分屏、群聊与任务。
 
 按 `Ctrl+K` 搜索 **Toggle Zen Mode** 进入专注模式，再次执行即可恢复。原版暖色主题可以在 **Switch Theme** 中选择 `dodo-classic`。
 
@@ -73,7 +73,7 @@ irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 | **统一分组 `Menu ▴` 菜单** | 底栏菜单分为 **`Panes` / `Create` / `Workbench`** 三组并动态显示真实快捷键；统一 `Agent` / `Files` / `Diff` / `Term` / `Inbox` / `Groups` / `Settings` / `Floating Term` 开关与返回语义；内置 `Restore Hidden`、`+ Space`、`Switch Project`（侧栏折叠后仍可切换并显示跨项目提醒）、`Tasks`、`Layout Presets` 与 `Switch Theme` |
 | **隐藏保活** | 再按一次面板快捷键只是**隐藏**：终端进程、滚动与选中状态全部保留，再按原位恢复；只有 `Alt+W` 或面板 `×` 才真正关闭 |
 | **统一快捷键** | Modal → 全局 `Alt+…` → 面板局部键三层路由，所有面板零冲突；`Ctrl+Space` 作为 tmux 风格前缀兜底 |
-| **内置 `dodo` Agent** | 纯 Go Agent Harness，支持 Anthropic / OpenAI / Gemini / DeepSeek / Ollama，内联权限审批、`@file` 与 `/cmd` 补全、检查点回滚、多轮工具调用实时进度与 `CTX`/`CACHE` 状态栏 |
+| **轻量 Dodo Bot** | 按 `Alt+B`（`^B b`）或运行 `dodo bot "<指令>"` 呼出专注操作 Dodo 框架的 LLM 助手：支持工作区/Tab/分屏控制、多 Agent 编排、群聊/Inbox 协作与状态观测，严禁直接读写项目源码或执行任意 Shell；破坏性操作默认弹窗/交互确认 |
 | **外部 CLI 桥接与 Inbox** | 在 PTY 终端中运行 Claude Code、Codex、Gemini CLI、Cursor、AGY、Pi、OpenCode 等，通过 `dodo hook` 与 `dodo inbox` 实时同步状态、隔离投递、权限提醒与跨 Harness 协作 |
 | **Agent 群聊与 Group MCP** | 按 `Alt+G` 加入或创建讨论，支持并行/顺序/独立评审、`/council` 与 `/critique` 匿名交叉互评、`@file:L1-L2` 代码引用、`/decision` 置顶决策、`/presets` 预设、`/archive` 归档、时间线搜索分页、`/task` Worktree 结果回传与内置 **`dodo mcp group`**。参见[群聊指南](docs/groups.md)与[Group MCP 桥接](docs/group-mcp.md) |
 | **多 Agent 任务编排** | `dodo run` / `task` / `worker` / `gate` / `workflow` 支持持久化 Run、任务 DAG 依赖、决策门、Worktree 集成以及定时/CI 触发工作流 |
@@ -102,8 +102,8 @@ irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 
 | 快捷键 | 前缀 | 功能 |
 |---|---|---|
-| `Alt+A` | `Ctrl+Space a` | 聚焦 Agent 主面板 |
-| `Alt+T` | `Ctrl+Space t` | 打开 / 聚焦 / 隐藏 Terminal 副面板 |
+| `Alt+B` | `^B b` | 呼出 / 隐藏 Dodo Bot（框架操作助手） |
+| `Alt+T` | `^B t` | 打开 / 聚焦 / 隐藏 Terminal 面板 |
 | `Alt+D` | `Ctrl+Space d` | 打开 / 聚焦 / 隐藏 Diff 审阅面板 |
 | `Alt+F` | `Ctrl+Space f` | 打开 / 聚焦 / 隐藏 Files 只读预览 |
 | `Alt+I` | `Ctrl+Space i` | 打开 / 切换 Agent Inbox |
@@ -136,30 +136,27 @@ irm https://raw.githubusercontent.com/Sunmedalia/dodo/main/install.ps1 | iex
 | `Ctrl+Space g` | — | 锁定 / 解锁终端按键透传 |
 | `Ctrl+Q` | `Ctrl+Space q` | Detach 守护进程（前台模式下退出） |
 
-## 原生 Agent
+## Dodo Bot（框架操作助手）
 
-内置 `dodo` Agent 面向日常开发的完整循环：读代码、改代码、跑验证、等待审批。
+Dodo 已完全移除内置编码 Agent，默认直接打开真实终端，并将所有 Dodo 框架操作能力收敛为一个独立的轻量 **Dodo Bot**：
 
-- **随时调整**：执行中按 `Enter` 修改当前任务，尚未启动的工具会被跳过；`Ctrl+G` 把消息排到当前任务结束后执行；`Ctrl+C` 中断任务，未送达的消息回到输入框。
-- **思考链与推理强度**：`/effort [off|low|medium|high|max]` 设置推理强度；`/thinking [stream_collapse|expanded|collapsed|hidden]` 设置展示方式；`Ctrl+O` 一键展开或折叠最近的思考块。
-- **引用文件**：输入 `@main.go:L10-L30` 或 `@"my file.go":L12`。每条消息最多 8 个引用、每个最多 300 行、正文总预算 32 KiB，并受路径与敏感文件策略约束。
-- **模式**：按 `Tab` 循环切换 `auto` / `plan` / `ask` / `bypass`。`auto` 自动执行日常开发命令，对高危命令和涉及工作区外路径的命令请求确认。`bypass` 跳过命令和文件操作的审批，包括高危命令、敏感文件和工作区外路径。
-- **模型与配置**。输入 `/config` 打开设置，选择 **Providers → Add Provider**，填写名称、API 协议、Base URL 和密钥。保存后可手动输入模型 ID，或按 `f` 获取远程列表，勾选后选择 **Save Selected**。使用 `/model` 切换模型并保留会话。
-- **验证提醒**：编辑文件后若未检测到后续的测试、构建或静态检查，工作台会提醒模型一次。
+- **职责边界清晰**：Dodo Bot **只**调用 Dodo 框架工具（Workspace/Tab/Pane 布局、外部 CLI 启动、Orchestration Run/Task/Gate、Group 群聊与 Inbox、只读状态观测），**不**提供任何读写业务源码或任意命令执行工具，非常适合搭配外部 CLI Agent（或后续自建 Rust Agent）使用。
+- **两级安全确认**：查询与常规工作台操作直接执行；破坏性操作（`dodo_kill_workspace`、`dodo_kill_pane(force=true)`、`dodo_run_script`、`dodo_run_integrate`、`dodo_gate_resolve`）默认暂停等待确认（TUI 中按 `y`/`n`，CLI 中交互确认或加 `--yes`）。
+- **多协议配置**：支持 `openai-chat`、`openai-responses`、`anthropic`、`gemini` 四种流式协议。可在 TUI 的 **Settings → Bot**、配置文件的 `bot` 节点或 `dodo config bot-key set` 中配置。
 
 ## 常用命令
 
 ```sh
-dodo .                                 # 启动工作台（macOS/Linux 默认由守护进程保活）
-dodo --ui=v2 .                         # 显式选择默认的 TUI v2
+dodo .                                 # 启动工作台（默认打开 Terminal，macOS/Linux 默认守护进程保活）
 dodo --no-daemon .                     # 前台运行，不启用守护进程
 dodo --list-daemons                    # 查看运行中的守护进程
 dodo --kill-daemon .                   # 停止当前目录的守护进程
-dodo --doctor                          # 检查工具链与内置 dodo Agent
-dodo --agent-run "explain main.go"     # 无头运行内置 dodo
+dodo --doctor                          # 检查工具链与外部 CLI Hook
+dodo bot "列出所有面板并向右分屏打开终端"  # 通过 CLI 调用 Dodo Bot 操作框架
+dodo bot --read-only "总结当前运行中的任务"
+dodo config bot-key set                # 将 Bot API Key 存入 0600 旁路密钥文件
 dodo-server --root .                   # 独立启动纯无头后端守护进程（make build-all）
 dodo-tui .                             # 独立启动结构化 RPC 前端连接后端（make build-all）
-dodo-agent --prompt "explain main.go"  # 独立无头原生 Agent CLI（make build-all）
 ```
 
 ## 多项目控制台
@@ -174,7 +171,7 @@ dodo-agent --prompt "explain main.go"  # 独立无头原生 Agent CLI（make bui
 
 <p align="center"><sub>左侧 <code>Groups</code> 侧栏、中间 <code>#arch-review</code> 讨论与置顶决策、右侧在线成员 <code>Members</code> 栏</sub></p>
 
-按 `Alt+G` 打开多 Agent 群聊，使用 `/add` 接入内置 `dodo` Agent、已安装的外部 CLI 或运行中的 Pane：
+按 `^B M` 打开多 Agent 群聊，使用 `/add` 接入已安装的外部 CLI 或运行中的 Pane：
 
 - **协作与评审**：支持 `parallel`、`sequential` 与 `independent` 三种派发模式，提供 `/council` 与 `/critique` 匿名交叉互评、`/summarize` 按轮汇总、`/decision` 置顶关键决策、`/task` 派生独立 Git Worktree 任务并回传结果。
 - **上下文与生命周期**：消息支持 `@file:L1-L2` 代码引用附件（含敏感路径过滤）；成员关闭后保留模型/思考深度/角色配置支持一键重开；提供 `/presets` 群组预设、成员热编辑、`/archive` 归档恢复（侧栏按 `a` 切换）以及时间线分页、搜索与消息操作。
@@ -186,51 +183,18 @@ dodo-agent --prompt "explain main.go"  # 独立无头原生 Agent CLI（make bui
 
 运行 `dodo mux start .`，再用 `dodo worker start --agent codex --task "检查最近一次提交" --json` 派遣独立 Worker。按 `Ctrl+K` 搜索 **Tasks** 查看进度、处理决策或跳转到终端。参见[编排指南](docs/orchestration.md)和[并行审阅示例](.dodo/workflows/review.yaml)。
 
-## Agent Skills
+## 外部 Agent 协作技能与协议
 
-Dodo 原生 Agent 随二进制内置六个技能，按需加载，无需复制到项目目录。
+Dodo 提供语言无关的外部 Agent 接入协议（PTY/OSC、`DODO_*` 环境变量、`dodo hook`、`dodo mcp group`、`dodo inbox`、`dodo run/task/worker/gate` 与 Daemon Socket RPC），方便 Claude Code、Codex、Gemini CLI、Pi、OpenCode 以及任意自建外部 Agent（如 Rust Agent）接入。
 
-| 调用示例 | 用途与依赖 |
-|---|---|
-| `/skill web-search 查找 Go 最新稳定版的发布说明` | 通过 Bing 或 DuckDuckGo 找资料，读取原文并附来源。 |
-| `/skill web-fetch 总结 https://go.dev/doc/` | 提取公开网页正文，也可读取纯文本、Markdown 和 JSON。 |
-| `/skill docs-search 查 Go 1.26 的 net/http 超时设置` | 按依赖版本查官方文档，可选用已连接的 Context7。 |
-| `/skill agent-browser 检查页面的交互流程` | 通过已连接的浏览器工具或已安装的 agent-browser CLI 操作动态页面。 |
-| `/skill deep-research 对比 Go 和 Rust 的跨平台编译支持` | 检索多份资料、交叉核对并标注出处。 |
-| `/skill find-skills 推荐适合 Go 项目的测试技能` | 优先查本地技能，可联网查询 skills.sh、比较候选。不会因查询自动安装。 |
-
-同名的项目、用户或额外目录技能优先。可在 `nativeAgent.skills.disabled` 中按 ID 禁用，例如 `["web-search", "find-skills"]`。禁用同样适用于同名的外部技能。
-
-### 原生联网工具
-
-原生 `web_search` 和 `web_fetch` 无需 API Key 或外部 CLI。在 **Settings → Safety → Native Web Tools** 中可以关闭这两个工具。关闭时会取消主 Agent 和子 Agent 正在执行的原生联网请求，并停止后续搜索源切换。关闭后即使在 bypass 模式下也无法调用这两个工具。这个设置不控制其他程序、Shell 或外部 MCP 的网络访问。单独禁用技能只会隐藏对应技能。
-
-以下字段可放在 `nativeAgent.web` 下。
-
-| 字段 | 默认值 | 说明 |
-|---|---|---|
-| `enabled` | `true` | 控制两个原生联网工具。 |
-| `searchProvider` | `"auto"` | 先查询 Bing，请求失败或无可用结果时会把相同关键词发送给 DuckDuckGo。配置 `"bing"` 或 `"duckduckgo"` 可固定单一来源。 |
-| `requirePermission` | `false` | 此项或 `nativeAgent.requireCommandPermission` 开启时，非 bypass 模式会为每个搜索源和每次网页读取单独申请许可。拒绝后停止。 |
-| `timeoutSeconds` | `15` | 单次 HTTP 请求含重定向的超时秒数，支持 1–60。 |
-| `maxResults` | `10` | 搜索结果上限，支持 1–10。未指定 `limit` 时最多返回 5 条。 |
-
-搜索词最多 512 个字符，中文按字符计数。只使用公开关键词和 URL。搜索页可能改版、限流或要求验证。原生工具从运行 Dodo 的机器直连公开 HTTP(S) 默认端口，不使用环境代理、登录 Cookie 或网页脚本，每次连接检查目标 IP，最多允许 5 次跳转，跳转时清除 Referer。
-
-`web_fetch` 会合并多篇文章并跳过带隐藏属性或常见隐藏内联样式的内容。纯文本和 Markdown 按响应声明的字符集解码，支持 GBK。响应最多 3 MiB，每次最多返回 12000 个字符，按提示用 `offset` 继续读取。
-
-运行 `DODO_TEST_LIVE_WEB=1 go test ./internal/agent/tools -run TestWebLive -count=1` 可实测中英文查询、go.dev 正文和 skills.sh JSON。搜索会访问 Bing，必要时也会访问 DuckDuckGo。
-
-### 外部 Agent 的 Dodo 协作技能
-
-从 v0.1.2 起，Dodo 将四个协作 Skill 合并为一个 [`dodo` Skill](.agents/skills/dodo/)。Agent 先读取 `SKILL.md`，再按任务打开 `references/` 中的文档。安装内容取决于[所选发布版本](#快速开始)。
+从 v0.1.2 起，Dodo 将协作 Skill 合并为一个 [`dodo` Skill](.agents/skills/dodo/)。Agent 先读取 `SKILL.md`，再按任务打开 `references/` 中的文档。安装内容取决于[所选发布版本](#快速开始)。
 
 | 模块文档 | 用途 |
 |---|---|
 | [`SKILL.md`](.agents/skills/dodo/SKILL.md) | 统一总入口、模块路由表、核心约定与受管 Worker 速查 |
-| [`references/mux.md`](.agents/skills/dodo/references/mux.md) / [`mux-commands.md`](.agents/skills/dodo/references/mux-commands.md) | 通过 `dodo mux` 控制守护进程、PTY 分屏、Worktree、事件流、交互式 CLI 与无头 `--agent-run` |
+| [`references/mux.md`](.agents/skills/dodo/references/mux.md) / [`mux-commands.md`](.agents/skills/dodo/references/mux-commands.md) | 通过 `dodo mux` 控制守护进程、PTY 分屏、Worktree、事件流与交互式 CLI |
 | [`references/hooks.md`](.agents/skills/dodo/references/hooks.md) / [`hooks-protocol.md`](.agents/skills/dodo/references/hooks-protocol.md) | 通过 `dodo hook` 安装、校验与管理外部 Agent 生命周期 Hook 与协议细节 |
-| [`references/inbox.md`](.agents/skills/dodo/references/inbox.md) / [`inbox-protocol.md`](.agents/skills/dodo/references/inbox-protocol.md) | 通过 `dodo inbox` 与原生 `Inbox` 工具在多 Agent / 多 Pane 间异步收发消息与交接任务 |
+| [`references/inbox.md`](.agents/skills/dodo/references/inbox.md) / [`inbox-protocol.md`](.agents/skills/dodo/references/inbox-protocol.md) | 通过 `dodo inbox` 在多 Agent / 多 Pane 间异步收发消息与交接任务 |
 | [`references/group.md`](.agents/skills/dodo/references/group.md) | 群组回复、显式交接、按轮查看与安全限制 |
 | [`references/orchestration.md`](.agents/skills/dodo/references/orchestration.md) | 通过 `dodo run` / `task` / `worker` / `gate` / `workflow` 编排与回报任务 |
 
@@ -248,7 +212,6 @@ dodo mux send -t srv "go test ./..." Enter --wait-idle --capture
 dodo mux exec "git status -s"                      # 无状态快速执行（加 --in-pane 可在真实 Shell 中执行）
 dodo mux capture -t srv -S 200 -J --last-cmd --json
 dodo mux events --json                             # 订阅工作台实时事件
-dodo mux permissions && dodo mux approve --allow   # 查看并批准待审批请求
 dodo mux new-workspace --worktree fix-auth --kind terminal
 dodo mux dump-layout > layout.json && dodo mux apply --new-workspace layout.json
 dodo mux attach                                    # 重新附着到交互式 TUI
@@ -260,29 +223,27 @@ dodo 采用**前后端彻底解耦**与**独立可组合二进制**架构，并�
 
 ```
 ┌─────────────────────────────────────┐   ┌──────────────────────────────────────┐
-│  独立结构化前端 (cmd/dodo-tui)        │   │  独立原生 Agent (cmd/dodo-agent &     │
-│  internal/ui (TUI v2 · tcell)       │   │  sdk/agent 可嵌入 Go SDK)             │
-│  └─ internal/client (RPC 客户端)     │   │  └─ internal/agent/runtime           │
-│     零 core / agent / SQLite 依赖    │   │     零 core / tui / daemon 依赖       │
-└──────────────────┬──────────────────┘   └──────────────────────────────────────┘
+│  独立结构化前端 (cmd/dodo-tui)        │   │  轻量 Dodo Bot (internal/bot +       │
+│  internal/ui (TUI v2 · tcell)       │   │  internal/llm)                       │
+│  └─ internal/client (RPC 客户端)     │   │  └─ 仅依赖 appport / llm / config    │
+│     零 core / bot / SQLite 依赖      │   │     严禁访问文件/终端/core/UI        │
+└──────────────────┬──────────────────┘   └──────────────────┬───────────────────┘
                    │ internal/appport (纯标准库端口) + daemon RPC / 事件流
-┌──────────────────▼─────────────────────────────────────────────────────────────┐
+┌──────────────────▼─────────────────────────────────────────▼───────────────────┐
 │  纯无头后端 (cmd/dodo-server · dodo --daemon-serve --daemon-no-tui)             │
-│  internal/core: DaemonHost · WorkspaceManager · 布局 · Review · Files · mux RPC │
-│  零 internal/tui / tcell 依赖，支持多客户端独立焦点、事件重放与断线重连          │
+│  internal/server + internal/core: DaemonHost · WorkspaceManager · 布局 · RPC    │
+│  零 internal/ui / tcell 依赖，支持多客户端独立焦点、事件重放与断线重连            │
 ├────────────────────────────────────────────────────────────────────────────────┤
-│  agentbackend · terminal · review · git · daemon · workspace · group ·         │
-│  groupmcp · orchestration · inbox · syntax · search · config                   │
+│  agentbackend/external · terminal · review · git · daemon · workspace ·        │
+│  group · groupmcp · orchestration · inbox · hostexec · hookrunner · config     │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 | 组件 | 说明 |
 |---|---|
-| **`dodo`** | 默认使用 TUI v2 连接无头守护进程。使用 `--no-daemon` 可在单进程内运行同一界面。 |
-| **`dodo-server`** | 纯无头后端守护进程（零 `internal/tui` / `tcell` 依赖），独立提供控制面 RPC、事件订阅、会话快照与多 Agent 编排 |
-| **`dodo-tui`** | 独立结构化 TUI 前端客户端（零 `internal/core` / `internal/agent` / SQLite 依赖），支持 `--mode structured\|attach`、清晰的状态栏模式/连接徽标、自动重连与显式 Detach / Shutdown Daemon 语义 |
-| **`dodo-agent`** | 独立无头原生 Agent CLI，支持 `--prompt`、`--goal`、`--loop`、`--json`、`--approve-stdin` 与 `--list-sessions` |
-| **`sdk/agent`** | 面向外部 Go 应用的可嵌入 Agent SDK（`NewSession` / `ResumeSession` / `ListSessions`），不暴露或依赖任何 `internal/*` 包 |
+| **`dodo`** | 默认使用 TUI v2 连接无头守护进程，启动默认打开 Terminal 面板，按 `Alt+B` 呼出 Dodo Bot，或用 `dodo bot` 通过 CLI 驱动框架。使用 `--no-daemon` 可在单进程内运行同一界面。 |
+| **`dodo-server`** | 纯无头后端守护进程（零 `internal/ui` / `tcell` 依赖），独立提供控制面 RPC、Dodo Bot 服务、事件订阅、会话快照与多 Agent 编排 |
+| **`dodo-tui`** | 独立结构化 TUI 前端客户端（零 `internal/core` / `internal/bot` / SQLite 依赖），支持 `--mode structured\|attach`、自动重连与显式 Detach / Shutdown Daemon 语义 |
 
 更多解耦部署、配置优先级与迁移指南见[前后端解耦架构与独立组件](docs/usage.md#前后端解耦架构与独立组件)。
 
@@ -297,15 +258,14 @@ dodo 采用**前后端彻底解耦**与**独立可组合二进制**架构，并�
 | Windows | `%AppData%\dodo\config.json` |
 
 - 完整示例见 [`config.example.json`](config.example.json)。
-- 默认界面为 **TUI v2**。升级前请移除 `--ui=v1` 和 `DODO_UI=v1`。旧配置 `clientMode` 仍可读取，兼容值 `legacy` 与 `structured` 都使用 TUI v2。
-- API 密钥保存在配置文件旁、权限为 `0600` 的 `config.json.agent-secrets.json` 中，也可在应用内通过 `/apikey` 设置。
-- 从 v0.1.2 起，模型保存在 `nativeAgent.providers.<id>.models` 下。旧配置可直接读取，下次保存内置 Agent 设置时会自动迁移。详见[模型与 API Key](docs/usage.md#模型与-api-key)。
+- 默认界面为 **TUI v2**，新建工作区/标签页/分屏默认打开 **Terminal**。旧快照里的 `agent` 面板在恢复时会自动降级为 `terminal`。
+- Dodo Bot 配置位于顶层 `bot` 节点，API Key 保存在配置文件旁权限为 `0600` 的 `<config>.bot-secret.json` 中，可通过 `dodo config bot-key set` 或 TUI 的 **Settings → Bot** 管理。旧配置中的 `nativeAgent` / `defaultAgent` / `secretBackend` 字段在加载时会被静默忽略（历史 `nativeAgent.hooks` 自动迁移至顶层 `hooks`）。
 
 ## 开发
 
 ```sh
 make build           # 构建一体化 dodo 二进制
-make build-all       # 同时构建全部 4 个解耦二进制：dodo、dodo-agent、dodo-server、dodo-tui
+make build-all       # 同时构建全部 3 个解耦二进制：dodo、dodo-server、dodo-tui
 make lint-arch       # 运行架构边界与文件/接口约束检查（scripts/check_arch.py）
 make test            # go test ./...
 make check           # scripts/check_arch.py + go test -race ./... + go vet ./...

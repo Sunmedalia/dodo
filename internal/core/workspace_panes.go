@@ -177,9 +177,6 @@ func closePaneResources(p *Pane) {
 	if p == nil {
 		return
 	}
-	if p.Agent != nil {
-		p.Agent.Close()
-	}
 	for _, t := range p.Terms {
 		t.VTMu.Lock()
 		sess := t.Session

@@ -16,8 +16,6 @@ func TestRectContainsAndNormalizePaneKind(t *testing.T) {
 	}
 
 	cases := map[string]PaneKind{
-		"agent":    PaneAgent,
-		"chat":     PaneAgent,
 		"term":     PaneTerminal,
 		"review":   PaneDiff,
 		"code":     PaneFiles,
@@ -31,8 +29,10 @@ func TestRectContainsAndNormalizePaneKind(t *testing.T) {
 			t.Errorf("NormalizePaneKind(%q) = (%q, %v), want (%q, true)", raw, got, ok, want)
 		}
 	}
-	if _, ok := NormalizePaneKind("bogus"); ok {
-		t.Fatal("expected unknown kind rejected")
+	for _, retired := range []string{"agent", "chat", "bogus"} {
+		if _, ok := NormalizePaneKind(retired); ok {
+			t.Fatalf("expected retired/unknown kind %q rejected", retired)
+		}
 	}
 }
 

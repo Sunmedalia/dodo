@@ -48,7 +48,7 @@ func TestCanonicalScopedRefsAndLegacySyntaxRejection(t *testing.T) {
 			"w1:t2":                         p3.ID,
 			"ref:" + r1:                     p1.ID,
 			"uid:" + p2.UID:                 p2.ID,
-			ws.UID + ":term":                p2.ID,
+			ws.UID + ":term":                p1.ID,
 			ws.UID + ":t2:p3":               p3.ID,
 			ws.UID + ":" + tab2.UID + ":p3": p3.ID,
 			"w1:" + tab2.UID + ":p3":        p3.ID,
@@ -183,7 +183,7 @@ func TestMuxWaitSurvivesPaneTabMove(t *testing.T) {
 	}
 }
 
-func TestACPDisabledInAgentController(t *testing.T) {
+func TestDefaultPaneIsTerminal(t *testing.T) {
 	mgr := NewWorkspaceManager(ManagerOptions{
 		Root:        t.TempDir(),
 		Config:      config.Default(),
@@ -192,14 +192,8 @@ func TestACPDisabledInAgentController(t *testing.T) {
 	defer mgr.Close()
 
 	p := mgr.ActiveWorkspace().ActivePane()
-	if !p.Agent.Snapshot().IsNative {
-		t.Fatal("expected built-in native dodo agent by default")
-	}
-	if err := p.Agent.SwitchAgent("claude"); err == nil {
-		t.Fatal("expected external ACP SwitchAgent('claude') to fail when ACP is removed")
-	}
-	if err := p.Agent.SwitchAgent("dodo"); err != nil {
-		t.Fatalf("expected SwitchAgent('dodo') to succeed, got %v", err)
+	if p == nil || p.Kind != PaneTerminal {
+		t.Fatalf("expected default active pane to be PaneTerminal, got %+v", p)
 	}
 }
 

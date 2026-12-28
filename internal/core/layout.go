@@ -14,7 +14,6 @@ type (
 )
 
 const (
-	PaneAgent    = layout.PaneAgent
 	PaneTerminal = layout.PaneTerminal
 	PaneDiff     = layout.PaneDiff
 	PaneFiles    = layout.PaneFiles

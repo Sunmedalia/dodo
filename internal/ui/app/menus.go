@@ -88,13 +88,13 @@ func (m *WorkbenchModel) openMainMenu(anchorX, anchorY int) {
 	}
 	items := []kit.MenuItem{
 		{Header: true, Label: "PANES"},
-		paneEntry("pane_agent", "Agent", "◆", "agent", "^B a"),
+		paneEntry("pane_terminal", "Term", "▸", "terminal", "^B t"),
 		paneEntry("pane_files", "Files", "▤", "files", "^B f"),
 		paneEntry("pane_diff", "Diff & Git", "±", "diff", "^B g"),
-		paneEntry("pane_terminal", "Term", "▸", "terminal", "^B t"),
 		inboxEntry,
 		paneEntry("pane_group", "Group Chat", "#", "group", "^B M"),
 		paneEntry("pane_config", "Settings", "⚙", "config", "^B C"),
+		{ID: "open_bot", Label: "Dodo Bot", Icon: "◈", Shortcut: "Alt+B"},
 		{ID: "toggle_popup", Label: "Floating Term", Icon: "❏", Shortcut: "^B u"},
 		{ID: "run_popup_cmd", Label: "Run in Popup…", Icon: "▸", Shortcut: "^B U"},
 		{ID: "restore_hidden", Label: "Restore Hidden", Icon: "↺", Shortcut: "^B R"},
@@ -156,15 +156,14 @@ func (m *WorkbenchModel) splitDropdownItems(targetUID, direction string) []kit.M
 	mk := func(kind string) menuTargetData {
 		return menuTargetData{paneUID: targetUID, direction: direction, kind: kind}
 	}
-	termKey, agentKey := "^B v", "^B V"
+	termKey := "^B v"
 	if direction == "down" {
-		termKey, agentKey = "^B s", "^B S"
+		termKey = "^B s"
 	}
 	items := []kit.MenuItem{
 		{ID: "drop:split", Label: "Terminal", Icon: "▸", Shortcut: termKey, Data: mk("terminal")},
 		{ID: "drop:split", Label: "Files", Icon: "▤", Shortcut: "^B f", Data: mk("files")},
 		{ID: "drop:split", Label: "Diff", Icon: "±", Shortcut: "^B g", Data: mk("diff")},
-		{ID: "drop:split", Label: "dodo", Icon: "◆", Shortcut: agentKey, Data: mk("agent")},
 		{ID: "drop:split", Label: "Inbox", Icon: "✉", Shortcut: "^B i", Data: mk("inbox")},
 		{ID: "drop:split", Label: "Group", Icon: "#", Shortcut: "^B M", Data: mk("group")},
 		{ID: "drop:split", Label: "Settings", Icon: "⚙", Shortcut: "^B C", Data: mk("config")},
@@ -206,7 +205,6 @@ func (m *WorkbenchModel) newTabDropdownItems() []kit.MenuItem {
 		{ID: "drop:newtab", Label: "Terminal", Icon: "▸", Data: mk("terminal")},
 		{ID: "drop:newtab", Label: "Files", Icon: "▤", Data: mk("files")},
 		{ID: "drop:newtab", Label: "Diff", Icon: "±", Data: mk("diff")},
-		{ID: "drop:newtab", Label: "dodo", Icon: "◆", Data: mk("agent")},
 		{ID: "drop:newtab", Label: "Group", Icon: "#", Data: mk("group")},
 	}
 	if hooked := m.hookedLaunchTools(); len(hooked) > 0 {
@@ -234,15 +232,20 @@ func (m *WorkbenchModel) openNewTabDropdown(anchorX, anchorY int) runtime.Cmd {
 }
 
 func (m *WorkbenchModel) newAgentDropdownItems() []kit.MenuItem {
-	items := []kit.MenuItem{
-		{ID: "drop:newtab", Label: "dodo", Icon: "◆", Data: menuTargetData{kind: "agent"}},
-	}
+	var items []kit.MenuItem
 	for _, tool := range m.hookedLaunchTools() {
 		items = append(items, kit.MenuItem{
 			ID:    "drop:newtab",
 			Label: tool.Label,
 			Icon:  "◆",
 			Data:  menuTargetData{kind: "terminal", agent: tool.ID, title: tool.Label},
+		})
+	}
+	if len(items) == 0 {
+		items = append(items, kit.MenuItem{
+			ID:    "open_hooks",
+			Label: "Configure External CLI Hooks…",
+			Icon:  "⚙",
 		})
 	}
 	return items
@@ -394,7 +397,6 @@ func (m *WorkbenchModel) openPaneContextMenu(info appport.PaneInfo, anchorX, anc
 		{Header: true, Label: "SPLIT"},
 		{ID: "pane:split_v_term", Label: "Right · Term", Icon: "◫", Shortcut: "^B v", Data: data},
 		{ID: "pane:split_h_term", Label: "Down · Term", Icon: "⊟", Shortcut: "^B s", Data: data},
-		{ID: "pane:split_v_agent", Label: "Right · dodo", Icon: "◆", Shortcut: "^B V", Data: data},
 		{ID: "pane:split_v_files", Label: "Right · Files", Icon: "▤", Shortcut: "^B f", Data: data},
 		{ID: "pane:split_v_diff", Label: "Right · Diff", Icon: "±", Shortcut: "^B g", Data: data},
 		{ID: "pane:split_v_group", Label: "Right · Group", Icon: "#", Data: data},
@@ -551,8 +553,6 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		return m.splitPaneUID(data.paneUID, "right", "terminal")
 	case item.ID == "pane:split_h_term":
 		return m.splitPaneUID(data.paneUID, "down", "terminal")
-	case item.ID == "pane:split_v_agent":
-		return m.splitPaneUID(data.paneUID, "right", "agent")
 	case item.ID == "pane:split_v_files":
 		return m.splitPaneUID(data.paneUID, "right", "files")
 	case item.ID == "pane:split_v_diff":

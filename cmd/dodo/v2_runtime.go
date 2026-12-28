@@ -16,7 +16,6 @@ import (
 	"time"
 
 	externalbackend "dodo/internal/agentbackend/external"
-	nativebackend "dodo/internal/agentbackend/native"
 	"dodo/internal/appport"
 	"dodo/internal/cli"
 	"dodo/internal/client"
@@ -505,7 +504,6 @@ func runStandaloneV2(cfg config.Config, target, resumeID string, noSession bool)
 	mgr := core.NewWorkspaceManager(core.ManagerOptions{
 		Root:                  root,
 		Config:                cfg,
-		AgentBackend:          nativebackend.New(),
 		ExternalAgentBackends: externalbackend.DefaultBackends(),
 		Version:               version,
 		BuildID:               buildID,

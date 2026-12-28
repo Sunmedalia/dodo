@@ -102,9 +102,9 @@ func TestStartupFirstByteNotLostAndBoundedBackpressureDrain(t *testing.T) {
 
 	// UI attached mode: visible terminal stays buffered until UI drains in 64 KiB slices.
 	mgr.SetUIAttached(true)
-	p := mgr.FocusKind(PaneTerminal)
-	if p == nil {
-		t.Fatal("expected terminal pane")
+	p, err := mgr.SplitActive(SplitHorizontal, PaneTerminal)
+	if err != nil || p == nil {
+		t.Fatalf("expected split terminal pane: %v", err)
 	}
 	tab := p.ActiveTerminal()
 	if tab == nil || tab.Session == nil {
@@ -203,9 +203,9 @@ func TestBackgroundHiddenTabConsumesVTWithoutTriggeringForegroundNotify(t *testi
 	defer mgr.Close()
 
 	mgr.SetUIAttached(true)
-	p := mgr.FocusKind(PaneTerminal)
-	if p == nil {
-		t.Fatal("expected terminal pane")
+	p, err := mgr.SplitActive(SplitHorizontal, PaneTerminal)
+	if err != nil || p == nil {
+		t.Fatalf("expected split terminal pane: %v", err)
 	}
 	tab := p.ActiveTerminal()
 	tb := wsBackend.lastBackend()
@@ -351,9 +351,9 @@ func TestVisibleToHiddenTransitionWithPendingOutputDoesNotStall(t *testing.T) {
 	defer mgr.Close()
 
 	mgr.SetUIAttached(true)
-	p := mgr.FocusKind(PaneTerminal)
-	if p == nil {
-		t.Fatal("expected terminal pane")
+	p, err := mgr.SplitActive(SplitHorizontal, PaneTerminal)
+	if err != nil || p == nil {
+		t.Fatalf("expected split terminal pane: %v", err)
 	}
 	tab := p.ActiveTerminal()
 	tb := wsBackend.lastBackend()
@@ -429,9 +429,9 @@ func TestBackgroundDrainTracksDirtyTabsWithoutFullScan(t *testing.T) {
 		t.Fatalf("expected empty drain targets when no dirty tabs, got %d", len(targets))
 	}
 
-	p := mgr.FocusKind(PaneTerminal)
-	if p == nil {
-		t.Fatal("expected terminal pane")
+	p, err := mgr.SplitActive(SplitHorizontal, PaneTerminal)
+	if err != nil || p == nil {
+		t.Fatalf("expected split terminal pane: %v", err)
 	}
 	tab := p.ActiveTerminal()
 	tb := wsBackend.lastBackend()

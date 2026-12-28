@@ -13,14 +13,11 @@ import (
 
 // CLIOverrides carries explicit command-line flag overrides (highest precedence).
 type CLIOverrides struct {
-	Theme        string
-	DefaultAgent string
-	ClientMode   string
-	ProviderID   string
-	Model        string
-	Mode         string
-	MaxSteps     *int
-	MaxCostUSD   *float64
+	Theme      string
+	ClientMode string
+	BotModel   string
+	BotKind    string
+	BotMaxStep *int
 }
 
 // LoadOptions configures layered configuration resolution:
@@ -89,18 +86,14 @@ func LoadWithOptions(opts LoadOptions) (Config, error) {
 		}
 	}
 
-	// Load secrets using the configured secretBackend (defaults to 0600 file sidecar).
+	// Load optional 0600 Bot API key sidecar.
 	if c.FilePath != "" {
-		bundle, warns, serr := loadSecretsForConfig(c.FilePath, c.SecretBackend)
-		if len(warns) > 0 {
-			c.LoadWarnings = append(c.LoadWarnings, warns...)
+		botKey, berr := LoadBotAPIKey(c.FilePath)
+		if berr != nil {
+			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring %s: %v", filepath.Base(BotSecretPath(c.FilePath)), berr))
+		} else {
+			c.BotAPIKey = botKey
 		}
-		if serr != nil {
-			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring %s: %v (API keys from it are unavailable)", filepath.Base(AgentSecretsPath(c.FilePath)), serr))
-			bundle = AgentSecretsBundle{}
-		}
-		c.AgentSecrets = bundle.Providers
-		c.AgentMCPSecrets = bundle.MCPSecrets
 	}
 
 	// Layer 2: Project config (.dodo/config.jsonc or .dodo/config.json) with graded trust.
@@ -244,12 +237,12 @@ var (
 		"$schema", "userName", "activityIcons", "mouseCapture", "sidebarShowPanes", "sidebarLayout", "desktopNotifications", "trustedFolders",
 		"shell", "shellArgs", "shellIntegration", "terminalScrollback", "terminalNotificationsInbox",
 		"sessionRestore", "windowSizePolicy", "multiClientMode", "clientMode", "extraPaths", "tools", "theme",
-		"keybindings", "worktree", "scripts", "agents", "defaultAgent", "groupPresets", "agentReview", "nativeAgent", "secretBackend",
+		"keybindings", "worktree", "scripts", "agents", "hooks", "groupPresets", "agentReview", "bot",
 	}
 	untrustedTopAllowlist = []string{
 		"$schema", "activityIcons", "mouseCapture", "sidebarShowPanes", "sidebarLayout", "desktopNotifications", "terminalScrollback",
 		"terminalNotificationsInbox", "windowSizePolicy", "multiClientMode", "clientMode",
-		"theme", "agentReview", "nativeAgent",
+		"theme", "agentReview",
 	}
 	themeAllowlist = []string{
 		"name", "mode", "dark", "light", "background", "foreground", "accent", "syntax",
@@ -261,35 +254,9 @@ var (
 	agentReviewAllowlist = []string{
 		"autoSaveOnReject", "autoAttachContext", "defaultViewMode",
 	}
-	nativeAgentCanonicalKeys = []string{
-		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
-		"subagentProvider", "subagentModel", "compactionProvider", "compactionModel",
-		"fallbackModels", "promptCacheTTL", "messageCacheTTL", "mcpDeferredLoading", "defaultMode", "reasoningEffort",
-		"contextWindow", "maxInputTokens", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
-		"goalMaxIterations", "loopDefaultMaxIterations",
-		"autoCompact", "compactionThreshold", "autoVerify", "enableRepoMap", "sandboxCommands",
-		"sensitiveFilePolicy", "requireCommandPermission", "permissionTimeoutSec",
-		"providers", "models", "hooks", "mcpServers", "web", "skills", "ui",
-	}
-	untrustedNativeSafeScalarKeys = []string{
-		"backgroundCompaction", "enabled", "defaultProvider", "defaultModel",
-		"subagentProvider", "subagentModel", "compactionProvider", "compactionModel",
-		"promptCacheTTL", "messageCacheTTL", "mcpDeferredLoading", "reasoningEffort",
-		"contextWindow", "maxInputTokens", "maxOutputTokens", "maxStepsPerTurn", "maxCostUSDPerTurn",
-		"goalMaxIterations", "loopDefaultMaxIterations",
-		"autoCompact", "compactionThreshold", "autoVerify", "enableRepoMap", "permissionTimeoutSec",
-	}
-	nativeUIAllowlist     = []string{"thinkingDisplay", "showToolArgs", "showTimestamps", "showTokenSpeed"}
-	nativeWebCanonical    = []string{"enabled", "searchProvider", "requirePermission", "timeoutSeconds", "maxResults"}
-	nativeSkillsCanonical = []string{"disabled", "extraDirs", "disableCompatDirs"}
-	nativeSkillsUntrusted = []string{"disabled", "disableCompatDirs"}
-	providerCanonicalKeys = []string{
-		"preset", "kind", "name", "baseURL", "apiKeyEnv", "defaultModel", "contextWindow",
-		"maxInputTokens", "maxOutputTokens", "models", "headers", "useSSHNetwork", "allowInsecureHTTP",
-		"timeoutSec", "promptCacheTTL", "messageCacheTTL", "promptCacheKey", "disabled",
-	}
-	untrustedProviderAllowlist = []string{
-		"name", "defaultModel", "contextWindow", "maxInputTokens", "maxOutputTokens", "models", "timeoutSec", "promptCacheTTL", "messageCacheTTL", "promptCacheKey", "disabled",
+	botCanonicalKeys = []string{
+		"enabled", "kind", "baseURL", "apiKeyEnv", "model", "headers",
+		"allowInsecureHTTP", "maxSteps", "timeoutSec", "confirmDestructive",
 	}
 	acpAgentCanonicalKeys = []string{
 		"name", "command", "args", "env", "initTimeoutSec", "permissionTimeoutSec",
@@ -306,10 +273,6 @@ func applyEnvLayer(c *Config) {
 		} else {
 			c.LoadWarnings = append(c.LoadWarnings, fmt.Sprintf("ignoring unknown DODO_THEME=%q", themeName))
 		}
-	}
-	if defAgent := strings.TrimSpace(os.Getenv("DODO_DEFAULT_AGENT")); defAgent != "" {
-		c.DefaultAgent = defAgent
-		c.Sources["defaultAgent"] = SourceEnv
 	}
 	if userName := strings.TrimSpace(os.Getenv("DODO_USER_NAME")); userName != "" {
 		if err := ValidateUserName(userName); err == nil {
@@ -344,33 +307,21 @@ func applyCLILayer(c *Config, cli *CLIOverrides) {
 			c.Sources["theme.name"] = SourceCLI
 		}
 	}
-	if a := strings.TrimSpace(cli.DefaultAgent); a != "" {
-		c.DefaultAgent = a
-		c.Sources["defaultAgent"] = SourceCLI
-	}
 	if cm := strings.TrimSpace(cli.ClientMode); cm != "" {
 		c.ClientMode = cm
 		c.Sources["clientMode"] = SourceCLI
 	}
-	if p := strings.TrimSpace(cli.ProviderID); p != "" {
-		c.NativeAgent.DefaultProvider = p
-		c.Sources["nativeAgent.defaultProvider"] = SourceCLI
+	if k := strings.TrimSpace(cli.BotKind); k != "" {
+		c.Bot.Kind = k
+		c.Sources["bot.kind"] = SourceCLI
 	}
-	if m := strings.TrimSpace(cli.Model); m != "" {
-		c.NativeAgent.DefaultModel = m
-		c.Sources["nativeAgent.defaultModel"] = SourceCLI
+	if m := strings.TrimSpace(cli.BotModel); m != "" {
+		c.Bot.Model = m
+		c.Sources["bot.model"] = SourceCLI
 	}
-	if mode := strings.TrimSpace(cli.Mode); mode != "" {
-		c.NativeAgent.DefaultMode = mode
-		c.Sources["nativeAgent.defaultMode"] = SourceCLI
-	}
-	if cli.MaxSteps != nil && *cli.MaxSteps >= 0 {
-		c.NativeAgent.MaxStepsPerTurn = *cli.MaxSteps
-		c.Sources["nativeAgent.maxStepsPerTurn"] = SourceCLI
-	}
-	if cli.MaxCostUSD != nil && *cli.MaxCostUSD >= 0 {
-		c.NativeAgent.MaxCostUSDPerTurn = *cli.MaxCostUSD
-		c.Sources["nativeAgent.maxCostUSDPerTurn"] = SourceCLI
+	if cli.BotMaxStep != nil && *cli.BotMaxStep > 0 {
+		c.Bot.MaxSteps = *cli.BotMaxStep
+		c.Sources["bot.maxSteps"] = SourceCLI
 	}
 }
 
@@ -378,13 +329,8 @@ func finalizeLoadedConfig(c *Config) error {
 	if err := c.normalizeAgents(); err != nil {
 		return err
 	}
-	if err := c.normalizeNativeAgent(); err != nil {
+	if err := c.normalizeBot(); err != nil {
 		return err
-	}
-	for id, srv := range c.ProjectMCPServers {
-		if err := ValidateMCPServerConfig(id, srv); err != nil {
-			return fmt.Errorf("project nativeAgent.mcpServers.%s: %w", id, err)
-		}
 	}
 	if err := ValidateWorktreeConfig(c.Worktree); err != nil {
 		return err
@@ -456,12 +402,6 @@ func finalizeLoadedConfig(c *Config) error {
 	if err := validateToolsMap("tools", c.Tools); err != nil {
 		return err
 	}
-	switch strings.ToLower(strings.TrimSpace(c.SecretBackend)) {
-	case "", "file", "keychain":
-		c.SecretBackend = strings.ToLower(strings.TrimSpace(c.SecretBackend))
-	default:
-		return fmt.Errorf("secretBackend must be file or keychain")
-	}
 	return nil
 }
 
@@ -517,26 +457,6 @@ func cloneAgentsMap(m map[string]AgentConfig) map[string]AgentConfig {
 			cp.Hooks = append([]AgentHookConfig(nil), v.Hooks...)
 		}
 		out[k] = cp
-	}
-	return out
-}
-
-func mergeLayerModels(inherited, project []ModelConfig) []ModelConfig {
-	if len(inherited) == 0 {
-		return project
-	}
-	out := make([]ModelConfig, 0, len(inherited)+len(project))
-	indexes := make(map[string]int, len(inherited))
-	for _, m := range inherited {
-		indexes[modelKey(m.Provider, m.ID)] = len(out)
-		out = append(out, cloneModelConfig(m))
-	}
-	for _, m := range project {
-		if i, ok := indexes[modelKey(m.Provider, m.ID)]; ok {
-			out[i] = m
-		} else {
-			out = append(out, m)
-		}
 	}
 	return out
 }

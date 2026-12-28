@@ -183,7 +183,7 @@ func TestReview3_CloseWorkspaceTabExpiresPaneMail(t *testing.T) {
 	m := review2Mgr(t)
 	m.FocusKind(core.PaneTerminal)
 	ws := m.ActiveWorkspace()
-	m.NewWorkspaceTabWithKind(core.PaneAgent)
+	m.NewWorkspaceTabWithKind(core.PaneTerminal)
 	tab := ws.WorkspaceTab
 	p := ws.ActivePane()
 	if tab == nil || p == nil {

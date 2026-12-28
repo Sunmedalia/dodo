@@ -26,8 +26,6 @@ type LaunchOpts struct {
 // Existing panes keep the configuration of their running process.
 func GroupLaunchOptions(agent string) (model bool, efforts []string) {
 	switch agent {
-	case config.NativeAgentID:
-		return true, []string{"off", "low", "medium", "high", "max"}
 	case "agy":
 		return true, []string{"none", "low", "medium", "high", "xhigh", "max"}
 	case "pi":
@@ -88,9 +86,6 @@ func groupLaunchArgs(agent, model, effort string) ([]string, error) {
 	}
 	if effort != "" && !GroupEffortSupported(agent, effort) {
 		return nil, fmt.Errorf("unsupported effort %q for %s", effort, agent)
-	}
-	if agent == config.NativeAgentID {
-		return nil, nil
 	}
 	var args []string
 	switch agent {
