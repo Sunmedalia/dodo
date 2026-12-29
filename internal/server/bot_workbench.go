@@ -5,19 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"dodo/internal/agentbackend/external"
 	"dodo/internal/appport"
 	"dodo/internal/bot"
-	"dodo/internal/config"
 	"dodo/internal/core"
 	"dodo/internal/orchestration"
 	"dodo/internal/server/muxrpc"
-	"dodo/internal/toolpath"
 )
 
 // botWorkbenchAdapter implements bot.WorkbenchOps strictly via Dodo's
@@ -116,25 +112,28 @@ func (a *botWorkbenchAdapter) WaitPaneStream(ctx context.Context, req bot.WaitPa
 
 func (a *botWorkbenchAdapter) waitPaneInternal(ctx context.Context, req bot.WaitPaneRequest, onOutput func(string) bool) (bot.WaitPaneResult, error) {
 	res, err := a.disp.k.WaitPane(ctx, core.KernelWaitRequest{
-		Target:             req.Target,
-		Idle:               req.Idle,
-		Blocked:            req.Blocked,
-		Error:              req.Error,
-		Match:              req.Match,
-		Exit:               req.Exit,
-		ExternalState:      req.ExternalState,
-		ExternalAgentReady: req.ExternalAgentReady,
-		StableMs:           req.StableMs,
-		StallMs:            req.StallMs,
-		AfterSend:          req.AfterSend,
-		PreFeedSeq:         req.PreFeedSeq,
-		PreEventSeq:        req.PreEventSeq,
-		HasPreEventSeq:     req.HasPreEventSeq,
-		JoinWrapped:        req.JoinWrapped,
-		TimeoutMs:          req.TimeoutMs,
-		LastLines:          req.LastLines,
-		ScrollbackLines:    req.ScrollbackLines,
-		Capture:            true,
+		Target:               req.Target,
+		Idle:                 req.Idle,
+		Blocked:              req.Blocked,
+		Error:                req.Error,
+		Match:                req.Match,
+		Exit:                 req.Exit,
+		ExternalState:        req.ExternalState,
+		ExternalAgentReady:   req.ExternalAgentReady,
+		StableMs:             req.StableMs,
+		StallMs:              req.StallMs,
+		AfterSend:            req.AfterSend,
+		PreFeedSeq:           req.PreFeedSeq,
+		PreCmdSeq:            req.PreCmdSeq,
+		PreExternalUpdatedMs: req.PreExternalUpdatedMs,
+		PreEventSeq:          req.PreEventSeq,
+		HasPreEventSeq:       req.HasPreEventSeq,
+		RequireOutput:        req.RequireOutput,
+		JoinWrapped:          req.JoinWrapped,
+		TimeoutMs:            req.TimeoutMs,
+		LastLines:            req.LastLines,
+		ScrollbackLines:      req.ScrollbackLines,
+		Capture:              true,
 	}, onOutput)
 
 	timedOut := false
@@ -163,6 +162,7 @@ func (a *botWorkbenchAdapter) waitPaneInternal(ctx context.Context, req bot.Wait
 		ExternalAgent:      res.ExternalAgent,
 		ExternalAgentState: res.ExternalAgentState,
 		ErrorMessage:       res.ErrorMessage,
+		HookReply:          res.HookReply,
 	}
 	if timedOut {
 		if out.Reason == "" {
@@ -199,10 +199,18 @@ func (a *botWorkbenchAdapter) PromptPane(ctx context.Context, req bot.PromptPane
 	if lines <= 0 {
 		lines = 120
 	}
-	var beforeCap appport.TerminalCapture
+	var beforeText string
 	var haveBefore bool
-	if c, cerr := a.CapturePane(ctx, req.Target, max(lines, 200)); cerr == nil {
-		beforeCap = c
+	if capRes, cerr := a.disp.CapturePaneDomain(muxrpc.CaptureRequest{
+		Target:          req.Target,
+		ScrollbackLines: max(req.ScrollbackLines, lines*2),
+		LastLines:       max(lines, 200),
+		JoinWrapped:     true,
+	}); cerr == nil {
+		beforeText = capRes.Text
+		if beforeText == "" && len(capRes.Lines) > 0 {
+			beforeText = strings.Join(capRes.Lines, "\n")
+		}
 		haveBefore = true
 	}
 
@@ -239,9 +247,9 @@ func (a *botWorkbenchAdapter) PromptPane(ctx context.Context, req bot.PromptPane
 		if rawText == "" && len(res.Capture.Lines) > 0 {
 			rawText = strings.Join(res.Capture.Lines, "\n")
 		}
-		delta := bot.ExtractHarnessReply(beforeCap.Text, rawText, req.Prompt)
+		delta := bot.ExtractHarnessReply(beforeText, rawText, req.Prompt)
 		if delta == "" {
-			delta = bot.ComputeDeltaText(beforeCap.Text, rawText)
+			delta = bot.ComputeDeltaText(beforeText, rawText)
 		}
 		out.DeltaText = delta
 		if out.Reply == "" {
@@ -270,167 +278,6 @@ func (a *botWorkbenchAdapter) ExecPane(ctx context.Context, req bot.ExecPaneRequ
 		Output:      res.Output,
 		ElapsedMs:   res.ElapsedMs,
 	}, nil
-}
-
-func (a *botWorkbenchAdapter) resolveHarnessBinary(ctx context.Context, harness, model, effort string) (string, []string, []string, error) {
-	id := strings.ToLower(strings.TrimSpace(harness))
-	if norm, err := config.NormalizeHookAgentID(id); err == nil {
-		id = norm
-	}
-	if ext := a.disp.m.ExternalAgentFor(id); ext != nil {
-		if resolver := a.disp.k.ToolResolver(); resolver != nil {
-			spec, err := ext.ResolveLaunch(ctx, botToolResolverAdapter{r: resolver}, "", model, effort, nil)
-			if err == nil && filepath.IsAbs(spec.Binary) {
-				return spec.Binary, append([]string(nil), spec.Args...), append([]string(nil), spec.Env...), nil
-			}
-		}
-	}
-	req := toolpath.ResolveRequest{Primary: toolpath.Candidate{Command: id}, DisallowBatch: true}
-	if bins := config.HarnessBinaries(id); len(bins) > 0 {
-		req.Primary.Command = bins[0]
-		for _, alt := range bins[1:] {
-			req.Fallbacks = append(req.Fallbacks, toolpath.Candidate{Command: alt})
-		}
-	}
-	if resolver := a.disp.k.ToolResolver(); resolver != nil {
-		if res, err := resolver.Resolve(req); err == nil && filepath.IsAbs(res.Path) {
-			args, err := external.BuildInteractiveArgs(id, model, effort)
-			return res.Path, args, nil, err
-		}
-	}
-	for _, cand := range append([]string{req.Primary.Command}, func() []string {
-		var out []string
-		for _, f := range req.Fallbacks {
-			out = append(out, f.Command)
-		}
-		return out
-	}()...) {
-		if path, err := exec.LookPath(cand); err == nil && filepath.IsAbs(path) {
-			args, err := external.BuildInteractiveArgs(id, model, effort)
-			return path, args, nil, err
-		}
-	}
-	return "", nil, nil, appport.NewError(appport.CodeNotFound, fmt.Sprintf("harness executable for %q not found", id))
-}
-
-type botToolResolverAdapter struct {
-	r *toolpath.Resolver
-}
-
-func (a botToolResolverAdapter) ResolveCommand(command string) (string, error) {
-	res, err := a.r.Resolve(toolpath.ResolveRequest{
-		Primary:       toolpath.Candidate{Command: command},
-		DisallowBatch: true,
-	})
-	if err != nil {
-		return "", err
-	}
-	return res.Path, nil
-}
-
-func (a *botWorkbenchAdapter) ResolveBotWorkspace(target string) (string, error) {
-	ws, err := a.disp.k.ResolveWorkspaceTarget(strings.TrimSpace(target))
-	if err != nil {
-		return "", mapControlErr(err)
-	}
-	if ws.UID != "" {
-		return ws.UID, nil
-	}
-	return ws.Ref, nil
-}
-
-func (a *botWorkbenchAdapter) SpawnBotHarnessPane(ctx context.Context, req bot.BotHarnessSpawnRequest) (bot.BotHarnessPaneInfo, error) {
-	wsSpec := strings.TrimSpace(req.Workspace)
-	ws, err := a.disp.k.ResolveWorkspaceTarget(wsSpec)
-	if err != nil {
-		return bot.BotHarnessPaneInfo{}, mapControlErr(err)
-	}
-	targetSpec := ws.Ref
-	binPath, args, env, err := a.resolveHarnessBinary(ctx, req.Harness, req.Model, req.ReasoningLevel)
-	if err != nil {
-		return bot.BotHarnessPaneInfo{}, err
-	}
-	launchOpts := external.InteractiveLaunchOpts{
-		Program:     binPath,
-		ProgramArgs: append(args, req.ExtraArgs...),
-		ExtraEnv:    env,
-	}
-	permMode := config.NormalizeBotPermissionMode(req.PermissionMode)
-	if warning := external.ConfigureInteractiveLaunch(ctx, &launchOpts, req.Harness, permMode, ws.Root, req.Model); warning != "" && permMode == config.BotPermReadOnly {
-		return bot.BotHarnessPaneInfo{}, appport.NewError(appport.CodeInvalidArgument, warning)
-	}
-
-	extraEnv := append([]string(nil), launchOpts.ExtraEnv...)
-	extraEnv = append(extraEnv,
-		"DODO_BOT_ID="+req.BotID,
-		"DODO_BOT_NAME="+req.BotName,
-		"DODO_PANE_ROLE=bot",
-		"DODO_BOT_PERMISSION_MODE="+permMode,
-	)
-	if req.SelfPaneUID != "" {
-		extraEnv = append(extraEnv, "DODO_BOT_CHAT_PANE_UID="+req.SelfPaneUID)
-	}
-	if req.SelfPaneRef != "" {
-		extraEnv = append(extraEnv, "DODO_BOT_CHAT_PANE_REF="+req.SelfPaneRef)
-	}
-
-	title := strings.TrimSpace(req.BotName)
-	if title == "" {
-		title = req.Harness
-	}
-	info, err := a.disp.k.SplitPane(core.KernelSplitOptions{
-		Target: targetSpec,
-		Kind:   core.PaneTerminal,
-		TermOpts: core.KernelTerminalSpawnOpts{
-			Program:       launchOpts.Program,
-			ProgramArgs:   launchOpts.ProgramArgs,
-			Dir:           ws.Root,
-			Title:         "Bot: " + title,
-			ExtraEnv:      extraEnv,
-			OwnerBotID:    req.BotID,
-			ManagedHidden: true,
-		},
-	})
-	if err != nil {
-		return bot.BotHarnessPaneInfo{}, mapControlErr(err)
-	}
-	return bot.BotHarnessPaneInfo{
-		WorkspaceID: info.WorkspaceID,
-		PaneID:      info.PaneID,
-		PaneUID:     info.UID,
-		PaneRef:     info.Ref,
-		FeedSeq:     info.FeedSeq,
-	}, nil
-}
-
-func (a *botWorkbenchAdapter) CloseBotBackingPane(ctx context.Context, paneUID string) error {
-	if strings.TrimSpace(paneUID) == "" {
-		return nil
-	}
-	if ctx != nil && ctx.Err() != nil {
-		ctx = context.Background()
-	}
-	_, err := a.disp.KillPaneDomain(muxrpc.TargetRequest{Target: paneUID, Force: true})
-	if err != nil && appport.IsCode(mapControlErr(err), appport.CodeNotFound) {
-		return nil
-	}
-	return mapControlErr(err)
-}
-
-func (a *botWorkbenchAdapter) IsPaneAlive(ctx context.Context, paneUID string) (bool, appport.PaneInfo) {
-	if strings.TrimSpace(paneUID) == "" {
-		return false, appport.PaneInfo{}
-	}
-	snap, err := a.local.ListWorkspaces(ctx)
-	if err != nil {
-		return false, appport.PaneInfo{}
-	}
-	for _, p := range snap.Panes {
-		if p.UID == paneUID {
-			return !p.Exited, p
-		}
-	}
-	return false, appport.PaneInfo{}
 }
 
 func (a *botWorkbenchAdapter) ListScripts(ctx context.Context, workspace string) (appport.ScriptsListResult, error) {

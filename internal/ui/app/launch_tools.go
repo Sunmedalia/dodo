@@ -162,11 +162,11 @@ func mergeLaunchableHarnesses(list []appport.EcosystemExternalHarnessInfo) []lau
 
 func (m *WorkbenchModel) handleLaunchToolsLoaded(msg launchToolsLoadedMsg) {
 	lt := &m.ops.launchTools
-	if msg.seq != lt.seq || msg.root != m.activeWorkspaceRoot() {
+	if msg.seq != lt.seq {
 		return
 	}
 	lt.loading = false
-	if msg.err != nil {
+	if msg.err != nil || msg.root != m.activeWorkspaceRoot() {
 		return
 	}
 	lt.root = msg.root
@@ -178,6 +178,7 @@ func (m *WorkbenchModel) handleLaunchToolsLoaded(msg launchToolsLoadedMsg) {
 	}
 
 	m.rebuildNewTabPickerItems()
+	m.refreshBotProfileFormHarnesses()
 	if m.overlay == overlayMenu && m.contextMenu != nil {
 		switch lt.menuKind {
 		case "newtab":
@@ -323,8 +324,7 @@ func (m *WorkbenchModel) handlePaneHostAction(act pane.HostAction) runtime.Cmd {
 	case "toggle_bot_terminal":
 		return m.toggleBotBackingTerminal(strings.TrimSpace(act.Target))
 	case "open_bot_editor":
-		m.openBotProfileForm(nil)
-		return nil
+		return m.openBotProfileForm(nil)
 	case "open_group":
 		return m.openGroupPaneWithID(strings.TrimSpace(act.Target))
 	case "hide_pane":

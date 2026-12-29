@@ -231,6 +231,7 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 		}
 	}
 
+	fm.dropdownAnchor = layout.Rect{}
 	for i := range fm.Fields {
 		fl := layouts[i]
 		if !fl.visible {
@@ -288,17 +289,21 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 
 		case FieldSelect:
 			if sy >= rect.Y && sy < limitY {
-				cur := ""
-				if f.OptionIdx >= 0 && f.OptionIdx < len(f.Options) {
-					cur = f.Options[f.OptionIdx]
+				if f.Dropdown {
+					fm.renderDropdownField(body, hm, modalID, x, sy, w, bodyZ, i, f, label, focused, lblSt, th)
+				} else {
+					cur := ""
+					if f.OptionIdx >= 0 && f.OptionIdx < len(f.Options) {
+						cur = f.Options[f.OptionIdx]
+					}
+					line := label + ": ◂ " + cur + " ▸"
+					st := lblSt
+					if focused {
+						body.Fill(layout.Rect{X: x, Y: sy, W: w, H: 1}, ' ', th.SelectionStyle())
+						st = th.SelectionStyle()
+					}
+					body.DrawTextEllipsis(x, sy, w, line, st)
 				}
-				line := label + ": ◂ " + cur + " ▸"
-				st := lblSt
-				if focused {
-					body.Fill(layout.Rect{X: x, Y: sy, W: w, H: 1}, ' ', th.SelectionStyle())
-					st = th.SelectionStyle()
-				}
-				body.DrawTextEllipsis(x, sy, w, line, st)
 			}
 
 		case FieldCombo:
@@ -488,5 +493,8 @@ func (fm *FormModal) RenderBody(body *render.Canvas, hm *render.HitMap, rect lay
 			ZIndex:  bodyZ + 2,
 			Data:    formHitData{modalID: modalID, action: "cancel"},
 		}, th)
+	}
+	if fm.dropdownOpen {
+		fm.renderOpenDropdown(body, hm, rect, bodyZ, th)
 	}
 }

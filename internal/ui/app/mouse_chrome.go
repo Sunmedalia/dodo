@@ -269,8 +269,7 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		}
 	case id == "sidebar:new_ws", id == "sidebar:new_ws_top":
 		if m.sidebarMode == sidebarModeBots {
-			m.openBotProfileForm(nil)
-			return nil
+			return m.openBotProfileForm(nil)
 		}
 		if m.sidebarMode == sidebarModeGroups {
 			return m.openCreateGroupForm()

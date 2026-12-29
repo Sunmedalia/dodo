@@ -13,9 +13,10 @@ import (
 
 // KernelTerminalSpawnOpts specifies terminal creation parameters for Kernel mutations.
 type KernelTerminalSpawnOpts struct {
-	Program       string
-	ProgramArgs   []string
-	Dir           string
+	Program        string
+	ProgramArgs    []string
+	CleanupProgram func()
+	Dir            string
 	Title         string
 	Cmd           string
 	DirectCmd     bool
@@ -27,9 +28,10 @@ type KernelTerminalSpawnOpts struct {
 
 func (o KernelTerminalSpawnOpts) toInternal() terminalSpawnOpts {
 	return terminalSpawnOpts{
-		program:       o.Program,
-		programArgs:   append([]string(nil), o.ProgramArgs...),
-		Dir:           o.Dir,
+		program:        o.Program,
+		programArgs:    append([]string(nil), o.ProgramArgs...),
+		cleanupProgram: o.CleanupProgram,
+		Dir:            o.Dir,
 		Title:         o.Title,
 		Cmd:           o.Cmd,
 		DirectCmd:     o.DirectCmd,

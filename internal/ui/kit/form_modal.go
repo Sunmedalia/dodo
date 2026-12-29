@@ -3,6 +3,7 @@ package kit
 import (
 	"strings"
 
+	"dodo/internal/core/layout"
 	"dodo/internal/ui/inputbuf"
 	"github.com/gdamore/tcell/v3"
 )
@@ -30,6 +31,7 @@ type FormField struct {
 	BoolValue   bool
 	Options     []string
 	OptionIdx   int
+	Dropdown    bool
 	Required    bool
 	Secret      bool
 	Advanced    bool
@@ -80,12 +82,16 @@ type FormModal struct {
 	OnChange                func(fieldID string, fm *FormModal)
 	Validate                func(values map[string]string, bools map[string]bool) string
 
-	scrollY        int
-	maxScroll      int
-	lastFocusIdx   int
-	focusDirty     bool
-	advRevealDirty bool
-	lastMouseBtns  tcell.ButtonMask
+	scrollY          int
+	maxScroll        int
+	lastFocusIdx     int
+	focusDirty       bool
+	advRevealDirty   bool
+	lastMouseBtns    tcell.ButtonMask
+	dropdownOpen     bool
+	dropdownFieldIdx int
+	dropdownSel      int
+	dropdownAnchor   layout.Rect
 }
 
 // NewFormModal constructs a centered FormModal with standard keyboard hints.
@@ -190,6 +196,7 @@ func (fm *FormModal) Open(title, submitLabel string, fields []FormField, data an
 	fm.advRevealDirty = false
 	fm.lastMouseBtns = 0
 	fm.WaitRelease = false
+	fm.closeDropdown()
 }
 
 // FieldValue returns the current string value of fieldID.
@@ -326,6 +333,13 @@ func (fm *FormModal) SetFieldOptions(fieldID string, options []string, preserveV
 		} else {
 			f.Value = ""
 		}
+		if fm.dropdownOpen && fm.dropdownFieldIdx == i {
+			if len(f.Options) == 0 {
+				fm.closeDropdown()
+			} else {
+				fm.dropdownSel = max(0, min(f.OptionIdx, len(f.Options)-1))
+			}
+		}
 		return
 	}
 }
@@ -382,6 +396,7 @@ func (fm *FormModal) stepFocus(delta int) {
 	if fm == nil || len(fm.Fields) == 0 || delta == 0 {
 		return
 	}
+	fm.closeDropdown()
 	n := len(fm.Fields)
 	if !fm.isFocusableField(fm.FocusIdx) {
 		if first := fm.firstFocusableField(); first >= 0 {
@@ -483,6 +498,9 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 		return FormResult{}
 	}
 	name := NormalizeKey(ev)
+	if res, handled := fm.handleDropdownKey(name); handled {
+		return res
+	}
 	for _, act := range fm.ExtraActions {
 		if act.Key != "" && strings.EqualFold(act.Key, name) {
 			return FormResult{
@@ -544,6 +562,40 @@ func (fm *FormModal) HandleKey(ev *tcell.EventKey) FormResult {
 			return fm.trySubmit()
 		}
 	case FieldSelect:
+		if f.Dropdown {
+			switch name {
+			case "enter", "space":
+				if len(f.Options) > 0 {
+					fm.openDropdown(fm.FocusIdx)
+					return FormResult{Handled: true}
+				}
+				if name == "enter" {
+					return fm.trySubmit()
+				}
+				return FormResult{Handled: true}
+			case "left", "h":
+				if len(f.Options) > 0 {
+					f.OptionIdx = (f.OptionIdx - 1 + len(f.Options)) % len(f.Options)
+					f.Value = f.Options[f.OptionIdx]
+					fm.notifyChange(f.ID)
+				}
+				return FormResult{Handled: true}
+			case "right", "l":
+				if len(f.Options) > 0 {
+					f.OptionIdx = (f.OptionIdx + 1) % len(f.Options)
+					f.Value = f.Options[f.OptionIdx]
+					fm.notifyChange(f.ID)
+				}
+				return FormResult{Handled: true}
+			case "up":
+				fm.stepFocus(-1)
+				return FormResult{Handled: true}
+			case "down":
+				fm.stepFocus(1)
+				return FormResult{Handled: true}
+			}
+			return FormResult{Handled: true}
+		}
 		switch name {
 		case "left", "h":
 			if len(f.Options) > 0 {

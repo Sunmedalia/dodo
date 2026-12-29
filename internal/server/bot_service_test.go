@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,9 +15,11 @@ import (
 	"dodo/internal/bot"
 	"dodo/internal/config"
 	"dodo/internal/core"
+	"dodo/internal/core/hookctrl"
 	"dodo/internal/daemon"
 	"dodo/internal/llm"
 	"dodo/internal/server/muxrpc"
+	"dodo/internal/terminal"
 )
 
 type scriptedBotProvider struct {
@@ -347,5 +351,190 @@ func TestBotReadOnlyUnsupportedHarnessDoesNotSpawn(t *testing.T) {
 	_, err = adapter.SpawnBotHarnessPane(t.Context(), bot.BotHarnessSpawnRequest{BotID: "ops", Harness: name, Workspace: ws, PermissionMode: "read-only"})
 	if !appport.IsCode(err, appport.CodeInvalidArgument) {
 		t.Fatalf("expected unsupported read-only mode, got %v", err)
+	}
+}
+
+type stubHarnessAdapterOps struct {
+	*botWorkbenchAdapter
+	paneInfo bot.BotHarnessPaneInfo
+	paneUID  string
+	paneRef  string
+	mu       sync.Mutex
+	spawns   int
+}
+
+func (s *stubHarnessAdapterOps) SpawnBotHarnessPane(context.Context, bot.BotHarnessSpawnRequest) (bot.BotHarnessPaneInfo, error) {
+	s.mu.Lock()
+	s.spawns++
+	s.mu.Unlock()
+	return s.paneInfo, nil
+}
+
+func (s *stubHarnessAdapterOps) IsPaneAlive(_ context.Context, paneUID string) (bool, appport.PaneInfo) {
+	if paneUID != s.paneUID {
+		return false, appport.PaneInfo{}
+	}
+	return true, appport.PaneInfo{UID: s.paneUID, Ref: s.paneRef}
+}
+
+func TestBotHarnessRealKernelWaitPaneStreamEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{
+		Root:        t.TempDir(),
+		Config:      config.Default(),
+		DaemonID:    "d-bot-real-wait",
+		SkipTermPTY: true,
+	})
+	defer mgr.Close()
+
+	termPane := mgr.FocusKind(core.PaneTerminal)
+	if termPane == nil {
+		t.Fatal("expected initial terminal pane")
+	}
+	stub := newStubTermBackend()
+	sess, err := terminal.StartBackendWithOptions(stub, terminal.StartOptions{Width: 100, Height: 30})
+	if err != nil {
+		t.Fatalf("StartBackendWithOptions: %v", err)
+	}
+	termPane.ActiveTerminal().Session = sess
+	defer func() {
+		termPane.ActiveTerminal().Session = nil
+		sess.Close()
+	}()
+	feedSafe := func(b []byte) {
+		termPane.ActiveTerminal().VTMu.Lock()
+		sess.Feed(b)
+		termPane.ActiveTerminal().VTMu.Unlock()
+	}
+	// Seed Codex-style ready TUI banner + bracketed paste mode.
+	feedSafe([]byte("\x1b[?2004h╭──────────────────╮\r\n│ ›                │\r\n╰──────────────────╯\r\n  95% context left\r\n"))
+
+	disp := NewControlDispatcher(mgr)
+	defer disp.Close()
+	local := &localAppClient{m: mgr, disp: disp}
+	termRef := mgr.PaneRefByID(termPane.ID)
+	termPane.SetExternalAgent(&core.ExternalAgentStatus{
+		Agent:     "codex",
+		State:     "idle",
+		UpdatedAt: time.Now(),
+	})
+
+	ops := &stubHarnessAdapterOps{
+		botWorkbenchAdapter: &botWorkbenchAdapter{disp: disp, local: local},
+		paneInfo: bot.BotHarnessPaneInfo{
+			WorkspaceID: 1,
+			PaneID:      termPane.ID,
+			PaneUID:     termPane.UID,
+			PaneRef:     termRef,
+		},
+		paneUID: termPane.UID,
+		paneRef: termRef,
+	}
+
+	var evMu sync.Mutex
+	var events []bot.Event
+	bs := bot.NewSession(bot.Options{
+		Ops: ops,
+		ProfileProvider: func() (config.BotProfile, string) {
+			return config.BotProfile{
+				ID:             "real-codex",
+				Name:           "Codex Real",
+				Driver:         config.BotDriverHarness,
+				Harness:        "codex",
+				PermissionMode: config.BotPermBypass,
+			}, ""
+		},
+		OnEvent: func(ev bot.Event) {
+			evMu.Lock()
+			events = append(events, ev)
+			evMu.Unlock()
+		},
+	})
+	defer bs.Close()
+
+	// Helper to wait for incoming prompt payload written by SendKeys into stub PTY.
+	drainStubWrites := func() {
+		for {
+			select {
+			case <-stub.wrote:
+			default:
+				return
+			}
+		}
+	}
+	waitPromptWrite := func(substr string) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		var buf strings.Builder
+		for {
+			select {
+			case p := <-stub.wrote:
+				buf.Write(p)
+				if substr == "" || strings.Contains(buf.String(), substr) {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for prompt %q in stub harness PTY (got %q)", substr, buf.String())
+			}
+		}
+	}
+
+	turnStart := time.Now()
+	drainStubWrites()
+	// Turn 1: Real Kernel.WaitPane + onOutput (must NOT short-circuit at 0ms) + screen reply extraction.
+	if _, err := bs.Send(ctx, appport.BotSendRequest{Prompt: "summarize repo"}); err != nil {
+		t.Fatalf("Turn 1 Send: %v", err)
+	}
+	waitPromptWrite("summarize repo")
+	// Emit intermediate screen with busy indicator ("esc to interrupt"), then final markdown reply + chrome.
+	feedSafe([]byte("\r\n› summarize repo\r\nWorking...  esc to interrupt\r\n"))
+	time.Sleep(180 * time.Millisecond)
+	feedSafe([]byte("\r\n• ## Repo Summary\r\n\r\nKernel and mux are healthy.\r\n╭──────────────────╮\r\n│ ›                │\r\n╰──────────────────╯\r\n  90% context left\r\n"))
+
+	if err := bs.WaitIdle(ctx); err != nil {
+		t.Fatalf("Turn 1 WaitIdle: %v", err)
+	}
+	if dur := time.Since(turnStart); dur > 10*time.Second {
+		t.Fatalf("Turn 1 took %v (expected <10s; likely hit WaitPane timeout)", dur)
+	}
+	snap1 := bs.Snapshot()
+	if snap1.LastError != "" || len(snap1.Messages) != 2 {
+		t.Fatalf("unexpected Turn 1 snapshot: %+v", snap1)
+	}
+	if !strings.Contains(snap1.Messages[1].Text, "## Repo Summary") || !strings.Contains(snap1.Messages[1].Text, "Kernel and mux are healthy.") {
+		t.Fatalf("Turn 1 extracted text mismatch: %q", snap1.Messages[1].Text)
+	}
+	if strings.Contains(snap1.Messages[1].Text, "context left") {
+		t.Fatalf("Turn 1 failed to strip Codex chrome: %q", snap1.Messages[1].Text)
+	}
+
+	// Turn 2: Real Kernel.WaitPane captures HookReply from ProcessExternalHook("Stop", last_assistant_message).
+	turn2Start := time.Now()
+	drainStubWrites()
+	if _, err := bs.Send(ctx, appport.BotSendRequest{Prompt: "check hook stop"}); err != nil {
+		t.Fatalf("Turn 2 Send: %v", err)
+	}
+	waitPromptWrite("check hook stop")
+	feedSafe([]byte("\r\n› check hook stop\r\nThinking...  esc to interrupt\r\n"))
+	time.Sleep(80 * time.Millisecond)
+	if _, err := disp.k.ProcessExternalHook(ctx, hookctrl.Request{
+		Target: termRef,
+		Agent:  "codex",
+		Event:  "Stop",
+		Payload: map[string]any{
+			"last_assistant_message": "## Hook Reply\n\nVerified end-to-end via Stop hook.",
+		},
+	}); err != nil {
+		t.Fatalf("ProcessExternalHook Stop: %v", err)
+	}
+	if err := bs.WaitIdle(ctx); err != nil {
+		t.Fatalf("Turn 2 WaitIdle: %v", err)
+	}
+	if dur := time.Since(turn2Start); dur > 10*time.Second {
+		t.Fatalf("Turn 2 took %v (expected <10s; likely hit WaitPane timeout)", dur)
+	}
+	snap2 := bs.Snapshot()
+	if len(snap2.Messages) != 4 || snap2.Messages[3].Text != "## Hook Reply\n\nVerified end-to-end via Stop hook." {
+		t.Fatalf("Turn 2 expected HookReply via real Kernel.WaitPane, got %+v", snap2.Messages)
 	}
 }

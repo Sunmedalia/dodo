@@ -71,7 +71,7 @@ func (m *WorkbenchModel) renderSidebarSectionHeader(c *render.Canvas, hm *render
 			badge = fmt.Sprintf("%s%d", m.asciiGlyph("✗", "x"), errs)
 			badgeTone = kit.ToneError
 		} else if busy > 0 {
-			badge = fmt.Sprintf("%s%d", m.asciiGlyph("●", "*"), busy)
+			badge = fmt.Sprintf("%s%d", m.spinnerGlyph(), busy)
 			badgeTone = kit.ToneInfo
 		} else if unread > 0 {
 			badge = fmt.Sprintf("%s%d", m.asciiGlyph("✓", "+"), unread)
@@ -537,7 +537,11 @@ func (m *WorkbenchModel) renderSidebarRow(c *render.Canvas, hm *render.HitMap, r
 		if row.BotError {
 			drawRightChip(m.asciiGlyph("✗", "x"), kit.ToneError)
 		} else if row.BotBusy {
-			drawRightChip(m.asciiGlyph("●", "*"), kit.ToneInfo)
+			lbl := m.spinnerGlyph() + " run"
+			if rect.W < 24 {
+				lbl = m.spinnerGlyph()
+			}
+			drawRightChip(lbl, kit.ToneInfo)
 		} else if row.UnreadDone > 0 {
 			drawRightChip(fmt.Sprintf("%s%d", m.asciiGlyph("✓", "+"), row.UnreadDone), kit.ToneSuccess)
 		}

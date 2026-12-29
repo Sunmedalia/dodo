@@ -79,14 +79,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		y++
 	}
 
-	// 2. Bottom hint bar (1 row when space permits).
-	if bottomY-y >= 5 {
-		hintRect := layout.Rect{X: bounds.X, Y: bottomY - 1, W: bounds.W, H: 1}
-		m.renderHintBar(canvas, hintRect, th, ctx)
-		bottomY--
-	}
-
-	// 3. Bordered MultilineComposer.
+	// 2. Bordered MultilineComposer.
 	var compRect layout.Rect
 	if bottomY > y {
 		compH := 3
@@ -104,7 +97,7 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		m.composerRect = layout.Rect{}
 	}
 
-	// 4. Conditional pending confirmation banner.
+	// 3. Conditional pending confirmation banner.
 	if m.snap.PendingConfirm != nil && bottomY-y >= 3 {
 		cH := min(3, bottomY-y)
 		cRect := layout.Rect{X: bounds.X, Y: bottomY - cH, W: bounds.W, H: cH}
@@ -112,20 +105,36 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		bottomY = cRect.Y
 	}
 
-	// 5. Conditional error or live-tool activity bar.
+	// 4. Conditional running status, error, or slash command preview/notice bar.
 	errBanner := strings.TrimSpace(m.errText)
 	if errBanner == "" {
 		errBanner = strings.TrimSpace(m.snap.LastError)
 	}
-	if errBanner != "" && bottomY-y >= 2 {
+	if m.isBusy() && bottomY-y >= 2 {
+		sRect := layout.Rect{X: bounds.X, Y: bottomY - 1, W: bounds.W, H: 1}
+		bg := cardTintBG(th)
+		canvas.Fill(sRect, ' ', tcell.StyleDefault.Background(bg))
+		phase := m.activeRunPhase()
+		elapsed := ""
+		if sec := m.elapsedSeconds(); sec > 0 {
+			elapsed = fmt.Sprintf(" (%ds)", sec)
+		}
+		line := fmt.Sprintf("%s %s%s · ^C stop", m.spinnerGlyph(ctx.ASCII), phase, elapsed)
+		canvas.DrawTextEllipsis(sRect.X+1, sRect.Y, max(1, sRect.W-2), line, tcell.StyleDefault.Foreground(th.Info).Background(bg).Bold(true))
+		bottomY--
+	} else if errBanner != "" && bottomY-y >= 2 {
 		eRect := layout.Rect{X: bounds.X, Y: bottomY - 1, W: bounds.W, H: 1}
 		canvas.Fill(eRect, ' ', tcell.StyleDefault.Foreground(th.Error).Background(cardTintBG(th)))
 		canvas.DrawTextEllipsis(eRect.X+1, eRect.Y, max(1, eRect.W-2), "! "+errBanner, tcell.StyleDefault.Foreground(th.Error).Background(cardTintBG(th)).Bold(true))
 		bottomY--
-	} else if (m.snap.Busy || m.sending) && m.liveToolNote != "" && bottomY-y >= 2 {
+	} else if statusTxt, statusTone := m.composerStatusLine(ctx); statusTxt != "" && bottomY-y >= 2 {
 		sRect := layout.Rect{X: bounds.X, Y: bottomY - 1, W: bounds.W, H: 1}
 		canvas.Fill(sRect, ' ', th.PanelStyle())
-		canvas.DrawTextEllipsis(sRect.X+1, sRect.Y, max(1, sRect.W-2), uiGlyph(ctx, "● ", "* ")+m.liveToolNote, th.InfoStyle())
+		fg := th.TextMuted
+		if statusTone != kit.ToneNeutral {
+			fg = kit.ToneColor(statusTone, th)
+		}
+		canvas.DrawTextEllipsis(sRect.X+1, sRect.Y, max(1, sRect.W-2), statusTxt, tcell.StyleDefault.Foreground(fg).Background(th.Surface0))
 		bottomY--
 	}
 
@@ -133,9 +142,14 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		m.renderComposerBox(canvas, compRect, th, ctx)
 	}
 
-	// 6. Transcript body.
+	// 5. Transcript body.
 	txRect := layout.Rect{X: bounds.X, Y: y, W: bounds.W, H: max(0, bottomY-y)}
 	m.renderTranscript(canvas, txRect, th, ctx)
+
+	// 6. Floating slash completion popup above the composer.
+	if m.popupOpen && compRect.H > 0 {
+		m.renderSlashPopup(canvas, bounds, compRect.Y, th, ctx)
+	}
 }
 
 func (m *Model) renderTopBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
@@ -143,11 +157,7 @@ func (m *Model) renderTopBar(c *render.Canvas, rect layout.Rect, th theme.Theme,
 	lx := rect.X + 1
 	rx := rect.X + rect.W - 1
 
-	// Right-aligned controls: Config, Clear, Restart, [Terminal], [Mode Pill]
-	rx = m.drawBtn(c, rx, lx+12, rect.Y, "Config", kit.ToneNeutral, false, m.btnID("config"), th, ctx)
-	rx = m.drawBtn(c, rx-1, lx+12, rect.Y, "Clear", kit.ToneNeutral, false, m.btnID("clear"), th, ctx)
-	rx = m.drawBtn(c, rx-1, lx+12, rect.Y, "Restart", kit.ToneNeutral, false, m.btnID("restart"), th, ctx)
-
+	// Right-aligned minimal controls: [Terminal] (harness only), [Mode Pill], optional [Running Ns]
 	if strings.EqualFold(m.snap.Driver, "harness") || m.snap.BackingPaneUID != "" {
 		termTone := kit.ToneNeutral
 		termActive := false
@@ -155,7 +165,8 @@ func (m *Model) renderTopBar(c *render.Canvas, rect layout.Rect, th theme.Theme,
 			termTone = kit.ToneInfo
 			termActive = true
 		}
-		rx = m.drawBtn(c, rx-1, lx+12, rect.Y, "Terminal", termTone, termActive, m.btnID("terminal"), th, ctx)
+		rx = m.drawBtn(c, rx, lx+12, rect.Y, "Terminal", termTone, termActive, m.btnID("terminal"), th, ctx)
+		rx--
 	}
 
 	mode := m.effectivePermissionMode()
@@ -167,12 +178,28 @@ func (m *Model) renderTopBar(c *render.Canvas, rect layout.Rect, th theme.Theme,
 	case modeReadOnly:
 		modeTone = kit.ToneNeutral
 	}
-	rx = m.drawBtn(c, rx-1, lx+8, rect.Y, modeLbl, modeTone, mode == modeBypass, m.btnID("mode"), th, ctx)
+	rx = m.drawBtn(c, rx, lx+8, rect.Y, modeLbl, modeTone, mode == modeBypass, m.btnID("mode"), th, ctx)
 
-	// Left-aligned title + subtitle + optional self-pane coordinate.
+	if m.isBusy() {
+		runLbl := m.spinnerGlyph(ctx.ASCII) + " Running"
+		if sec := m.elapsedSeconds(); sec > 0 {
+			runLbl = fmt.Sprintf("%s %ds", runLbl, sec)
+		}
+		bw := kit.MeasureBadge(runLbl)
+		if rx-1-bw > lx+8 {
+			kit.DrawBadge(c, rx-1-bw, rect.Y, bw, runLbl, kit.ToneInfo, th)
+			rx = rx - 1 - bw
+		}
+	}
+
+	// Left-aligned animated status glyph + title + concise subtitle.
 	ind := m.StatusIndicator()
 	if ind.Glyph != "" && lx+2 < rx {
-		c.DrawText(lx, rect.Y, 2, ind.Glyph+" ", tcell.StyleDefault.Foreground(toneFG(ind.Tone, th)).Background(th.Surface0))
+		glyph := ind.Glyph
+		if m.isBusy() {
+			glyph = m.spinnerGlyph(ctx.ASCII)
+		}
+		c.DrawText(lx, rect.Y, 2, glyph+" ", tcell.StyleDefault.Foreground(toneFG(ind.Tone, th)).Background(th.Surface0))
 		lx += 2
 	}
 	title := m.Title()
@@ -213,8 +240,11 @@ func (m *Model) renderComposerBox(c *render.Canvas, rect layout.Rect, th theme.T
 			border = render.BorderASCII
 		}
 		boxTitle := ""
-		if m.snap.Busy || m.sending {
-			boxTitle = "Running · ^C to stop"
+		if m.isBusy() {
+			boxTitle = m.spinnerGlyph(ctx.ASCII) + " " + m.activeRunPhase()
+			if sec := m.elapsedSeconds(); sec > 0 {
+				boxTitle += fmt.Sprintf(" · %ds", sec)
+			}
 		}
 		editorRect = c.DrawBox(rect, render.BoxOptions{
 			Border:       border,
@@ -233,20 +263,6 @@ func (m *Model) renderComposerBox(c *render.Canvas, rect layout.Rect, th theme.T
 	m.composer.Focused = ctx.Focused
 	m.composer.Prompt = uiGlyph(ctx, "› ", "> ")
 	m.composer.Render(c, m.hits, editorRect, th)
-}
-
-func (m *Model) renderHintBar(c *render.Canvas, rect layout.Rect, th theme.Theme, ctx pane.Context) {
-	c.Fill(rect, ' ', th.PanelStyle())
-	status := "Ready"
-	if m.snap.PendingConfirm != nil {
-		status = "Waiting confirmation (y/n)"
-	} else if m.snap.Busy || m.sending {
-		status = "Streaming…"
-	} else if m.snap.Driver == "harness" {
-		status = "Harness (" + modeLabelShort(m.effectivePermissionMode()) + ")"
-	}
-	hints := fmt.Sprintf(" %s · Enter send · Shift+Enter newline · /mode · /terminal · ^C stop · ^L clear", status)
-	c.DrawTextEllipsis(rect.X, rect.Y, rect.W, hints, th.MutedStyle())
 }
 
 func (m *Model) drawBtn(c *render.Canvas, rightEdge, minX, y int, label string, tone kit.BadgeTone, active bool, id string, th theme.Theme, ctx pane.Context) int {

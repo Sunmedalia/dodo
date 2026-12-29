@@ -7,10 +7,37 @@ import (
 	"testing"
 
 	"dodo/internal/appport"
+	"dodo/internal/ui/kit"
 	"dodo/internal/ui/store"
 
 	"github.com/gdamore/tcell/v3"
 )
+
+type fakeBotAdvConfigPort struct {
+	fakeConfigPort
+	harnesses []appport.EcosystemExternalHarnessInfo
+}
+
+func (f *fakeBotAdvConfigPort) InspectEcosystem(context.Context) (appport.EcosystemSnapshot, error) {
+	return appport.EcosystemSnapshot{
+		ExternalHarnesses: append([]appport.EcosystemExternalHarnessInfo(nil), f.harnesses...),
+	}, nil
+}
+func (f *fakeBotAdvConfigPort) MutateEcosystem(context.Context, appport.EcosystemMutationRequest) (appport.EcosystemSnapshot, error) {
+	return f.InspectEcosystem(context.Background())
+}
+func (f *fakeBotAdvConfigPort) GetBotConfig(context.Context) (appport.BotConfigInfo, error) {
+	return appport.BotConfigInfo{}, nil
+}
+func (f *fakeBotAdvConfigPort) UpdateBotConfig(context.Context, appport.BotConfigUpdateRequest) (appport.BotConfigInfo, error) {
+	return appport.BotConfigInfo{}, nil
+}
+func (f *fakeBotAdvConfigPort) SetBotAPIKey(context.Context, string) (appport.BotConfigInfo, error) {
+	return appport.BotConfigInfo{}, nil
+}
+func (f *fakeBotAdvConfigPort) DeleteBotAPIKey(context.Context) (appport.BotConfigInfo, error) {
+	return appport.BotConfigInfo{}, nil
+}
 
 type mockAppBotPort struct {
 	mu           sync.Mutex
@@ -244,6 +271,13 @@ func TestBotSidebarMultiBotIsolationAndProfileForm(t *testing.T) {
 
 	m, h, _ := newTestWorkbench(t, fb, func(o *Options) {
 		o.PaneFactory = nil // exercise real defaultPaneFactory -> botpane.Model
+		o.Client.Config = &fakeBotAdvConfigPort{
+			harnesses: []appport.EcosystemExternalHarnessInfo{
+				{ID: "claude", Name: "Claude Code", Scope: "user", Detected: true, BinaryPath: "/usr/local/bin/claude", SupportsHook: true, Hooked: true},
+				{ID: "codex", Name: "Codex", Scope: "user", Detected: true, BinaryPath: "/usr/local/bin/codex", SupportsHook: true, Hooked: true},
+				{ID: "gemini", Name: "Gemini CLI", Scope: "user", Detected: true, BinaryPath: "/usr/local/bin/gemini", SupportsHook: true, Hooked: false},
+			},
+		}
 	})
 	ctx := context.Background()
 	h.DrainCmds(ctx)
@@ -424,5 +458,130 @@ func TestBotSidebarMultiBotIsolationAndProfileForm(t *testing.T) {
 	fb.mu.Unlock()
 	if len(newTabs) == 0 || newTabs[len(newTabs)-1].Kind != "bot" || newTabs[len(newTabs)-1].BotID != "default" {
 		t.Fatalf("expected NewTabRequest(Kind='bot', BotID='default'), got %+v", newTabs)
+	}
+}
+
+func TestBotFormDropdownHookedOnlyAndSidebarBusySpinner(t *testing.T) {
+	botPort := newMockAppBotPort()
+	fb := newFakeBackend()
+	fb.bot = botPort
+	advCfg := &fakeBotAdvConfigPort{
+		harnesses: []appport.EcosystemExternalHarnessInfo{
+			{ID: "claude", Name: "Claude Code", Scope: "user", Detected: true, BinaryPath: "/usr/local/bin/claude", SupportsHook: true, Hooked: true},
+			{ID: "opencode", Name: "OpenCode", Scope: "user", Detected: true, BinaryPath: "/usr/local/bin/opencode", SupportsHook: true, Hooked: true},
+			{ID: "gemini", Name: "Gemini CLI", Scope: "user", Detected: true, BinaryPath: "/usr/local/bin/gemini", SupportsHook: true, Hooked: false},
+		},
+	}
+	m, h, _ := newTestWorkbench(t, fb, func(o *Options) {
+		o.Client.Config = advCfg
+	})
+	ctx := context.Background()
+	h.DrainCmds(ctx)
+
+	// 1. Open New Bot form: harness field is Dropdown=true with ONLY hooked harnesses.
+	m.invalidateLaunchToolsCache()
+	if cmd := m.openBotProfileForm(nil); cmd != nil {
+		msg := cmd(ctx)
+		m.Update(msg)
+		h.DrainCmds(ctx)
+	}
+	var harnessField *kit.FormField
+	for i := range m.formModal.Fields {
+		if m.formModal.Fields[i].ID == "harness" {
+			harnessField = &m.formModal.Fields[i]
+			break
+		}
+	}
+	if harnessField == nil || !harnessField.Dropdown {
+		t.Fatalf("expected harness field with Dropdown=true, got %+v", harnessField)
+	}
+	joined := strings.Join(harnessField.Options, ",")
+	if !strings.Contains(joined, "claude") || !strings.Contains(joined, "opencode") || strings.Contains(joined, "gemini") {
+		t.Fatalf("expected ONLY hooked harnesses (claude, opencode) in dropdown options, got %v", harnessField.Options)
+	}
+
+	// Open the harness dropdown, pick "opencode", fill name, and submit.
+	for _, r := range "OpenCode Ops" {
+		h.SendKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	h.SendKey(tcell.KeyTab, 0, tcell.ModNone) // -> driver
+	h.SendKey(tcell.KeyTab, 0, tcell.ModNone) // -> harness dropdown
+	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	h.SendKey(tcell.KeyDown, 0, tcell.ModNone)  // highlight opencode
+	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone) // select opencode
+	h.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
+	h.DrainCmds(ctx)
+
+	botPort.mu.Lock()
+	var gotUpsert appport.BotProfileUpsertRequest
+	if n := len(botPort.upsertReqs); n > 0 {
+		gotUpsert = botPort.upsertReqs[n-1]
+	}
+	botPort.mu.Unlock()
+	if gotUpsert.Name != "OpenCode Ops" || gotUpsert.Driver != "harness" || gotUpsert.Harness != "opencode" {
+		t.Fatalf("expected dropdown-selected harness opencode, got %+v", gotUpsert)
+	}
+
+	// 2. With 0 hooked harnesses, submitting driver=harness shows validation error and allows driver=llm.
+	advCfg.harnesses = []appport.EcosystemExternalHarnessInfo{
+		{ID: "gemini", Name: "Gemini CLI", Scope: "user", Detected: true, BinaryPath: "/usr/local/bin/gemini", SupportsHook: true, Hooked: false},
+	}
+	m.invalidateLaunchToolsCache()
+	if cmd := m.openBotProfileForm(nil); cmd != nil {
+		m.Update(cmd(ctx))
+		h.DrainCmds(ctx)
+	}
+	for _, r := range "Blocked Harness" {
+		h.SendKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	h.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
+	if m.ActiveOverlay() != "form" || !strings.Contains(m.formModal.Error, "No hooked harness") {
+		t.Fatalf("expected validation error blocking 0-hooked harness submit, overlay=%q err=%q", m.ActiveOverlay(), m.formModal.Error)
+	}
+	// Switching driver dropdown to "llm" clears validation and succeeds.
+	h.SendKey(tcell.KeyTab, 0, tcell.ModNone) // -> driver dropdown
+	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	h.SendKey(tcell.KeyDown, 0, tcell.ModNone)  // llm
+	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone) // select llm
+	h.SendKey(tcell.KeyCtrlS, 0, tcell.ModCtrl)
+	h.DrainCmds(ctx)
+	if m.ActiveOverlay() == "form" {
+		t.Fatalf("expected driver=llm submit to succeed even with 0 hooked harnesses, err=%q", m.formModal.Error)
+	}
+
+	// 3. Busy bot activates needsAnimationTick and renders spinner in Bots sidebar.
+	botPort.mu.Lock()
+	botPort.bots[1].Busy = true
+	botPort.mu.Unlock()
+	m.Update(botListLoadedMsg{res: appport.BotListResult{DefaultBotID: "default", Bots: botPort.bots}})
+	if !m.needsAnimationTick(nil) {
+		t.Fatal("expected needsAnimationTick(nil) == true when a bot is Busy")
+	}
+	g0 := m.spinnerGlyph()
+	h.Draw()
+	m.attention.spinIdx++
+	if g1 := m.spinnerGlyph(); g1 == g0 {
+		t.Fatalf("expected spinnerGlyph to advance on spinIdx increment, stayed %q", g0)
+	}
+	if !strings.Contains(h.ViewText(), m.spinnerGlyph()) && !strings.Contains(h.ViewText(), "Claude Helper") {
+		t.Fatalf("expected Bots sidebar busy row rendered:\n%s", h.ViewText())
+	}
+
+	// 4. handleBotEvent updates Busy in-place on phase:/streaming without issuing a BotList RPC, and clears synchronously on bot.done.
+	m.bots[1].Busy = false
+	if cmd := m.handleBotEvent(appport.EventEnvelope{Type: "bot.updated", BotID: "claude-bot", Detail: "phase:running", Text: "Running claude…"}); cmd != nil {
+		t.Fatalf("expected phase:* bot.updated not to schedule BotList RPC when bot is known, got %v", cmd)
+	}
+	if !m.bots[1].Busy {
+		t.Fatal("expected phase:* bot.updated to mark claude-bot Busy in place")
+	}
+	if cmd := m.handleBotEvent(appport.EventEnvelope{Type: "bot.updated", BotID: "claude-bot", Detail: "streaming"}); cmd != nil {
+		t.Fatalf("expected streaming bot.updated not to schedule BotList RPC when bot is known, got %v", cmd)
+	}
+	if cmd := m.handleBotEvent(appport.EventEnvelope{Type: "bot.done", BotID: "claude-bot"}); cmd == nil {
+		t.Fatal("expected bot.done to still schedule authoritative BotList refresh")
+	}
+	if m.bots[1].Busy {
+		t.Fatal("expected bot.done to clear Busy synchronously")
 	}
 }

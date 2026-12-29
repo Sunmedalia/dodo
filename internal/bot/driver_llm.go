@@ -46,6 +46,7 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 			finalErr = ctx.Err()
 			return
 		}
+		s.emitPhase(assistID, "thinking", "Thinking…")
 		s.mu.Lock()
 		histCopy := make([]llm.Message, len(s.llmHistory))
 		copy(histCopy, s.llmHistory)
@@ -69,11 +70,16 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 			Messages:       histCopy,
 			Tools:          toolSpecs,
 		}
+		streamStarted := false
 		_, _, err := provider.Stream(ctx, streamReq, func(ev llm.StreamEvent) {
 			switch ev.Kind {
 			case llm.EventTextDelta:
 				if ev.Text == "" {
 					return
+				}
+				if !streamStarted {
+					streamStarted = true
+					s.emitPhase(assistID, "streaming", "Streaming…")
 				}
 				stepText.WriteString(ev.Text)
 				s.mu.Lock()
@@ -198,6 +204,7 @@ func (s *Session) executeToolCall(
 		Status: "running",
 	}
 	s.upsertToolCall(assistID, rec)
+	s.emitPhase(assistID, "tool", "Tool: "+name)
 	s.emit(Event{Type: "bot.tool", TurnID: assistID, Detail: name, Tool: &rec})
 
 	if invalid {
@@ -269,6 +276,7 @@ func (s *Session) awaitConfirmation(ctx context.Context, assistID string, rec ap
 	s.revision++
 	s.mu.Unlock()
 
+	s.emitPhase(assistID, "confirm", "Waiting confirmation: "+toolName)
 	s.emit(Event{Type: "bot.confirm", TurnID: assistID, Detail: pc.ID, Text: pc.Summary, Tool: &rec, Confirm: &pc})
 
 	select {

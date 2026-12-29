@@ -2,7 +2,10 @@ package bot
 
 import (
 	"context"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
@@ -46,14 +49,102 @@ func (m *Model) bindPaneCmd(botID, selfUID, selfRef string) runtime.Cmd {
 	}
 }
 
+func (m *Model) listBotsCmd() runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	port := m.port
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		res, err := port.BotList(ctx)
+		return botListMsg{res: res, err: err}
+	}
+}
+
+func (m *Model) loadHookedHarnessesCmd() runtime.Cmd {
+	adv, ok := m.cfgPort.(appport.ConfigAdvancedPort)
+	if !ok || adv == nil {
+		return nil
+	}
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		eco, err := adv.InspectEcosystem(ctx)
+		if err != nil {
+			return botHarnessesMsg{err: err}
+		}
+		seen := make(map[string]bool)
+		var ids []string
+		for _, h := range eco.ExternalHarnesses {
+			if !h.Hooked || !filepath.IsAbs(strings.TrimSpace(h.BinaryPath)) {
+				continue
+			}
+			id := strings.ToLower(strings.TrimSpace(h.ID))
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		return botHarnessesMsg{ids: ids}
+	}
+}
+
+func (m *Model) upsertBotCmd(op string, req appport.BotProfileUpsertRequest) runtime.Cmd {
+	if m.port == nil {
+		return nil
+	}
+	port := m.port
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		res, err := port.BotUpsertProfile(ctx, req)
+		return botProfileSavedMsg{
+			op:          op,
+			targetBotID: req.ID,
+			harness:     req.Harness,
+			name:        req.Name,
+			res:         res,
+			err:         err,
+		}
+	}
+}
+
+func (m *Model) deleteBotCmd(botID string) runtime.Cmd {
+	if m.port == nil || strings.TrimSpace(botID) == "" {
+		return nil
+	}
+	port := m.port
+	target := strings.TrimSpace(botID)
+	return func(ctx context.Context) runtime.Msg {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		res, err := port.BotDeleteProfile(ctx, target)
+		return botProfileSavedMsg{
+			op:          "delete_bot",
+			targetBotID: target,
+			res:         res,
+			err:         err,
+		}
+	}
+}
+
 func (m *Model) sendCmd(prompt string) runtime.Cmd {
 	if m.port == nil {
 		return nil
 	}
 	m.sending = true
 	m.errText = ""
+	m.snap.LastError = ""
 	m.streamingText = ""
 	m.liveToolNote = ""
+	m.livePhase = "Starting…"
+	m.runStartedAt = time.Now()
 	m.scroll = 0
 	port := m.port
 	// Leave PermissionMode unset so a stale snapshot cannot override the server.
@@ -94,6 +185,7 @@ func (m *Model) clearCmd() runtime.Cmd {
 	m.streamingText = ""
 	m.liveToolNote = ""
 	m.errText = ""
+	m.snap.LastError = ""
 	m.scroll = 0
 	if m.mdCache != nil {
 		m.mdCache.Clear()
@@ -116,6 +208,7 @@ func (m *Model) restartCmd() runtime.Cmd {
 	m.streamingText = ""
 	m.liveToolNote = ""
 	m.errText = ""
+	m.snap.LastError = ""
 	port := m.port
 	targetID := m.BotID()
 	return func(ctx context.Context) runtime.Msg {
@@ -211,16 +304,21 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 		return nil
 	}
 
+	if cmd, handled := m.handlePopupKey(name, ctx); handled {
+		return cmd
+	}
+
 	switch name {
 	case "enter":
 		if m.modePending {
 			return nil
 		}
 	case "ctrl+c":
-		if m.snap.Busy || m.sending {
+		if m.isBusy() {
 			return m.cancelCmd()
 		}
 		m.composer.Clear()
+		m.popupOpen = false
 		return nil
 	case "ctrl+l":
 		return m.clearCmd()
@@ -244,7 +342,11 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 
 	act := m.composer.HandleKey(ev)
 	if act.Submitted {
+		m.popupOpen = false
 		return m.handleSubmit(act.Text, ctx)
+	}
+	if act.Changed {
+		m.syncSlashPopup()
 	}
 	return nil
 }
@@ -255,58 +357,7 @@ func (m *Model) handleSubmit(raw string, ctx pane.Context) runtime.Cmd {
 		return nil
 	}
 	if strings.HasPrefix(text, "/") {
-		fields := strings.Fields(text)
-		cmdName := strings.ToLower(fields[0])
-		arg := ""
-		if len(fields) > 1 {
-			arg = strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
-		}
-		switch cmdName {
-		case "/clear":
-			return m.clearCmd()
-		case "/restart":
-			return m.restartCmd()
-		case "/cancel", "/stop":
-			return m.cancelCmd()
-		case "/config", "/settings":
-			if ctx.HostAction != nil {
-				ctx.HostAction(pane.HostAction{Kind: "open_settings", Target: "bot"})
-			}
-			return nil
-		case "/terminal", "/pty":
-			if ctx.HostAction != nil {
-				ctx.HostAction(pane.HostAction{Kind: "toggle_bot_terminal", Target: m.snap.BackingPaneUID})
-			}
-			return nil
-		case "/mode":
-			targetMode := arg
-			if targetMode == "" {
-				targetMode = nextPermissionMode(m.effectivePermissionMode())
-			}
-			return m.setModeCmd(targetMode, true)
-		case "/bot":
-			if arg != "" {
-				m.SetBotID(arg)
-				return m.loadSnapshotCmd(arg)
-			}
-			return m.loadSnapshotCmd(m.botID)
-		case "/help":
-			m.errText = ""
-			m.snap.Messages = append(m.snap.Messages, appport.BotMessage{
-				ID:       "local_help",
-				Role:     "assistant",
-				Finished: true,
-				Text: "### Bot Slash Commands\n\n" +
-					"- `/mode [bypass|confirm|read-only]` — cycle or set permission mode (default `bypass`)\n" +
-					"- `/terminal` — show or hide the harness backing PTY\n" +
-					"- `/restart` — restart the backing harness session cleanly\n" +
-					"- `/clear` — reset conversation history\n" +
-					"- `/bot <id>` — switch to another configured Bot\n" +
-					"- `/config` — open Workbench Bot settings",
-			})
-			m.scroll = 0
-			return nil
-		}
+		return m.executeSlashCommand(text, ctx)
 	}
 	return m.sendCmd(text)
 }
@@ -346,6 +397,16 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 
 	if primaryPressed && m.hits != nil {
 		if target, ok := m.hits.Hit(x, y); ok {
+			if rest, okP := strings.CutPrefix(target.ID, m.paneUID+":popup:"); okP {
+				if idx, err := strconv.Atoi(rest); err == nil && idx >= 0 && idx < len(m.popupItems) {
+					it := m.popupItems[idx]
+					return m.acceptPopupItem(it, it.directRun && (!it.takesArgs || it.argMode), ctx)
+				}
+				return nil
+			}
+			if target.ID == m.btnID("popup_box") {
+				return nil
+			}
 			switch target.ID {
 			case m.btnID("mode"):
 				return m.setModeCmd(nextPermissionMode(m.effectivePermissionMode()), true)
@@ -378,6 +439,9 @@ func (m *Model) handleMouse(ev *tcell.EventMouse, ctx pane.Context) runtime.Cmd 
 				return nil
 			}
 		}
+	}
+	if primaryPressed && m.popupOpen {
+		m.popupOpen = false
 	}
 
 	m.composer.HandleMouse(ev, m.hits)

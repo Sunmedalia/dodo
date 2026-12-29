@@ -57,10 +57,11 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 	diffCmd := m.flushPendingDiffAction()
 	grpCmd := m.flushPendingGroupSelect()
 	cfgCmd := m.flushPendingConfigSection()
-	var gitStatusCmd, scriptsCmd runtime.Cmd
+	var gitStatusCmd, scriptsCmd, launchCmd runtime.Cmd
 	if wsChanged {
 		gitStatusCmd = m.loadActiveWorkspaceGitStatusCmd()
 		scriptsCmd = m.loadOpsScriptsSilentCmd()
+		launchCmd = m.refreshLaunchToolsCmd()
 	}
 	var initFileCmd runtime.Cmd
 	if m.pendingInitialFile != "" && len(m.store.Snapshot.Workspaces) > 0 {
@@ -68,7 +69,7 @@ func (m *WorkbenchModel) handleWorkspaceSnapshot(msg store.WorkspaceSnapshotMsg)
 		m.pendingInitialFile = ""
 		initFileCmd = m.openFileInFilesPane(target, 0)
 	}
-	return runtime.Batch(geoCmd, bcastCmd, openCmd, diffCmd, grpCmd, cfgCmd, gitStatusCmd, scriptsCmd, initFileCmd)
+	return runtime.Batch(geoCmd, bcastCmd, openCmd, diffCmd, grpCmd, cfgCmd, gitStatusCmd, scriptsCmd, launchCmd, initFileCmd)
 }
 
 func (m *WorkbenchModel) handleEventEnvelope(msg store.EventEnvelopeMsg) runtime.Cmd {

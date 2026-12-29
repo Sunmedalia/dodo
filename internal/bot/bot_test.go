@@ -178,6 +178,16 @@ func (f *fakeOps) CloseBotBackingPane(_ context.Context, paneUID string) error {
 func (f *fakeOps) IsPaneAlive(_ context.Context, paneUID string) (bool, appport.PaneInfo) {
 	return paneUID != "", appport.PaneInfo{UID: paneUID, Ref: "w1:t1:p99"}
 }
+func (f *fakeOps) CaptureHarnessSnapshot(ctx context.Context, paneUID string) (HarnessCaptureSnapshot, error) {
+	capRes, err := f.CapturePane(ctx, paneUID, 200)
+	if err != nil {
+		return HarnessCaptureSnapshot{}, err
+	}
+	return HarnessCaptureSnapshot{
+		Text:    capRes.Text,
+		FeedSeq: capRes.FeedSeq,
+	}, nil
+}
 func (f *fakeOps) ListScripts(context.Context, string) (appport.ScriptsListResult, error) {
 	return appport.ScriptsListResult{Scripts: []appport.ScriptInfo{{Name: "test", Cmd: "go test ./..."}}}, nil
 }
@@ -985,5 +995,139 @@ func TestBotHarnessOneTurnReadOnly(t *testing.T) {
 		if len(ops.spawnReqs) != i+1 || ops.spawnReqs[i].PermissionMode != want || len(ops.closedBacking) != i {
 			t.Fatalf("turn %d: want fresh %s launch, got %+v, closed %v", i, want, ops.spawnReqs, ops.closedBacking)
 		}
+	}
+}
+
+func TestBotHarnessDriverStreamCallbackHookReplyAndStartupFail(t *testing.T) {
+	// 1. Verify onOutput always returns false, non-prefix TUI reflow emits throttled "streaming" + "phase:*",
+	// and WaitPaneResult.HookReply takes priority over noisy screen capture.
+	var evMu sync.Mutex
+	var events []Event
+	var callbackReturns []bool
+
+	ops := &fakeOps{
+		captureTexts: []string{"› \n", "noisy banner only"},
+		waitStreamFn: func(req WaitPaneRequest, onOutput func(string) bool) (WaitPaneResult, error) {
+			if req.ExternalAgentReady {
+				return WaitPaneResult{Matched: true, Reason: "external_agent_ready"}, nil
+			}
+			if onOutput == nil {
+				t.Fatal("expected non-nil onOutput callback from harness driver")
+			}
+			r1 := onOutput("› explain\n\nStep 1: reading config\n  Working on step 1")
+			time.Sleep(170 * time.Millisecond)
+			r2 := onOutput("Thinking...\nRevised step 2 after TUI reflow\n  ⠋ Running grep")
+			evMu.Lock()
+			callbackReturns = append(callbackReturns, r1, r2)
+			evMu.Unlock()
+			return WaitPaneResult{
+				Matched:   true,
+				State:     "completed",
+				Reason:    "agent.turn_end",
+				HookReply: "## Final Answer\n\nAll harness checks **passed**.",
+				TailText:  "noisy tail bar\nctrl+p commands",
+			}, nil
+		},
+	}
+
+	s := NewSession(Options{
+		Ops: ops,
+		ProfileProvider: func() (config.BotProfile, string) {
+			return config.BotProfile{ID: "opencode-bot", Name: "OpenCode", Driver: config.BotDriverHarness, Harness: "opencode", PermissionMode: config.BotPermBypass}, ""
+		},
+		OnEvent: func(ev Event) {
+			evMu.Lock()
+			events = append(events, ev)
+			evMu.Unlock()
+		},
+	})
+	defer s.Close()
+
+	if _, err := s.Send(t.Context(), appport.BotSendRequest{Prompt: "explain"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	evMu.Lock()
+	rets := append([]bool(nil), callbackReturns...)
+	evs := append([]Event(nil), events...)
+	evMu.Unlock()
+	if len(rets) != 2 || rets[0] || rets[1] {
+		t.Fatalf("expected onOutput callback to always return false so WaitPaneStream waits for completion, got %v", rets)
+	}
+
+	var sawStreamUpdate, sawPhase bool
+	for _, ev := range evs {
+		if ev.Type == "bot.updated" && ev.Detail == "streaming" {
+			sawStreamUpdate = true
+		}
+		if ev.Type == "bot.updated" && strings.HasPrefix(ev.Detail, "phase:") {
+			sawPhase = true
+		}
+	}
+	if !sawStreamUpdate || !sawPhase {
+		t.Fatalf("expected both streaming reflow and phase:* bot.updated events, stream=%v phase=%v events=%+v", sawStreamUpdate, sawPhase, evs)
+	}
+
+	snap := s.Snapshot()
+	if len(snap.Messages) != 2 || snap.Messages[1].Text != "## Final Answer\n\nAll harness checks **passed**." {
+		t.Fatalf("expected WaitPaneResult.HookReply to take priority, got %+v", snap.Messages)
+	}
+
+	// 2. Verify startup Exited returns early cleanly with error.
+	opsFail := &fakeOps{
+		waitStreamFn: func(req WaitPaneRequest, _ func(string) bool) (WaitPaneResult, error) {
+			if req.ExternalAgentReady {
+				return WaitPaneResult{Matched: true, State: "exited", Reason: "exit", TailText: "binary not found"}, nil
+			}
+			t.Fatal("should not send prompt after startup exit")
+			return WaitPaneResult{}, nil
+		},
+	}
+	sFail := NewSession(Options{
+		Ops: opsFail,
+		ProfileProvider: func() (config.BotProfile, string) {
+			return config.BotProfile{ID: "fail-bot", Driver: config.BotDriverHarness, Harness: "codex", PermissionMode: config.BotPermBypass}, ""
+		},
+	})
+	defer sFail.Close()
+
+	if _, err := sFail.Send(t.Context(), appport.BotSendRequest{Prompt: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = sFail.WaitIdle(t.Context())
+	failSnap := sFail.Snapshot()
+	if !strings.Contains(failSnap.LastError, "backing harness exited") || len(opsFail.sendKeyReqs) != 0 {
+		t.Fatalf("expected startup exit error before sending prompt, lastErr=%q len(sendKeys)=%d", failSnap.LastError, len(opsFail.sendKeyReqs))
+	}
+
+	// 3. Verify empty extracted output produces explicit /terminal guidance instead of blank message.
+	opsEmpty := &fakeOps{
+		captureTexts: []string{"› \n", "› \n"},
+		waitStreamFn: func(req WaitPaneRequest, _ func(string) bool) (WaitPaneResult, error) {
+			if req.ExternalAgentReady {
+				return WaitPaneResult{Matched: true, Reason: "external_agent_ready"}, nil
+			}
+			return WaitPaneResult{Matched: true, State: "completed", Reason: "idle", TailText: "› \n"}, nil
+		},
+	}
+	sEmpty := NewSession(Options{
+		Ops: opsEmpty,
+		ProfileProvider: func() (config.BotProfile, string) {
+			return config.BotProfile{ID: "empty-bot", Driver: config.BotDriverHarness, Harness: "codex", PermissionMode: config.BotPermBypass}, ""
+		},
+	})
+	defer sEmpty.Close()
+	if _, err := sEmpty.Send(t.Context(), appport.BotSendRequest{Prompt: "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sEmpty.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	emptySnap := sEmpty.Snapshot()
+	if len(emptySnap.Messages) != 2 || !strings.Contains(emptySnap.Messages[1].Text, "No reply text captured") || !strings.Contains(emptySnap.Messages[1].Text, "/terminal") {
+		t.Fatalf("expected non-empty fallback guidance on blank harness output, got %+v", emptySnap.Messages)
 	}
 }

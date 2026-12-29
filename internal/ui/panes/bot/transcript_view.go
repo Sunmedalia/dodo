@@ -91,15 +91,15 @@ func (m *Model) renderTranscript(c *render.Canvas, rect layout.Rect, th theme.Th
 	}
 
 	// Render clickable setup button when an unconfigured LLM bot is showing its onboarding card.
-	if len(m.snap.Messages) == 0 && m.loaded && !m.snap.Configured && !strings.EqualFold(m.snap.Driver, "harness") && rect.H >= 6 {
+	if len(m.snap.Messages) == 0 && m.loaded && !m.snap.Configured && !strings.EqualFold(m.snap.Driver, "harness") && rect.H >= 4 {
 		bx := rect.X + 2
-		by := rect.Y + min(rect.H-2, 5)
-		btnW := kit.MeasureButton("Open Bot Settings")
+		by := rect.Y + min(rect.H-2, 3)
+		btnW := kit.MeasureButton("Settings")
 		if btnW > 0 && bx+btnW < rect.X+rect.W {
 			bRect := layout.Rect{X: bx, Y: by, W: btnW, H: 1}
 			kit.DrawButton(c, m.hits, bx, by, btnW, kit.ButtonSpec{
 				ID:      m.btnID("settings"),
-				Label:   "Open Bot Settings",
+				Label:   "Settings",
 				Tone:    kit.ToneAccent,
 				Hovered: ctx.HasHover && bRect.Contains(ctx.HoverX, ctx.HoverY),
 				Active:  true,
@@ -115,33 +115,20 @@ func (m *Model) buildTranscriptRows(width int, th theme.Theme, ctx pane.Context)
 	if len(m.snap.Messages) == 0 {
 		if m.loaded && !m.snap.Configured && !strings.EqualFold(m.snap.Driver, "harness") {
 			rows = append(rows,
-				renderedRow{text: "Bot LLM Setup Required", style: th.WarningStyle().Bold(true)},
-				renderedRow{text: "Press S or click below to configure a provider/model, or switch this Bot to reuse an external harness CLI in the Bots sidebar.", style: th.SecondaryStyle()},
+				renderedRow{text: "Bot setup required", style: th.WarningStyle().Bold(true)},
+				renderedRow{text: "/config · /harness <cli> · /new <cli>", style: th.MutedStyle()},
 			)
 			return wrapPlainRows(rows, width)
 		}
-		welcomeMD := fmt.Sprintf(
-			"### %s (`%s`)\n\n"+
-				"Ready in **`%s`** mode. Operate workspaces, worktrees, terminals, external CLI agents, groups, and scripts.\n\n"+
-				"- Click **`%s`** in the top bar (or `/mode`) to toggle `bypass` / `confirm` / `read-only`\n"+
-				"- Use **`/terminal`** to show or hide a harness Bot's backing PTY\n"+
-				"- Type **`/help`** for slash commands",
-			m.Title(),
-			func() string {
-				if m.snap.Driver == "harness" && m.snap.Harness != "" {
-					return m.snap.Harness
-				}
-				return nonEmpty(m.snap.Model, "llm")
-			}(),
-			m.effectivePermissionMode(),
-			modeLabelShort(m.effectivePermissionMode()),
-		)
-		mdLines := m.mdCache.RenderLines("bot:welcome:"+m.BotID(), welcomeMD, width, th, md.RenderOpts{AgentOutput: false})
-		for i := range mdLines {
-			ln := mdLines[i]
-			rows = append(rows, renderedRow{mdLn: &ln})
+		target := nonEmpty(m.snap.Model, "llm")
+		if m.snap.Driver == "harness" && m.snap.Harness != "" {
+			target = m.snap.Harness
 		}
-		return rows
+		rows = append(rows,
+			renderedRow{text: fmt.Sprintf("%s  (%s · %s)", m.Title(), target, m.effectivePermissionMode()), style: th.AccentStyle().Bold(true)},
+			renderedRow{text: "Type / for commands", style: th.MutedStyle()},
+		)
+		return wrapPlainRows(rows, width)
 	}
 
 	userBG := cardTintBG(th)
@@ -172,7 +159,7 @@ func (m *Model) buildTranscriptRows(width int, th theme.Theme, ctx pane.Context)
 			hdr += " · " + msg.CreatedAt.Format("15:04")
 		}
 		if !msg.Finished {
-			hdr += " · streaming"
+			hdr += " · " + m.spinnerGlyph(ctx.ASCII) + " " + m.busyBadgeLabel()
 		}
 		rows = append(rows, renderedRow{text: hdr, style: botHeaderSt})
 
@@ -193,8 +180,13 @@ func (m *Model) buildTranscriptRows(width int, th theme.Theme, ctx pane.Context)
 				ln := mdLines[li]
 				rows = append(rows, renderedRow{mdLn: &ln})
 			}
-		} else if !msg.Finished && len(msg.Tools) == 0 {
-			rows = append(rows, renderedRow{text: uiGlyph(ctx, "… thinking", "... thinking"), style: th.MutedStyle()})
+		}
+		if !msg.Finished && i == len(m.snap.Messages)-1 {
+			liveLine := m.spinnerGlyph(ctx.ASCII) + " " + m.activeRunPhase()
+			if sec := m.elapsedSeconds(); sec > 0 {
+				liveLine += fmt.Sprintf(" (%ds)", sec)
+			}
+			rows = append(rows, renderedRow{text: liveLine, style: th.InfoStyle()})
 		}
 	}
 	return rows
