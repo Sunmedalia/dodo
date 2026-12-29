@@ -91,6 +91,10 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 	prevGroupPresets := cloneGroupPresetsMap(c.GroupPresets)
 	prevTheme := c.Theme
 	prevBot := c.Bot.Clone()
+	prevBots := make([]BotProfile, len(c.Bots))
+	for i, bp := range c.Bots {
+		prevBots[i] = bp.Clone()
+	}
 	prevHooks := append([]AgentHookConfig(nil), c.Hooks...)
 	prevReview := c.AgentReview
 
@@ -306,12 +310,62 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 	// Bot deep merge (preserves global bot fields when project overrides a subset in trusted repos).
 	if _, botRaw, ok := findKey(rawMap, "bot"); ok && len(botRaw) > 0 {
 		mergedBot := prevBot.Clone()
-		if err := json.Unmarshal(botRaw, &mergedBot); err != nil {
+		if err := decodeBotLayer(botRaw, &mergedBot); err != nil {
 			return fmt.Errorf("bot: %w", err)
 		}
 		c.Bot = mergedBot
 	} else {
 		c.Bot = prevBot
+	}
+
+	// Bots merge by normalized profile ID when trusted project overrides/adds bots.
+	if isProject {
+		if _, botsRaw, ok := findKey(rawMap, "bots"); ok && len(botsRaw) > 0 {
+			var projBots []BotProfile
+			if err := json.Unmarshal(botsRaw, &projBots); err != nil {
+				return fmt.Errorf("bots: %w", err)
+			}
+			merged := make([]BotProfile, len(prevBots))
+			idxByID := make(map[string]int, len(prevBots))
+			for i, bp := range prevBots {
+				merged[i] = bp.Clone()
+				if id := NormalizeBotID(bp.ID); id != "" {
+					idxByID[id] = i
+				}
+			}
+			for _, pb := range projBots {
+				id := NormalizeBotID(pb.ID)
+				if idx, ok := idxByID[id]; ok {
+					merged[idx] = pb.Clone()
+				} else {
+					if id != "" {
+						idxByID[id] = len(merged)
+					}
+					merged = append(merged, pb.Clone())
+				}
+			}
+			c.Bots = merged
+		} else {
+			c.Bots = prevBots
+		}
+	}
+
+	// Fold the legacy array entry into the same default that settings and
+	// subsequent layers edit. Never retain two competing live defaults.
+	for i, bp := range c.Bots {
+		if NormalizeBotID(bp.ID) == DefaultBotID {
+			if bp.Name == "" {
+				bp.Name = c.Bot.Name
+			}
+			c.Bot = bp.ToBotConfig()
+			c.Bots = append(c.Bots[:i:i], c.Bots[i+1:]...)
+			for _, other := range c.Bots {
+				if NormalizeBotID(other.ID) == DefaultBotID {
+					return fmt.Errorf("duplicate default bot")
+				}
+			}
+			break
+		}
 	}
 
 	// Hooks: preserve previous layer hooks unless overridden; also migrate legacy nativeAgent.hooks.

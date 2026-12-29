@@ -80,8 +80,8 @@ func TestAppPortLocalVsRPCParityEdgeCases(t *testing.T) {
 	}
 
 	// 3. BotSnapshot: empty messages must return non-nil slice on RPC and matching state on local & RPC.
-	locBot, lErr := local.Bot.BotSnapshot(ctx)
-	rpcBot, rErr := rpc.Bot.BotSnapshot(ctx)
+	locBot, lErr := local.Bot.BotSnapshot(ctx, "")
+	rpcBot, rErr := rpc.Bot.BotSnapshot(ctx, "")
 	if lErr != nil || rErr != nil || locBot.Busy != rpcBot.Busy || len(locBot.Messages) != len(rpcBot.Messages) || rpcBot.Messages == nil {
 		t.Fatalf("BotSnapshot parity mismatch: local=(%+v,%v) rpc=(%+v,%v)", locBot, lErr, rpcBot, rErr)
 	}

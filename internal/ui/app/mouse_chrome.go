@@ -247,6 +247,8 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 		m.openSidebarModeDropdown(ax, ay+1)
 	case id == "sidebar:mode:spaces":
 		return m.selectSidebarMode(sidebarModeSpaces)
+	case id == "sidebar:mode:bots":
+		return m.selectSidebarMode(sidebarModeBots)
 	case id == "sidebar:mode:agents":
 		return m.selectSidebarMode(sidebarModeAgents)
 	case id == "sidebar:mode:groups":
@@ -266,6 +268,10 @@ func (m *WorkbenchModel) handleButtonClick(target render.HitTarget) runtime.Cmd 
 			return cmd
 		}
 	case id == "sidebar:new_ws", id == "sidebar:new_ws_top":
+		if m.sidebarMode == sidebarModeBots {
+			m.openBotProfileForm(nil)
+			return nil
+		}
 		if m.sidebarMode == sidebarModeGroups {
 			return m.openCreateGroupForm()
 		}

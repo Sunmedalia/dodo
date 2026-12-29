@@ -9,6 +9,7 @@ import (
 // SplitRequest describes a transport-free pane split command.
 type SplitRequest struct {
 	Agent  string
+	BotID  string
 	Target string
 	Axis   string
 	Kind   string
@@ -192,6 +193,7 @@ func (h *PaneHandler) Split(req daemon.MuxSplitRequest) (daemon.MuxSplitResponse
 	}
 	pane, err := h.backend.SplitPaneDomain(SplitRequest{
 		Agent:  req.Agent,
+		BotID:  req.BotID,
 		Target: req.Target,
 		Axis:   req.Axis,
 		Kind:   req.Kind,

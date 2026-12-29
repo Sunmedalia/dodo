@@ -3,17 +3,14 @@ package server
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
-	"sort"
+	"maps"
 	"strings"
+	"sync"
 
 	"dodo/internal/appport"
 	"dodo/internal/bot"
 	"dodo/internal/config"
-	"dodo/internal/core"
 	"dodo/internal/core/events"
-	"dodo/internal/orchestration"
 	"dodo/internal/server/muxrpc"
 )
 
@@ -22,62 +19,111 @@ var (
 	_ bot.WorkbenchOps  = (*botWorkbenchAdapter)(nil)
 )
 
-// BotService owns the Dodo Operator Bot session on the server/daemon and
-// exposes muxrpc.BotBackend + appport.BotPort backed exclusively by Dodo's
-// framework control services.
+// BotService owns the multi-bot Manager on the server/daemon and exposes
+// muxrpc.BotBackend + appport.BotPort backed exclusively by Dodo's framework
+// control services.
 type BotService struct {
-	disp    *ControlDispatcher
-	session *bot.Session
+	disp       *ControlDispatcher
+	mgr        *bot.Manager
+	profileMu  sync.Mutex // serialize profile mutations and in-memory publication
+	mu         sync.RWMutex
+	memBotKeys map[string]string
+	stopCh     chan struct{}
+	stopOnce   sync.Once
 }
 
 // NewBotService creates a BotService attached to disp.
 func NewBotService(disp *ControlDispatcher) *BotService {
-	if disp == nil || disp.m == nil || disp.k == nil {
-		return &BotService{disp: disp}
-	}
-	svc := &BotService{disp: disp}
-	adapter := &botWorkbenchAdapter{
-		disp:  disp,
-		local: &localAppClient{m: disp.m, disp: disp},
-	}
-	svc.session = bot.NewSession(bot.Options{
-		Ops:            adapter,
-		ConfigProvider: svc.loadBotConfig,
-		OnEvent:        svc.publishEvent,
-	})
-	return svc
+	return newBotService(disp, nil)
 }
 
 // NewBotServiceWithProviderFactory creates a BotService using a custom LLM
 // provider factory (intended for deterministic server tests).
 func NewBotServiceWithProviderFactory(disp *ControlDispatcher, factory bot.ProviderFactory) *BotService {
+	return newBotService(disp, factory)
+}
+
+func newBotService(disp *ControlDispatcher, factory bot.ProviderFactory) *BotService {
 	if disp == nil || disp.m == nil || disp.k == nil {
 		return &BotService{disp: disp}
 	}
-	svc := &BotService{disp: disp}
+	svc := &BotService{
+		disp:       disp,
+		memBotKeys: make(map[string]string),
+		stopCh:     make(chan struct{}),
+	}
 	adapter := &botWorkbenchAdapter{
 		disp:  disp,
 		local: &localAppClient{m: disp.m, disp: disp},
 	}
-	svc.session = bot.NewSession(bot.Options{
-		Ops:             adapter,
-		ConfigProvider:  svc.loadBotConfig,
-		ProviderFactory: factory,
-		OnEvent:         svc.publishEvent,
+	svc.mgr = bot.NewManager(bot.ManagerOptions{
+		Ops:              adapter,
+		ProfilesProvider: svc.loadBotProfiles,
+		ProviderFactory:  factory,
+		OnEvent:          svc.publishEvent,
 	})
+	svc.watchEvents()
 	return svc
 }
 
-func (s *BotService) loadBotConfig() (config.BotConfig, string) {
+func (s *BotService) watchEvents() {
+	if s == nil || s.disp == nil || s.disp.k == nil || s.disp.k.Events() == nil {
+		return
+	}
+	_, evCh, unsub := s.disp.k.Events().SubscribeWithReplay(0, 32, 0, false, false)
+	go func() {
+		defer unsub()
+		for {
+			select {
+			case <-s.stopCh:
+				return
+			case ev, ok := <-evCh:
+				if !ok {
+					return
+				}
+				if ev.Type == "pane.exited" && ev.BotID != "" && s.mgr != nil {
+					code := 0
+					if ev.ExitCode != nil {
+						code = *ev.ExitCode
+					}
+					s.mgr.NotifyBackingPaneExited(ev.BotID, ev.PaneUID, code)
+				}
+			}
+		}
+	}()
+}
+
+func (s *BotService) loadBotProfiles() ([]config.BotProfile, map[string]string, string) {
 	if s == nil || s.disp == nil || s.disp.k == nil {
-		return config.DefaultBotConfig(), ""
+		def := config.DefaultBotConfig().ToProfile(config.DefaultBotID)
+		return []config.BotProfile{def}, nil, def.ID
 	}
 	cfg := s.disp.k.Config()
-	if s.disp.wb != nil {
-		return cfg.Bot, s.disp.wb.storedBotAPIKey(cfg.FilePath)
+	profs := cfg.EffectiveBots()
+	keys := make(map[string]string)
+	// A deleted credential must never reappear from a stale config snapshot.
+	if strings.TrimSpace(cfg.FilePath) == "" {
+		maps.Copy(keys, cfg.BotAPIKeys)
+	} else if diskKeys, err := config.LoadBotAPIKeys(cfg.FilePath); err == nil {
+		maps.Copy(keys, diskKeys)
 	}
-	key, _ := config.LoadBotAPIKey(cfg.FilePath)
-	return cfg.Bot, key
+	if s.disp.wb != nil {
+		if defKey := s.disp.wb.storedBotAPIKey(cfg.FilePath); defKey != "" {
+			keys[config.DefaultBotID] = defKey
+		} else if cfg.FilePath != "" {
+			delete(keys, config.DefaultBotID)
+		}
+	}
+	s.mu.RLock()
+	for id, v := range s.memBotKeys {
+		if v == "" {
+			delete(keys, id)
+		} else {
+			keys[id] = v
+		}
+	}
+	s.mu.RUnlock()
+	return profs, keys, config.DefaultBotID
 }
 
 func (s *BotService) publishEvent(ev bot.Event) {
@@ -105,64 +151,92 @@ func (s *BotService) publishEvent(ev bot.Event) {
 	}
 	s.disp.k.PublishEvent(events.Event{
 		Type:   ev.Type,
+		BotID:  ev.BotID,
 		Detail: detail,
 		Text:   text,
 	})
 }
 
-func (s *BotService) requireSession() error {
-	if s == nil || s.session == nil {
+func (s *BotService) requireManager() error {
+	if s == nil || s.mgr == nil {
 		return appport.NewError(appport.CodeUnavailable, "Dodo Bot service unavailable")
 	}
 	return nil
 }
 
-// BotSnapshot returns the current Bot session snapshot.
-func (s *BotService) BotSnapshot(ctx context.Context) (appport.BotSnapshot, error) {
+// BotList returns summaries for all configured Bots.
+func (s *BotService) BotList(ctx context.Context) (appport.BotListResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotListResult{}, mapControlErr(ctx.Err())
+	}
+	if err := s.requireManager(); err != nil {
+		return appport.BotListResult{}, err
+	}
+	return s.mgr.List(), nil
+}
+
+// BotSnapshot returns the requested Bot session snapshot (default Bot when botID is empty).
+func (s *BotService) BotSnapshot(ctx context.Context, botID string) (appport.BotSnapshot, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.BotSnapshot{}, mapControlErr(ctx.Err())
 	}
-	if err := s.requireSession(); err != nil {
+	if err := s.requireManager(); err != nil {
 		return appport.BotSnapshot{}, err
 	}
-	return s.session.Snapshot(), nil
+	snap, err := s.mgr.Snapshot(botID)
+	return snap, mapControlErr(err)
 }
 
-// BotSend starts a new asynchronous Bot turn.
+// BotSend starts a new asynchronous turn on the selected Bot.
 func (s *BotService) BotSend(ctx context.Context, req appport.BotSendRequest) (appport.BotActionResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.BotActionResult{}, mapControlErr(ctx.Err())
 	}
-	if err := s.requireSession(); err != nil {
+	if err := s.requireManager(); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	return s.session.Send(ctx, req)
+	// Do not start a turn between publishing a profile and clearing the
+	// session's previous permission override.
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
+	res, err := s.mgr.Send(ctx, req)
+	return res, mapControlErr(err)
 }
 
-// BotCancel aborts any active Bot turn.
-func (s *BotService) BotCancel(ctx context.Context) (appport.BotActionResult, error) {
+// BotCancel aborts any active turn on the selected Bot.
+func (s *BotService) BotCancel(ctx context.Context, botID string) (appport.BotActionResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.BotActionResult{}, mapControlErr(ctx.Err())
 	}
-	if err := s.requireSession(); err != nil {
+	if err := s.requireManager(); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	return s.session.Cancel(), nil
+	res, err := s.mgr.Cancel(botID)
+	return res, mapControlErr(err)
 }
 
-// BotClear resets the Bot conversation history.
-func (s *BotService) BotClear(ctx context.Context) (appport.BotActionResult, error) {
+// BotClear resets the selected Bot's conversation history and backing session.
+func (s *BotService) BotClear(ctx context.Context, botID string) (appport.BotActionResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return appport.BotActionResult{}, mapControlErr(ctx.Err())
 	}
-	if err := s.requireSession(); err != nil {
+	if err := s.requireManager(); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	res, err := s.session.Clear(ctx)
-	if err != nil {
-		return appport.BotActionResult{}, mapControlErr(err)
+	res, err := s.mgr.Clear(ctx, botID)
+	return res, mapControlErr(err)
+}
+
+// BotRestart restarts the selected Bot's backing PTY/session while keeping transcript history.
+func (s *BotService) BotRestart(ctx context.Context, botID string) (appport.BotActionResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotActionResult{}, mapControlErr(ctx.Err())
 	}
-	return res, nil
+	if err := s.requireManager(); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	res, err := s.mgr.Restart(ctx, botID)
+	return res, mapControlErr(err)
 }
 
 // BotConfirm approves or denies a pending destructive Bot action.
@@ -170,440 +244,356 @@ func (s *BotService) BotConfirm(ctx context.Context, req appport.BotConfirmReque
 	if ctx != nil && ctx.Err() != nil {
 		return appport.BotActionResult{}, mapControlErr(ctx.Err())
 	}
-	if err := s.requireSession(); err != nil {
+	if err := s.requireManager(); err != nil {
 		return appport.BotActionResult{}, err
 	}
-	return s.session.Confirm(req)
+	res, err := s.mgr.Confirm(req)
+	return res, mapControlErr(err)
+}
+
+// BotSetMode changes the Bot's permission mode and optionally persists it to config.
+func (s *BotService) BotSetMode(ctx context.Context, req appport.BotSetModeRequest) (appport.BotActionResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotActionResult{}, mapControlErr(ctx.Err())
+	}
+	if err := s.requireManager(); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
+	if !config.ValidBotPermissionMode(req.PermissionMode) {
+		return appport.BotActionResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("bot permissionMode must be bypass, confirm, or read-only (got %q)", req.PermissionMode))
+	}
+	norm := config.NormalizeBotPermissionMode(req.PermissionMode)
+	// Resolve by name once. Persist before changing the live session so a
+	// failed write cannot relax permissions or terminate its backing process.
+	if req.Persist {
+		snap, err := s.mgr.Snapshot(req.BotID)
+		if err != nil {
+			return appport.BotActionResult{}, mapControlErr(err)
+		}
+		req.BotID = snap.BotID
+		if err := s.persistBotMode(ctx, req.BotID, norm); err != nil {
+			return appport.BotActionResult{}, mapControlErr(err)
+		}
+	}
+	req.PermissionMode = norm
+	res, err := s.mgr.SetMode(req)
+	return res, mapControlErr(err)
+}
+
+func (s *BotService) persistBotMode(ctx context.Context, id, mode string) error {
+	if s.disp == nil || s.disp.k == nil {
+		return appport.NewError(appport.CodeUnavailable, "workspace manager unavailable")
+	}
+	next := s.disp.k.Config()
+	if strings.TrimSpace(next.FilePath) == "" {
+		return appport.NewError(appport.CodeUnavailable, "cannot persist bot mode without a config path")
+	}
+	if id == config.DefaultBotID && s.disp.wb != nil {
+		_, err := s.disp.wb.WorkbenchUpdateBotConfig(ctx, appport.BotConfigUpdateRequest{PermissionMode: &mode, Persist: true})
+		return err
+	}
+	if id == config.DefaultBotID {
+		next.Bot.PermissionMode = mode
+		next.Bot.ConfirmDestructive = config.BoolPtr(mode == config.BotPermConfirm)
+		if err := config.UpdateBotConfig(next.FilePath, func(b *config.BotConfig) error { b.PermissionMode = mode; return nil }); err != nil {
+			return err
+		}
+	} else {
+		next.Bots = append([]config.BotProfile(nil), next.Bots...)
+		found := false
+		for i := range next.Bots {
+			p := &next.Bots[i]
+			if !strings.EqualFold(p.ID, id) {
+				continue
+			}
+			p.PermissionMode = mode
+			p.ConfirmDestructive = config.BoolPtr(mode == config.BotPermConfirm)
+			if err := config.UpdateBotProfile(next.FilePath, id, func(global *config.BotProfile, exists bool) error {
+				if !exists {
+					return fmt.Errorf("bot %q has no global profile to update", id)
+				}
+				global.PermissionMode = mode
+				global.ConfirmDestructive = config.BoolPtr(mode == config.BotPermConfirm)
+				return nil
+			}); err != nil {
+				return err
+			}
+			found = true
+			break
+		}
+		if !found {
+			return appport.NewError(appport.CodeNotFound, "bot profile not found")
+		}
+	}
+	s.disp.k.UpdateConfig(next)
+	notifySiblingDaemonsConfigChanged(next.FilePath, s.disp.k.DaemonID())
+	return nil
+}
+
+// BotBindPane binds a PaneBot UI pane UID/Ref to a Bot session for self-pane awareness.
+func (s *BotService) BotBindPane(ctx context.Context, req appport.BotBindPaneRequest) (appport.BotActionResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotActionResult{}, mapControlErr(ctx.Err())
+	}
+	if err := s.requireManager(); err != nil {
+		return appport.BotActionResult{}, err
+	}
+	res, err := s.mgr.BindPane(req)
+	return res, mapControlErr(err)
+}
+
+// The creation form omits the ID. A normalized display name is only a
+// suggestion: non-ASCII names and truncated names can share the same slug.
+func availableBotID(name string, profiles []config.BotProfile) string {
+	base := config.NormalizeBotID(name)
+	if base == "" || base == config.DefaultBotID {
+		base = "bot"
+	}
+	used := make(map[string]bool, len(profiles))
+	for _, p := range profiles {
+		used[config.NormalizeBotID(p.ID)] = true
+	}
+	id := base
+	for n := 2; used[id]; n++ {
+		suffix := fmt.Sprintf("-%d", n)
+		id = strings.TrimRight(base[:min(len(base), 32-len(suffix))], "-_") + suffix
+	}
+	return id
+}
+
+// BotUpsertProfile creates or updates a named Bot profile (and optional sidecar secret).
+func (s *BotService) BotUpsertProfile(ctx context.Context, req appport.BotProfileUpsertRequest) (appport.BotListResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotListResult{}, mapControlErr(ctx.Err())
+	}
+	if err := s.requireManager(); err != nil {
+		return appport.BotListResult{}, err
+	}
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
+	cfg := s.disp.k.Config()
+	name := strings.TrimSpace(req.Name)
+	create := strings.TrimSpace(req.ID) == ""
+	id := config.NormalizeBotID(req.ID)
+	if create {
+		id = availableBotID(name, cfg.EffectiveBots())
+	}
+	if !config.ValidBotID(id) {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid bot id %q", req.ID))
+	}
+	if !config.ValidBotDriver(req.Driver) {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("bot driver must be llm or harness (got %q)", req.Driver))
+	}
+	driver := config.NormalizeBotDriver(req.Driver)
+	harness := strings.ToLower(strings.TrimSpace(req.Harness))
+	if driver == config.BotDriverHarness {
+		if harness == "" {
+			return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, "harness id is required when driver is harness")
+		}
+		if norm, err := config.NormalizeHookAgentID(harness); err == nil {
+			harness = norm
+		}
+	}
+	if !config.ValidBotPermissionMode(req.PermissionMode) {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("bot permissionMode must be bypass, confirm, or read-only (got %q)", req.PermissionMode))
+	}
+
+	if !config.ValidBotProviderKind(req.Kind) {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid LLM provider kind %q", req.Kind))
+	}
+
+	existing := config.DefaultBotConfig().ToProfile(id)
+	for _, p := range cfg.EffectiveBots() {
+		if strings.EqualFold(p.ID, id) {
+			existing = p.Clone()
+			break
+		}
+	}
+	patch := func(existing *config.BotProfile) {
+		if name != "" {
+			existing.Name = name
+		} else if existing.Name == "" {
+			existing.Name = id
+		}
+		existing.ID = id
+		existing.Driver = driver
+		existing.Harness = harness
+		if driver == config.BotDriverLLM && req.Kind != "" {
+			existing.Kind = (config.BotConfig{Kind: req.Kind}).EffectiveKind()
+		}
+		if req.BaseURL != "" {
+			existing.BaseURL = strings.TrimSpace(req.BaseURL)
+		}
+		if req.APIKeyEnv != "" {
+			existing.APIKeyEnv = strings.TrimSpace(req.APIKeyEnv)
+		}
+		if req.Model != "" || driver == config.BotDriverHarness {
+			existing.Model = strings.TrimSpace(req.Model)
+		}
+		if req.ReasoningLevelSet || strings.TrimSpace(req.ReasoningLevel) != "" {
+			existing.ReasoningEffort = strings.TrimSpace(req.ReasoningLevel)
+		}
+		if len(req.ExtraArgs) > 0 {
+			existing.ExtraArgs = append([]string(nil), req.ExtraArgs...)
+		}
+		if strings.TrimSpace(req.PermissionMode) != "" {
+			existing.PermissionMode = config.NormalizeBotPermissionMode(req.PermissionMode)
+			existing.ConfirmDestructive = config.BoolPtr(existing.PermissionMode == config.BotPermConfirm)
+		}
+		if req.Enabled != nil {
+			v := *req.Enabled
+			existing.Enabled = &v
+		}
+		if req.MaxSteps > 0 {
+			existing.MaxSteps = req.MaxSteps
+		}
+		if req.TimeoutSec > 0 {
+			existing.TimeoutSec = req.TimeoutSec
+		}
+		if req.HeadersSet || req.Headers != nil {
+			existing.Headers = mergeRedactedMapUpdate(existing.Headers, req.Headers)
+		}
+	}
+	patch(&existing)
+	next := cfg
+	if strings.TrimSpace(cfg.FilePath) != "" {
+		if err := config.UpdateBotProfile(cfg.FilePath, id, func(global *config.BotProfile, exists bool) error {
+			if create && exists {
+				return fmt.Errorf("bot ID %q already exists; reload and retry", id)
+			}
+			patch(global)
+			return nil
+		}); err != nil {
+			return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+		}
+		if req.ClearAPIKey {
+			if err := config.DeleteBotAPIKeyFor(cfg.FilePath, id); err != nil {
+				return appport.BotListResult{}, appport.NewError(appport.CodeUnavailable, fmt.Sprintf("clear API key for bot %q: %v", id, err))
+			}
+		} else if strings.TrimSpace(req.APIKey) != "" {
+			if err := config.SaveBotAPIKeyFor(cfg.FilePath, id, req.APIKey); err != nil {
+				return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, err.Error())
+			}
+		}
+		notifySiblingDaemonsConfigChanged(cfg.FilePath, s.disp.k.DaemonID())
+	} else {
+		s.mu.Lock()
+		if req.ClearAPIKey {
+			s.memBotKeys[id] = ""
+		} else if strings.TrimSpace(req.APIKey) != "" {
+			s.memBotKeys[id] = strings.TrimSpace(req.APIKey)
+		}
+		s.mu.Unlock()
+	}
+
+	if id == config.DefaultBotID {
+		next.Bot = existing.ToBotConfig()
+	} else {
+		next.Bots = append([]config.BotProfile(nil), cfg.Bots...)
+		replaced := false
+		for i := range next.Bots {
+			if strings.EqualFold(next.Bots[i].ID, id) {
+				next.Bots[i] = existing
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			next.Bots = append(next.Bots, existing)
+		}
+	}
+	if next.BotAPIKeys == nil {
+		next.BotAPIKeys = make(map[string]string)
+	} else {
+		next.BotAPIKeys = maps.Clone(next.BotAPIKeys)
+	}
+	if req.ClearAPIKey {
+		delete(next.BotAPIKeys, id)
+	} else if strings.TrimSpace(req.APIKey) != "" {
+		next.BotAPIKeys[id] = strings.TrimSpace(req.APIKey)
+	}
+	if id == config.DefaultBotID && (req.ClearAPIKey || strings.TrimSpace(req.APIKey) != "") {
+		next.BotAPIKey = next.BotAPIKeys[id]
+		if s.disp.wb != nil {
+			s.disp.wb.clearMemBotAPIKeyOverride()
+		}
+	}
+	s.disp.k.UpdateConfig(next)
+	if strings.TrimSpace(req.PermissionMode) != "" {
+		if _, err := s.mgr.SetMode(appport.BotSetModeRequest{BotID: id, PermissionMode: existing.PermissionMode, Persist: true}); err != nil {
+			return appport.BotListResult{}, mapControlErr(err)
+		}
+	}
+	s.mgr.SyncProfiles("profile_upsert:" + id)
+	return s.mgr.List(), nil
+}
+
+// BotDeleteProfile removes a non-default Bot profile and closes its live session.
+func (s *BotService) BotDeleteProfile(ctx context.Context, botID string) (appport.BotListResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return appport.BotListResult{}, mapControlErr(ctx.Err())
+	}
+	if err := s.requireManager(); err != nil {
+		return appport.BotListResult{}, err
+	}
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
+	id := config.NormalizeBotID(botID)
+	if id == "" || id == config.DefaultBotID {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, "cannot delete default bot")
+	}
+	cfg := s.disp.k.Config()
+	if strings.TrimSpace(cfg.FilePath) != "" {
+		if err := config.DeleteBotProfile(cfg.FilePath, id); err != nil {
+			return appport.BotListResult{}, appport.NewError(appport.CodeNotFound, err.Error())
+		}
+		notifySiblingDaemonsConfigChanged(cfg.FilePath, s.disp.k.DaemonID())
+	}
+	next := cfg
+	filtered := make([]config.BotProfile, 0, len(cfg.Bots))
+	found := false
+	for _, b := range cfg.Bots {
+		if strings.EqualFold(config.NormalizeBotID(b.ID), id) {
+			found = true
+			continue
+		}
+		filtered = append(filtered, b)
+	}
+	if !found && strings.TrimSpace(cfg.FilePath) == "" {
+		return appport.BotListResult{}, appport.NewError(appport.CodeNotFound, fmt.Sprintf("bot %q not found", botID))
+	}
+	next.Bots = filtered
+	if next.BotAPIKeys != nil {
+		next.BotAPIKeys = maps.Clone(next.BotAPIKeys)
+		delete(next.BotAPIKeys, id)
+	}
+	s.mu.Lock()
+	delete(s.memBotKeys, id)
+	s.mu.Unlock()
+	s.disp.k.UpdateConfig(next)
+	s.mgr.SyncProfiles("profile_delete:" + id)
+	return s.mgr.List(), nil
 }
 
 // WaitIdle blocks until any in-flight Bot turn finishes.
 func (s *BotService) WaitIdle(ctx context.Context) error {
-	if s == nil || s.session == nil {
+	if s == nil || s.mgr == nil {
 		return nil
 	}
-	return s.session.WaitIdle(ctx)
+	return s.mgr.WaitIdle(ctx, "")
 }
 
-// Close cancels active work and closes the Bot session.
+// Close cancels active work, stops event watches, and closes all Bot sessions.
 func (s *BotService) Close() {
-	if s != nil && s.session != nil {
-		s.session.Close()
+	if s == nil {
+		return
 	}
-}
-
-// botWorkbenchAdapter implements bot.WorkbenchOps strictly via Dodo's
-// ControlDispatcher, WorkbenchDomainService, and core domain services.
-type botWorkbenchAdapter struct {
-	disp  *ControlDispatcher
-	local *localAppClient
-}
-
-// --- MuxOps ---
-
-func (a *botWorkbenchAdapter) ListWorkspaces(ctx context.Context) (appport.WorkspaceSnapshot, error) {
-	return a.local.ListWorkspaces(ctx)
-}
-
-func (a *botWorkbenchAdapter) NewWorkspace(ctx context.Context, title, worktree, baseRef string, noSetup bool) (appport.WorkspaceInfo, error) {
-	if wt := strings.TrimSpace(worktree); wt != "" {
-		ws, err := a.disp.wb.WorkbenchCreateWorktree(ctx, appport.WorktreeCreateRequest{
-			Name:        wt,
-			BaseRef:     strings.TrimSpace(baseRef),
-			InitialKind: string(core.PaneTerminal),
-			NoSetup:     noSetup,
-		})
-		if err != nil {
-			return appport.WorkspaceInfo{}, mapControlErr(err)
-		}
-		if t := strings.TrimSpace(title); t != "" {
-			_ = a.local.RenameWorkspace(ctx, ws.Ref, t)
-			ws.Title = t
-		}
-		return ws, nil
+	if s.stopCh != nil {
+		s.stopOnce.Do(func() { close(s.stopCh) })
 	}
-	ws, err := a.disp.NewWorkspaceDomain(ctx, muxrpc.NewWorkspaceRequest{
-		Title:   strings.TrimSpace(title),
-		Kind:    string(core.PaneTerminal),
-		NoSetup: noSetup,
-	})
-	if err != nil {
-		return appport.WorkspaceInfo{}, mapControlErr(err)
+	if s.mgr != nil {
+		s.mgr.Close()
 	}
-	return workspaceInfoToAppPort(ws), nil
-}
-
-func (a *botWorkbenchAdapter) KillWorkspace(ctx context.Context, target string, removeWorktree, force bool) error {
-	_, err := a.disp.KillWorkspaceDomain(ctx, muxrpc.TargetRequest{
-		Target:         target,
-		RemoveWorktree: removeWorktree,
-		Force:          force,
-	})
-	return mapControlErr(err)
-}
-
-func (a *botWorkbenchAdapter) NewTab(ctx context.Context, req appport.NewTabRequest) (appport.NewTabResult, error) {
-	return a.local.NewTab(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) SplitPane(ctx context.Context, req appport.SplitRequest) (appport.PaneInfo, error) {
-	return a.local.SplitPane(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) ClosePane(ctx context.Context, target string, force bool) error {
-	if ctx != nil && ctx.Err() != nil {
-		return mapControlErr(ctx.Err())
-	}
-	_, err := a.disp.KillPaneDomain(muxrpc.TargetRequest{Target: target, Force: force})
-	return mapControlErr(err)
-}
-
-func (a *botWorkbenchAdapter) FocusPane(ctx context.Context, target string) error {
-	return a.local.FocusPane(ctx, target)
-}
-
-func (a *botWorkbenchAdapter) HidePane(ctx context.Context, target string) error {
-	return a.local.HidePane(ctx, target)
-}
-
-func (a *botWorkbenchAdapter) ShowPane(ctx context.Context, target string) error {
-	return a.local.ShowPane(ctx, target)
-}
-
-func (a *botWorkbenchAdapter) SendKeys(ctx context.Context, req appport.TerminalSendRequest) error {
-	return a.local.SendTerminalKeys(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) CapturePane(ctx context.Context, target string, lines int) (appport.TerminalCapture, error) {
-	return a.local.CapturePane(ctx, target, lines)
-}
-
-func (a *botWorkbenchAdapter) WaitPane(ctx context.Context, req bot.WaitPaneRequest) (bot.WaitPaneResult, error) {
-	res, err := a.disp.WaitPaneDomain(ctx, muxrpc.WaitRequest{
-		Target:          req.Target,
-		Idle:            req.Idle,
-		Match:           req.Match,
-		Exit:            req.Exit,
-		ExternalState:   req.ExternalState,
-		TimeoutMs:       req.TimeoutMs,
-		LastLines:       req.LastLines,
-		ScrollbackLines: req.ScrollbackLines,
-		Capture:         true,
-	})
-	out := bot.WaitPaneResult{
-		Matched:    res.Matched,
-		Reason:     res.Reason,
-		PaneRef:    res.PaneRef,
-		PaneUID:    res.PaneUID,
-		State:      res.State,
-		MatchedHit: res.MatchedLine,
-	}
-	if res.Capture != nil {
-		out.TailText = res.Capture.Text
-		if res.Capture.Exited {
-			ec := res.Capture.ExitCode
-			out.ExitCode = &ec
-		}
-	}
-	if err != nil {
-		return out, mapControlErr(err)
-	}
-	return out, nil
-}
-
-func (a *botWorkbenchAdapter) ListScripts(ctx context.Context, workspace string) (appport.ScriptsListResult, error) {
-	return a.local.ListScripts(ctx, workspace)
-}
-
-func (a *botWorkbenchAdapter) RunScript(ctx context.Context, req appport.RunScriptRequest) (appport.RunScriptResult, error) {
-	return a.local.RunScript(ctx, req)
-}
-
-// --- OrchOps ---
-
-func (a *botWorkbenchAdapter) ListRuns(ctx context.Context) ([]appport.RunSummary, error) {
-	return a.local.ListRuns(ctx)
-}
-
-func (a *botWorkbenchAdapter) CreateRun(ctx context.Context, title string) (string, error) {
-	return a.local.CreateRun(ctx, title)
-}
-
-func (a *botWorkbenchAdapter) CreateTask(ctx context.Context, req appport.CreateTaskRequest) (appport.RunActionResult, error) {
-	return a.local.CreateTask(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) StartWorker(ctx context.Context, req appport.StartWorkerRequest) (appport.RunActionResult, error) {
-	return a.local.StartWorker(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) StopWorker(ctx context.Context, workerID string) error {
-	return a.local.StopWorker(ctx, workerID)
-}
-
-func (a *botWorkbenchAdapter) RetryTask(ctx context.Context, runID, taskID, agent string) error {
-	return a.local.RetryTask(ctx, runID, taskID, agent)
-}
-
-func (a *botWorkbenchAdapter) DiffRun(ctx context.Context, runID string) (appport.RunActionResult, error) {
-	return a.local.DiffRun(ctx, runID)
-}
-
-func (a *botWorkbenchAdapter) IntegrateRun(ctx context.Context, runID, confirmedTreeHash string) (appport.RunActionResult, error) {
-	return a.local.IntegrateRun(ctx, runID, confirmedTreeHash)
-}
-
-func (a *botWorkbenchAdapter) ResolveGate(ctx context.Context, gateID, choice string) error {
-	return a.local.ResolveGate(ctx, gateID, choice)
-}
-
-func (a *botWorkbenchAdapter) workflowSearchDirs() []struct {
-	dir    string
-	source string
-} {
-	var dirs []struct {
-		dir    string
-		source string
-	}
-	if root := strings.TrimSpace(a.disp.k.Root()); root != "" {
-		dirs = append(dirs, struct {
-			dir    string
-			source string
-		}{dir: filepath.Join(root, ".dodo", "workflows"), source: "project"})
-	}
-	if cfgPath := strings.TrimSpace(a.disp.k.Config().FilePath); cfgPath != "" {
-		dirs = append(dirs, struct {
-			dir    string
-			source string
-		}{dir: filepath.Join(filepath.Dir(cfgPath), "workflows"), source: "global"})
-	}
-	return dirs
-}
-
-func (a *botWorkbenchAdapter) ListWorkflows(ctx context.Context) ([]bot.WorkflowSummary, error) {
-	if ctx != nil && ctx.Err() != nil {
-		return nil, mapControlErr(ctx.Err())
-	}
-	seen := make(map[string]bool)
-	var out []bot.WorkflowSummary
-	for _, sc := range a.workflowSearchDirs() {
-		entries, err := os.ReadDir(sc.dir)
-		if err != nil {
-			continue
-		}
-		for _, ent := range entries {
-			if ent.IsDir() {
-				continue
-			}
-			ext := strings.ToLower(filepath.Ext(ent.Name()))
-			if ext != ".yaml" && ext != ".yml" && ext != ".json" {
-				continue
-			}
-			full := filepath.Join(sc.dir, ent.Name())
-			raw, rErr := os.ReadFile(full)
-			if rErr != nil {
-				continue
-			}
-			wf, pErr := orchestration.ParseWorkflow(raw)
-			if pErr != nil || wf == nil {
-				continue
-			}
-			name := strings.TrimSpace(wf.Name)
-			if name == "" {
-				name = strings.TrimSuffix(ent.Name(), ext)
-			}
-			if seen[name] {
-				continue
-			}
-			seen[name] = true
-			out = append(out, bot.WorkflowSummary{
-				Name:   name,
-				Source: sc.source,
-			})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-func (a *botWorkbenchAdapter) RunWorkflow(ctx context.Context, name string, vars map[string]string) (appport.RunActionResult, error) {
-	target := strings.TrimSpace(name)
-	if target == "" {
-		return appport.RunActionResult{}, appport.NewError(appport.CodeInvalidArgument, "workflow name is required")
-	}
-	var wf *orchestration.Workflow
-	for _, sc := range a.workflowSearchDirs() {
-		entries, err := os.ReadDir(sc.dir)
-		if err != nil {
-			continue
-		}
-		for _, ent := range entries {
-			if ent.IsDir() {
-				continue
-			}
-			ext := strings.ToLower(filepath.Ext(ent.Name()))
-			if ext != ".yaml" && ext != ".yml" && ext != ".json" {
-				continue
-			}
-			full := filepath.Join(sc.dir, ent.Name())
-			raw, rErr := os.ReadFile(full)
-			if rErr != nil {
-				continue
-			}
-			parsed, pErr := orchestration.ParseWorkflow(raw)
-			if pErr != nil || parsed == nil {
-				continue
-			}
-			base := strings.TrimSuffix(ent.Name(), ext)
-			if strings.EqualFold(parsed.Name, target) || strings.EqualFold(base, target) || strings.EqualFold(ent.Name(), target) {
-				wf = parsed
-				break
-			}
-		}
-		if wf != nil {
-			break
-		}
-	}
-	if wf == nil {
-		return appport.RunActionResult{}, appport.NewError(appport.CodeNotFound, fmt.Sprintf("workflow %q not found in .dodo/workflows", target))
-	}
-	if len(vars) > 0 && len(wf.Tasks) > 0 {
-		for id, step := range wf.Tasks {
-			p := step.Prompt
-			for k, v := range vars {
-				p = strings.ReplaceAll(p, "{{"+k+"}}", v)
-			}
-			step.Prompt = p
-			wf.Tasks[id] = step
-		}
-	}
-	resp, err := a.disp.m.Orchestration().Orchestrate(ctx, orchestration.Request{
-		Op:       "workflow.run",
-		Workflow: wf,
-		Caller:   "dodo-bot",
-	})
-	if err != nil {
-		return appport.RunActionResult{}, mapOrchLocalErr(err)
-	}
-	return convertOrchActionResult(resp), nil
-}
-
-// --- CollabOps ---
-
-func (a *botWorkbenchAdapter) ListGroups(ctx context.Context, includeArchived bool) (appport.GroupListResult, error) {
-	return a.local.ListGroups(ctx, includeArchived)
-}
-
-func (a *botWorkbenchAdapter) GetGroup(ctx context.Context, groupRef string, limit int) (appport.GroupDetailResult, error) {
-	return a.local.GetGroup(ctx, groupRef, limit)
-}
-
-func (a *botWorkbenchAdapter) CreateGroup(ctx context.Context, req appport.GroupCreateRequest) (appport.GroupSummary, error) {
-	return a.local.CreateGroup(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) ListGroupCandidates(ctx context.Context, groupRef string) ([]appport.GroupCandidate, error) {
-	return a.local.ListGroupCandidates(ctx, groupRef)
-}
-
-func (a *botWorkbenchAdapter) AddGroupMember(ctx context.Context, req appport.GroupAddMemberRequest) (appport.GroupMemberSummary, error) {
-	return a.local.AddGroupMember(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) RemoveGroupMember(ctx context.Context, req appport.GroupRemoveMemberRequest) (appport.GroupMemberSummary, error) {
-	return a.local.RemoveGroupMember(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) PostGroupMessage(ctx context.Context, req appport.GroupPostRequest) (appport.GroupPostResult, error) {
-	return a.local.PostGroupMessage(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) GroupCritique(ctx context.Context, groupRef, targetRef string, aliases []string) (appport.GroupPostResult, error) {
-	return a.local.CritiqueGroupRound(ctx, appport.GroupCritiqueRequest{
-		Group:    groupRef,
-		RoundRef: targetRef,
-		Targets:  append([]string(nil), aliases...),
-	})
-}
-
-func (a *botWorkbenchAdapter) GroupCouncil(ctx context.Context, groupRef, topic string, reviewers []string, summarizer string) (appport.GroupPostResult, error) {
-	res, err := a.local.StartGroupCouncil(ctx, appport.GroupCouncilRequest{
-		Group:     groupRef,
-		Body:      topic,
-		Reviewers: append([]string(nil), reviewers...),
-		Chair:     summarizer,
-	})
-	if err != nil {
-		return appport.GroupPostResult{}, err
-	}
-	return appport.GroupPostResult{
-		Group:      res.Group,
-		Message:    res.Message,
-		Dispatches: res.Dispatches,
-	}, nil
-}
-
-func (a *botWorkbenchAdapter) GroupSummarize(ctx context.Context, groupRef, roundRef, alias string) (appport.GroupPostResult, error) {
-	return a.local.SummarizeGroupRound(ctx, groupRef, roundRef, alias)
-}
-
-func (a *botWorkbenchAdapter) GroupDecision(ctx context.Context, groupRef, body, replyTo string) (appport.GroupPostResult, error) {
-	res, err := a.local.PostGroupDecision(ctx, appport.GroupDecisionRequest{
-		Group:    groupRef,
-		Body:     body,
-		RoundRef: replyTo,
-	})
-	if err != nil {
-		return appport.GroupPostResult{}, err
-	}
-	g := res.Group
-	return appport.GroupPostResult{
-		Group:   &g,
-		Message: res.Message,
-	}, nil
-}
-
-func (a *botWorkbenchAdapter) StopGroup(ctx context.Context, groupRef string) (int, error) {
-	return a.local.StopGroup(ctx, groupRef)
-}
-
-func (a *botWorkbenchAdapter) ListInbox(ctx context.Context, req appport.InboxListRequest) (appport.InboxListResult, error) {
-	return a.local.ListInbox(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) SendInbox(ctx context.Context, req appport.InboxSendRequest) (appport.InboxMessageResult, error) {
-	return a.local.SendInboxMessage(ctx, req)
-}
-
-func (a *botWorkbenchAdapter) AckInbox(ctx context.Context, req appport.InboxAckRequest) (appport.InboxMutationResult, error) {
-	return a.local.AckInbox(ctx, req)
-}
-
-// --- ObserveOps ---
-
-func (a *botWorkbenchAdapter) GitStatus(ctx context.Context, workspace string) (appport.GitStatusResult, error) {
-	return a.local.GitStatus(ctx, appport.GitTargetRequest{Workspace: workspace})
-}
-
-func (a *botWorkbenchAdapter) GitDiff(ctx context.Context, workspace, path string, staged bool) (appport.GitDiffResult, error) {
-	return a.local.GitDiff(ctx, appport.GitDiffRequest{Workspace: workspace, Path: path, Staged: staged})
-}
-
-func (a *botWorkbenchAdapter) WorkspacePS(ctx context.Context, includePorts bool) (appport.WorkspacePSResult, error) {
-	return a.local.WorkspacePS(ctx, includePorts, false)
-}
-
-func (a *botWorkbenchAdapter) ListPorts(ctx context.Context, workspace string) (appport.PortsListResult, error) {
-	return a.local.ListPorts(ctx, workspace)
-}
-
-func (a *botWorkbenchAdapter) Diagnostics(ctx context.Context) (appport.DiagnosticsSummary, error) {
-	return a.local.Diagnostics(ctx)
-}
-
-func (a *botWorkbenchAdapter) ListExternalAgents(ctx context.Context) ([]appport.EcosystemExternalHarnessInfo, error) {
-	if ctx != nil && ctx.Err() != nil {
-		return nil, mapControlErr(ctx.Err())
-	}
-	cfg := a.disp.k.Config()
-	return collectExternalHarnessInfos(a.disp.k.Root(), cfg.ExtraPaths), nil
 }

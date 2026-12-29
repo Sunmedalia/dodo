@@ -116,7 +116,7 @@ func dumpWorkspaceSpecLocked(ws *Workspace) session.LayoutSpec {
 				continue
 			}
 			p := ws.Panes[h.PaneID]
-			if p == nil {
+			if p == nil || p.OwnerBotID != "" {
 				continue
 			}
 			leaf := dumpLeafPaneLocked(ws, tab, p, nextNodeID, false)
@@ -237,6 +237,8 @@ func dumpLeafPaneLocked(ws *Workspace, tab *WorkspaceTab, p *Pane, nodeID int, f
 		}
 	case PaneGroup:
 		leaf.GroupID = p.GroupID
+	case PaneBot:
+		leaf.BotID = p.BotID
 	}
 	if leaf.Title == "" && strings.TrimSpace(p.CustomTitle) != "" {
 		leaf.Title = strings.TrimSpace(p.CustomTitle)

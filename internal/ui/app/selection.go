@@ -137,7 +137,7 @@ func (m *WorkbenchModel) selectionViewportRect(uid string, pressY int) layout.Re
 	// Clip above composer/footer hit targets when drag originates in the transcript body.
 	if info := m.lookupPaneInfo(uid); info != nil {
 		kind := canonicalKind(info.Kind)
-		if kind == "agent" || kind == "group" {
+		if kind == "agent" || kind == "group" || kind == "bot" {
 			cutY := rect.Y + rect.H
 			for _, tgt := range m.hits.Targets() {
 				if tgt.Rect.Y <= pressY || tgt.Rect.Y >= cutY {

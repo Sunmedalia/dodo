@@ -39,6 +39,9 @@ type terminalSpawnOpts struct {
 	ExtraEnv       []string
 	PresetPaneID   int
 	PresetUID      string
+	BotID          string
+	OwnerBotID     string
+	ManagedHidden  bool
 }
 
 func shellDirectCommandArgs(shell, cmd string) []string {

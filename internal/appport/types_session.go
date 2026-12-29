@@ -20,8 +20,9 @@ type MuxLayoutNodeSpec struct {
 	Left   *MuxLayoutNodeSpec `json:"left,omitempty"`
 	Right  *MuxLayoutNodeSpec `json:"right,omitempty"`
 	// Leaf fields:
-	Kind           string               `json:"kind,omitempty"` // "agent" | "terminal" | "files" | "diff" | "config" | "inbox" | "group"
+	Kind           string               `json:"kind,omitempty"` // "agent" | "terminal" | "files" | "diff" | "config" | "inbox" | "group" | "bot"
 	GroupID        string               `json:"groupId,omitempty"`
+	BotID          string               `json:"botId,omitempty"`
 	Title          string               `json:"title,omitempty"`
 	Dir            string               `json:"dir,omitempty"`
 	TerminalCWD    string               `json:"terminalCWD,omitempty"`

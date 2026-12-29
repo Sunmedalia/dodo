@@ -25,6 +25,7 @@ const (
 	PaneConfig   PaneKind = "config"
 	PaneInbox    PaneKind = "inbox"
 	PaneGroup    PaneKind = "group"
+	PaneBot      PaneKind = "bot"
 )
 
 // NormalizePaneKind maps aliases (including legacy "code" / "review") to canonical PaneKind values.
@@ -42,6 +43,8 @@ func NormalizePaneKind(raw string) (PaneKind, bool) {
 		return PaneInbox, true
 	case "group", "groups", "room", "chatroom":
 		return PaneGroup, true
+	case "bot", "bots":
+		return PaneBot, true
 	default:
 		return "", false
 	}

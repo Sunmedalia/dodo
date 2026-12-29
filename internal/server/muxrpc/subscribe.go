@@ -75,6 +75,7 @@ func streamEventToDTO(ev StreamEvent) daemon.MuxEvent {
 		InboxID:        ev.InboxID,
 		GroupID:        ev.GroupID,
 		GroupAlias:     ev.GroupAlias,
+		BotID:          ev.BotID,
 		Seq:            ev.Seq,
 		Type:           ev.Type,
 		DaemonID:       ev.DaemonID,

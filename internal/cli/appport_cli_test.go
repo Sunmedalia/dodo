@@ -17,7 +17,10 @@ type stubAppPortCLI struct {
 	botCleared  bool
 }
 
-func (s *stubAppPortCLI) BotSnapshot(context.Context) (appport.BotSnapshot, error) {
+func (s *stubAppPortCLI) BotList(context.Context) (appport.BotListResult, error) {
+	return appport.BotListResult{DefaultBotID: "default", Bots: []appport.BotSummary{{ID: "default", Name: "Dodo Bot", Driver: "llm", PermissionMode: appport.BotPermBypass}}}, nil
+}
+func (s *stubAppPortCLI) BotSnapshot(context.Context, string) (appport.BotSnapshot, error) {
 	return appport.BotSnapshot{
 		Configured: true,
 		Enabled:    true,
@@ -30,15 +33,30 @@ func (s *stubAppPortCLI) BotSend(_ context.Context, req appport.BotSendRequest) 
 	s.lastBotSend = req
 	return appport.BotActionResult{OK: true, Busy: true, Message: "started"}, nil
 }
-func (s *stubAppPortCLI) BotCancel(context.Context) (appport.BotActionResult, error) {
+func (s *stubAppPortCLI) BotCancel(context.Context, string) (appport.BotActionResult, error) {
 	return appport.BotActionResult{OK: true, Message: "cancelled"}, nil
 }
-func (s *stubAppPortCLI) BotClear(context.Context) (appport.BotActionResult, error) {
+func (s *stubAppPortCLI) BotClear(context.Context, string) (appport.BotActionResult, error) {
 	s.botCleared = true
 	return appport.BotActionResult{OK: true, Message: "cleared"}, nil
 }
+func (s *stubAppPortCLI) BotRestart(context.Context, string) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true, Message: "restarted"}, nil
+}
 func (s *stubAppPortCLI) BotConfirm(context.Context, appport.BotConfirmRequest) (appport.BotActionResult, error) {
 	return appport.BotActionResult{OK: true, Message: "allowed"}, nil
+}
+func (s *stubAppPortCLI) BotSetMode(context.Context, appport.BotSetModeRequest) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true}, nil
+}
+func (s *stubAppPortCLI) BotBindPane(context.Context, appport.BotBindPaneRequest) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true}, nil
+}
+func (s *stubAppPortCLI) BotUpsertProfile(context.Context, appport.BotProfileUpsertRequest) (appport.BotListResult, error) {
+	return appport.BotListResult{}, nil
+}
+func (s *stubAppPortCLI) BotDeleteProfile(context.Context, string) (appport.BotListResult, error) {
+	return appport.BotListResult{}, nil
 }
 
 func (s *stubAppPortCLI) ListReviewFiles(_ context.Context, wsID int) (appport.ReviewSnapshot, error) {

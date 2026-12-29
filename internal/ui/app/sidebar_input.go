@@ -23,6 +23,8 @@ func (m *WorkbenchModel) sidebarAgentsTabLabel() string {
 func (m *WorkbenchModel) sidebarModeDropdownLabel(agLabel string) string {
 	chev := m.asciiGlyph("▾", "v")
 	switch m.sidebarMode {
+	case sidebarModeBots:
+		return m.sidebarBotsTabLabel() + " " + chev
 	case sidebarModeAgents:
 		return agLabel + " " + chev
 	case sidebarModeGroups:
@@ -33,6 +35,15 @@ func (m *WorkbenchModel) sidebarModeDropdownLabel(agLabel string) string {
 }
 
 func (m *WorkbenchModel) openSidebarModeDropdown(anchorX, anchorY int) {
+	botBusy, botUnread, botErrs := m.sidebarBotsLiveCounts()
+	botDet := ""
+	if botErrs > 0 {
+		botDet = fmt.Sprintf("! %d", botErrs)
+	} else if botBusy > 0 {
+		botDet = fmt.Sprintf("* %d", botBusy)
+	} else if botUnread > 0 {
+		botDet = fmt.Sprintf("+ %d", botUnread)
+	}
 	agDet := ""
 	if perms, running, done, _ := m.globalLiveCounts(); perms > 0 {
 		agDet = fmt.Sprintf("⚠ %d", perms)
@@ -49,6 +60,7 @@ func (m *WorkbenchModel) openSidebarModeDropdown(anchorX, anchorY int) {
 	}
 	items := []kit.MenuItem{
 		{ID: "sidebar:mode:spaces", Label: "Spaces", Checked: m.sidebarMode == sidebarModeSpaces},
+		{ID: "sidebar:mode:bots", Label: "Bots", Detail: botDet, Checked: m.sidebarMode == sidebarModeBots},
 		{ID: "sidebar:mode:agents", Label: "Agents", Detail: agDet, Checked: m.sidebarMode == sidebarModeAgents},
 		{ID: "sidebar:mode:groups", Label: "Groups", Detail: grpDet, Checked: m.sidebarMode == sidebarModeGroups},
 	}
@@ -87,8 +99,13 @@ func (m *WorkbenchModel) handleSidebarButtonClick(id string, index, ax, ay int) 
 		var sec int
 		if _, err := fmt.Sscanf(rest, "%d", &sec); err == nil && sec >= 0 && sec < len(stackedSidebarSections) {
 			m.sidebarSectionCollapsed[sec] = !m.sidebarSectionCollapsed[sec]
-			if !m.sidebarSectionCollapsed[sec] && stackedSidebarSections[sec] == sidebarModeGroups {
-				return m.loadSidebarGroupsCmd(), true
+			if !m.sidebarSectionCollapsed[sec] {
+				if stackedSidebarSections[sec] == sidebarModeGroups {
+					return m.loadSidebarGroupsCmd(), true
+				}
+				if stackedSidebarSections[sec] == sidebarModeBots {
+					return m.loadBotListCmd(), true
+				}
 			}
 		}
 		return nil, true
@@ -97,6 +114,9 @@ func (m *WorkbenchModel) handleSidebarButtonClick(id string, index, ax, ay int) 
 		var sec int
 		if _, err := fmt.Sscanf(rest, "%d", &sec); err == nil && sec >= 0 && sec < len(stackedSidebarSections) {
 			switch stackedSidebarSections[sec] {
+			case sidebarModeBots:
+				m.openBotProfileForm(nil)
+				return nil, true
 			case sidebarModeGroups:
 				return m.openCreateGroupForm(), true
 			case sidebarModeAgents:
@@ -339,6 +359,8 @@ func (m *WorkbenchModel) handleSidebarClick(target render.HitTarget) runtime.Cmd
 			return store.ShowPaneCmd(m.opts.Client, row.PaneUID)
 		}
 		return m.focusPaneByUID(row.PaneUID)
+	case sidebarRowBot:
+		return m.openOrFocusBotPane(row.BotID)
 	case sidebarRowGroup:
 		return m.openGroupPaneWithID(row.GroupID)
 	}
@@ -355,6 +377,9 @@ func (m *WorkbenchModel) selectSidebarMode(mode sidebarModeKind) runtime.Cmd {
 	}
 	if mode == sidebarModeGroups {
 		return m.loadSidebarGroupsCmd()
+	}
+	if mode == sidebarModeBots {
+		return m.loadBotListCmd()
 	}
 	return nil
 }
@@ -540,13 +565,17 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 		return nil
 	case "n":
 		m.sidebarFocused = false
+		if m.sidebarMode == sidebarModeBots {
+			m.openBotProfileForm(nil)
+			return nil
+		}
 		if m.sidebarMode == sidebarModeGroups {
 			return m.openCreateGroupForm()
 		}
 		if m.sidebarMode == sidebarModeAgents {
 			anchorY := m.sidebarRect.Y + 2
-			if m.usesStackedSidebar() && m.sidebarSectionBandRects[1].H > 0 {
-				anchorY = m.sidebarSectionBandRects[1].Y + 1
+			if m.usesStackedSidebar() && m.sidebarSectionBandRects[sidebarModeAgents].H > 0 {
+				anchorY = m.sidebarSectionBandRects[sidebarModeAgents].Y + 1
 			}
 			return m.openNewAgentDropdown(m.sidebarRect.X+2, anchorY)
 		}
@@ -632,6 +661,9 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 					}
 				}
 			}
+		}
+		if m.sidebarMode == sidebarModeBots {
+			return m.loadBotListCmd()
 		}
 		if m.sidebarMode == sidebarModeGroups {
 			return m.loadSidebarGroupsCmd()

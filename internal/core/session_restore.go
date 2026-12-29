@@ -192,11 +192,15 @@ func (w managerSessionWorkbench) RestoreWorkbenchSnapshotWithOptions(ctx context
 					startQueue:   queue,
 					Dir:          spawnDir,
 					Title:        spawnTitle,
+					BotID:        leaf.BotID,
 					PresetPaneID: leaf.PaneID,
 					PresetUID:    leaf.UID,
 				})
 				if kind == PaneGroup && leaf.GroupID != "" {
 					p.GroupID = leaf.GroupID
+				}
+				if kind == PaneBot && leaf.BotID != "" {
+					p.BotID = leaf.BotID
 				}
 				res.Panes++
 				if leaf.NodeID > 0 {

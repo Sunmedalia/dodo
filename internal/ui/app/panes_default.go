@@ -10,6 +10,7 @@ import (
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
+	botpane "dodo/internal/ui/panes/bot"
 	"dodo/internal/ui/panes/config"
 	"dodo/internal/ui/panes/files"
 	"dodo/internal/ui/panes/group"
@@ -40,6 +41,8 @@ func DefaultPaneFactory() pane.Factory {
 			return inbox.New(paneUID, workspaceID, client.Inbox)
 		case "group":
 			return group.New(paneUID, workspaceID, client.Groups, client.GroupMembers, client.Files)
+		case "bot", "bots":
+			return botpane.New(paneUID, workspaceID, client.Bot)
 		case "config", "settings":
 			return config.New(paneUID, workspaceID, client.Config)
 		default:
@@ -88,6 +91,8 @@ func defaultTitleForKind(kind string) string {
 		return "Pane"
 	case "agent":
 		return "dodo"
+	case "bot":
+		return "Bot"
 	case "terminal":
 		return "Term"
 	case "files":
@@ -382,7 +387,7 @@ func (p *FallbackPane) LastKey() string { return p.lastKey }
 
 func paneKindTone(kind string) kit.BadgeTone {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "agent":
+	case "agent", "bot":
 		return kit.ToneAccent
 	case "terminal":
 		return kit.ToneSuccess
@@ -411,6 +416,8 @@ func paneKindShortLabel(kind string) string {
 		return "INBOX"
 	case "group":
 		return "GROUP"
+	case "bot":
+		return "BOT"
 	default:
 		if kind == "" {
 			return "PANE"

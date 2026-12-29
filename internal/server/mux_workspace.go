@@ -132,6 +132,7 @@ func (d *ControlDispatcher) NewTabDomain(req muxrpc.NewTabRequest) (muxrpc.NewTa
 		kind = k
 	}
 	var termOpts core.KernelTerminalSpawnOpts
+	termOpts.BotID = strings.TrimSpace(req.BotID)
 	if req.Agent != "" {
 		ws, err := d.k.ResolveWorkspaceTarget(req.Workspace)
 		if err != nil {

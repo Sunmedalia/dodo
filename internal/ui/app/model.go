@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"dodo/internal/appport"
 	"dodo/internal/core/layout"
 	"dodo/internal/ui/inputbuf"
 	"dodo/internal/ui/kit"
@@ -37,7 +38,6 @@ const (
 	overlayOps
 	overlayThemePicker
 	overlayBranchPicker
-	overlayBot
 )
 
 func (o overlayKind) String() string {
@@ -76,8 +76,6 @@ func (o overlayKind) String() string {
 		return "theme_picker"
 	case overlayBranchPicker:
 		return "branch_picker"
-	case overlayBot:
-		return "bot"
 	default:
 		return ""
 	}
@@ -119,7 +117,11 @@ type WorkbenchModel struct {
 	panes               map[string]pane.Model
 	paneSizes           map[string][2]int
 	paneRects           map[string]layout.Rect
-	bot                 botModalState
+	bots                []appport.BotSummary
+	defaultBotID        string
+	botsLoaded          bool
+	botUnread           map[string]int
+	editingBotID        string
 	pendingFocusUID     string
 	pendingOpenFile     *pendingOpenFile
 	pendingDiffAction   string
@@ -148,13 +150,13 @@ type WorkbenchModel struct {
 	sidebarScroll           int
 	sidebarExpanded         map[int]bool
 	sidebarTabExpanded      map[[2]int]bool
-	sidebarSectionCollapsed [3]bool
-	sidebarSectionScroll    [3]int
-	sidebarSectionListRects [3]layout.Rect
-	sidebarSectionBandRects [3]layout.Rect
-	sidebarSectionSBRects   [3]layout.Rect
-	sidebarSectionSBTotal   [3]int
-	sidebarSectionSBVisible [3]int
+	sidebarSectionCollapsed [4]bool
+	sidebarSectionScroll    [4]int
+	sidebarSectionListRects [4]layout.Rect
+	sidebarSectionBandRects [4]layout.Rect
+	sidebarSectionSBRects   [4]layout.Rect
+	sidebarSectionSBTotal   [4]int
+	sidebarSectionSBVisible [4]int
 	sidebarDragScrollSec    int
 
 	// Hover, press-edge & double-click interaction state.
@@ -241,6 +243,7 @@ func New(opts Options) *WorkbenchModel {
 		panes:                make(map[string]pane.Model),
 		paneSizes:            make(map[string][2]int),
 		paneRects:            make(map[string]layout.Rect),
+		botUnread:            make(map[string]int),
 		sidebarExpanded:      make(map[int]bool),
 		sidebarTabExpanded:   make(map[[2]int]bool),
 		contextMenu:          kit.NewContextMenu("workbench:menu"),
@@ -294,7 +297,7 @@ func (m *WorkbenchModel) PaneModel(uid string) pane.Model { return m.panes[uid] 
 func (m *WorkbenchModel) Init() runtime.Cmd {
 	cmds := []runtime.Cmd{
 		store.RefreshCmd(m.opts.Client, m.store.NextRefreshSeq()),
-		m.loadShellConfigCmd(), m.refreshInboxUnreadCmd(), m.loadSidebarGroupsCmd(),
+		m.loadShellConfigCmd(), m.refreshInboxUnreadCmd(), m.loadSidebarGroupsCmd(), m.loadBotListCmd(),
 		m.refreshProjectsCmd(), m.refreshLaunchToolsCmd(), m.checkStartupRestoreCmd(),
 		m.loadOpsScriptsSilentCmd(), m.loadActiveWorkspaceGitStatusCmd(),
 	}

@@ -617,6 +617,8 @@ func (m *WorkbenchModel) openOrFocusTabKind(kind, title string) runtime.Cmd {
 func (m *WorkbenchModel) togglePaneVisibility(kind string) runtime.Cmd {
 	want := canonicalKind(kind)
 	switch want {
+	case "bot":
+		return m.openOrFocusBotPane("")
 	case "inbox":
 		return m.openOrToggleInboxTab()
 	case "group":

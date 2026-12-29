@@ -623,6 +623,8 @@ func (m *WorkbenchModel) paneGlyph(kind string) string {
 			return "@"
 		case "group":
 			return "#"
+		case "bot":
+			return "B"
 		case "config", "settings":
 			return "S"
 		default:
@@ -646,6 +648,8 @@ func paneKindGlyph(kind string) string {
 		return "✉"
 	case "group":
 		return "#"
+	case "bot":
+		return "◈"
 	case "config", "settings":
 		return "⚙"
 	default:

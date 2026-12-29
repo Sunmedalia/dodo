@@ -114,9 +114,11 @@ type MuxPaneInfo struct {
 	TabID              int            `json:"tabId,omitempty"`
 	TabIndex           int            `json:"tabIndex,omitempty"`
 	TabTitle           string         `json:"tabTitle,omitempty"`
-	Kind               string         `json:"kind"` // "agent" | "terminal" | "files" | "diff" | "config" | "inbox" | "group"
+	Kind               string         `json:"kind"` // "agent" | "terminal" | "files" | "diff" | "config" | "inbox" | "group" | "bot"
 	GroupID            string         `json:"groupId,omitempty"`
 	OwnerGroupID       string         `json:"ownerGroupId,omitempty"`
+	BotID              string         `json:"botId,omitempty"`
+	OwnerBotID         string         `json:"ownerBotId,omitempty"`
 	Title              string         `json:"title"`
 	Focused            bool           `json:"focused"`
 	Zoomed             bool           `json:"zoomed,omitempty"`

@@ -7,6 +7,7 @@ import (
 	"dodo/internal/appport"
 	"dodo/internal/ui/kit"
 	"dodo/internal/ui/pane"
+	botpane "dodo/internal/ui/panes/bot"
 	"dodo/internal/ui/panes/files"
 	"dodo/internal/ui/panes/group"
 	"dodo/internal/ui/runtime"
@@ -82,6 +83,9 @@ func (m *WorkbenchModel) ensurePane(info appport.PaneInfo) pane.Model {
 	}
 	m.bindHistoryScope(pm, info)
 	bindGroupPaneInitial(pm, info.GroupID)
+	if bm, ok := pm.(*botpane.Model); ok && info.BotID != "" {
+		bm.SetBotID(info.BotID)
+	}
 	m.panes[info.UID] = pm
 	return pm
 }
@@ -148,6 +152,7 @@ func (m *WorkbenchModel) paneContextFor(info appport.PaneInfo, w, h int, focused
 	ctx := pane.Context{
 		PaneID:      info.PaneID,
 		PaneUID:     info.UID,
+		PaneRef:     info.Ref,
 		WorkspaceID: info.WorkspaceID,
 		Title:       displayPaneTitle(info, m.panes[info.UID]),
 		Focused:     focused,

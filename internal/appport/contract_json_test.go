@@ -177,8 +177,9 @@ func TestAllWireDTOJSONTagsAreConsistent(t *testing.T) {
 	wireStructs := []any{
 		WorkspaceInfo{}, PaneInfo{}, WorkspaceSnapshot{},
 		BotToolCall{}, BotMessage{}, BotPendingConfirm{}, BotSnapshot{},
-		BotSendRequest{}, BotConfirmRequest{}, BotActionResult{},
-		BotConfigInfo{}, BotConfigUpdateRequest{},
+		BotSummary{}, BotListResult{}, BotSendRequest{}, BotConfirmRequest{},
+		BotActionRequest{}, BotSetModeRequest{}, BotBindPaneRequest{}, BotProfileUpsertRequest{},
+		BotActionResult{}, BotConfigInfo{}, BotConfigUpdateRequest{},
 		ReviewFileSummary{}, ReviewSnapshot{}, ReviewDecision{}, ReviewDecisionResult{},
 		SplitRequest{}, GateSummary{}, TaskSummary{}, RunSummary{},
 		TerminalCapture{}, SubscribeRequest{}, EventEnvelope{},

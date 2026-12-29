@@ -105,48 +105,50 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 		}
 		ext := p.ExternalAgentStatus()
 		det := p.DetectedAgentStatus()
-		if ext != nil && ext.Agent != "" {
-			ps.AgentID = ext.Agent
-			ps.AgentName = displayAgentLabel(ext.Agent, "")
-		} else if det != nil && det.Agent != "" {
-			ps.AgentID = det.Agent
-			ps.AgentName = displayAgentLabel(det.Agent, det.AgentName)
-		}
-		if ps.AgentName != "" && (ps.Title == "Term" || ps.Title == "") {
-			ps.Title = ps.AgentName
-		}
-		if ext == nil && det != nil && det.Agent != "" && det.CommandActive {
-			switch {
-			case det.IsScreenBlocked():
-				ps.Activity = "blocked"
-			case det.CodexDone():
-				ps.State = "done"
-			case det.CodexRunning():
-				ps.State, ps.Running, runningCount = "running", true, 1
-			case det.Running:
-				ps.Activity = "active"
-			default:
-				ps.Activity = "open"
+		if p.OwnerBotID == "" {
+			if ext != nil && ext.Agent != "" {
+				ps.AgentID = ext.Agent
+				ps.AgentName = displayAgentLabel(ext.Agent, "")
+			} else if det != nil && det.Agent != "" {
+				ps.AgentID = det.Agent
+				ps.AgentName = displayAgentLabel(det.Agent, det.AgentName)
 			}
-		}
-		// Explicit lifecycle states take priority over detected activity.
-		if ext != nil {
-			ps.Tool = ext.Tool
-			switch ext.State {
-			case "permission":
-				ps.State = "permission"
-				permCount = 1
-			case "running":
-				ps.State = "running"
-				ps.Running = true
-				runningCount = 1
-			case "error":
-				ps.State = "error"
-				hasError = true
-			case "completed":
-				ps.State = "done"
-			case "idle":
-				ps.State = "idle"
+			if ps.AgentName != "" && (ps.Title == "Term" || ps.Title == "") {
+				ps.Title = ps.AgentName
+			}
+			if ext == nil && det != nil && det.Agent != "" && det.CommandActive {
+				switch {
+				case det.IsScreenBlocked():
+					ps.Activity = "blocked"
+				case det.CodexDone():
+					ps.State = "done"
+				case det.CodexRunning():
+					ps.State, ps.Running, runningCount = "running", true, 1
+				case det.Running:
+					ps.Activity = "active"
+				default:
+					ps.Activity = "open"
+				}
+			}
+			// Explicit lifecycle states take priority over detected activity.
+			if ext != nil {
+				ps.Tool = ext.Tool
+				switch ext.State {
+				case "permission":
+					ps.State = "permission"
+					permCount = 1
+				case "running":
+					ps.State = "running"
+					ps.Running = true
+					runningCount = 1
+				case "error":
+					ps.State = "error"
+					hasError = true
+				case "completed":
+					ps.State = "done"
+				case "idle":
+					ps.State = "idle"
+				}
 			}
 		}
 	case PaneDiff:
@@ -159,6 +161,8 @@ func paneStatusLocked(p *Pane, active, hidden bool) (ps PaneStatus, runningCount
 		ps.Title = "Inbox"
 	case PaneGroup:
 		ps.Title = "Group"
+	case PaneBot:
+		ps.Title = "Bot"
 	default:
 		ps.Title = string(p.Kind)
 	}
@@ -260,6 +264,8 @@ func tabBaseTitleLocked(ws *Workspace, tab *WorkspaceTab) string {
 		return "Inbox"
 	case PaneGroup:
 		return "Group"
+	case PaneBot:
+		return "Bot"
 	}
 	return "Tab"
 }

@@ -9,14 +9,23 @@ import (
 
 func TestBotConfigDefaultsAndValidation(t *testing.T) {
 	b := DefaultBotConfig()
-	if !b.IsEnabled() || !b.EffectiveConfirmDestructive() {
-		t.Fatalf("unexpected defaults: %+v", b)
+	if !b.IsEnabled() || b.EffectivePermissionMode() != BotPermBypass || b.EffectiveConfirmDestructive() {
+		t.Fatalf("unexpected defaults (want bypass by default): %+v", b)
 	}
-	if b.EffectiveKind() != "openai-chat" || b.EffectiveMaxSteps() != DefaultBotMaxSteps || b.EffectiveTimeoutSec() != DefaultBotTimeoutSec {
+	if b.EffectiveDriver() != BotDriverLLM || b.EffectiveKind() != "openai-chat" || b.EffectiveMaxSteps() != DefaultBotMaxSteps || b.EffectiveTimeoutSec() != DefaultBotTimeoutSec {
 		t.Fatalf("unexpected effective defaults: %+v", b)
 	}
 	if b.EffectiveBaseURL() != "https://api.openai.com/v1" {
 		t.Fatalf("unexpected default baseURL: %q", b.EffectiveBaseURL())
+	}
+
+	bConfirm := BotConfig{PermissionMode: BotPermConfirm}
+	if !bConfirm.EffectiveConfirmDestructive() || bConfirm.EffectivePermissionMode() != BotPermConfirm {
+		t.Fatalf("expected confirm permission mode, got %+v", bConfirm)
+	}
+	bRO := BotConfig{PermissionMode: BotPermReadOnly}
+	if bRO.EffectiveConfirmDestructive() || bRO.EffectivePermissionMode() != BotPermReadOnly {
+		t.Fatalf("expected read-only permission mode, got %+v", bRO)
 	}
 
 	cases := []struct {
@@ -27,6 +36,11 @@ func TestBotConfigDefaultsAndValidation(t *testing.T) {
 		{"badURL", `{"bot":{"baseURL":"ftp://example.com"}}`},
 		{"badMaxSteps", `{"bot":{"maxSteps":999}}`},
 		{"badTimeout", `{"bot":{"timeoutSec":9999}}`},
+		{"badDriver", `{"bot":{"driver":"unknown"}}`},
+		{"badPermMode", `{"bot":{"permissionMode":"yolo-invalid"}}`},
+		{"harnessMissingID", `{"bot":{"driver":"harness"}}`},
+		{"dupBotID", `{"bots":[{"id":"ops","driver":"harness","harness":"claude"},{"id":"OPS","driver":"harness","harness":"codex"}]}`},
+		{"badBotID", `{"bots":[{"id":"!!!","driver":"harness","harness":"claude"}]}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,4 +153,145 @@ func TestLegacyNativeAgentConfigSilentlyIgnoredAndHooksMigrated(t *testing.T) {
 	if len(cfg2.Hooks) != 1 || cfg2.Hooks[0].Event != "Stop" {
 		t.Fatalf("expected top-level hooks to win over legacy fallback, got: %+v", cfg2.Hooks)
 	}
+}
+
+func TestMultiBotProfilesAndPerBotSidecarSecrets(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"bot":{"kind":"openai-chat","model":"gpt-4o-mini"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Upsert a harness bot and a custom LLM bot.
+	if err := UpsertBotProfile(cfgPath, BotProfile{
+		ID:      "claude-ops",
+		Name:    "Claude Ops",
+		Driver:  BotDriverHarness,
+		Harness: "claude",
+	}); err != nil {
+		t.Fatalf("UpsertBotProfile harness: %v", err)
+	}
+	if err := UpsertBotProfile(cfgPath, BotProfile{
+		ID:     "fast-llm",
+		Name:   "Fast LLM",
+		Driver: BotDriverLLM,
+		Kind:   "anthropic",
+		Model:  "claude-haiku-4-5",
+		Headers: map[string]string{
+			"Authorization": "Bearer secret-raw",
+		},
+	}); err != nil {
+		t.Fatalf("UpsertBotProfile llm: %v", err)
+	}
+
+	if err := SaveBotAPIKeyFor(cfgPath, "default", "sk-default"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveBotAPIKeyFor(cfgPath, "fast-llm", "sk-fast-123"); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	bots := cfg.EffectiveBots()
+	if len(bots) != 3 {
+		t.Fatalf("expected 3 effective bots, got %d: %+v", len(bots), bots)
+	}
+	if bots[0].ID != DefaultBotID || bots[0].EffectivePermissionMode() != BotPermBypass {
+		t.Fatalf("expected default bot first in bypass mode, got %+v", bots[0])
+	}
+	if bots[1].ID != "claude-ops" || bots[1].EffectiveDriver() != BotDriverHarness || bots[1].EffectivePermissionMode() != BotPermBypass {
+		t.Fatalf("unexpected harness bot profile: %+v", bots[1])
+	}
+	if cfg.BotAPIKey != "sk-default" || cfg.BotAPIKeys["fast-llm"] != "sk-fast-123" {
+		t.Fatalf("unexpected sidecar keys: default=%q map=%v", cfg.BotAPIKey, cfg.BotAPIKeys)
+	}
+
+	red := cfg.RedactedForDisplay()
+	if red.Bots[1].Headers["Authorization"] != RedactedHeaderValue {
+		t.Fatalf("expected custom bot Authorization redacted, got %q", red.Bots[1].Headers["Authorization"])
+	}
+	if len(red.BotAPIKeys) != 0 {
+		t.Fatalf("expected RedactedForDisplay to strip BotAPIKeys, got %v", red.BotAPIKeys)
+	}
+
+	if err := DeleteBotProfile(cfgPath, "fast-llm"); err != nil {
+		t.Fatalf("DeleteBotProfile: %v", err)
+	}
+	if k, err := LoadBotAPIKeyFor(cfgPath, "fast-llm"); err != nil || k != "" {
+		t.Fatalf("expected fast-llm sidecar key deleted, got (%q, %v)", k, err)
+	}
+	cfgAfter, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfgAfter.EffectiveBots()) != 2 {
+		t.Fatalf("expected 2 bots after delete, got %d", len(cfgAfter.EffectiveBots()))
+	}
+}
+
+func TestBotLegacyPermissionPrecedence(t *testing.T) {
+	for _, tc := range []struct{ fields, want string }{
+		{`"confirmDestructive":true`, "confirm"},
+		{`"confirmDestructive":false`, "bypass"},
+		{`"confirmDestructive":true,"permissionMode":"read-only"`, "read-only"},
+		{`"confirmDestructive":true,"permissionMode":"bypass"`, "bypass"},
+	} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		data := `{"bot":{` + tc.fields + `},"bots":[{"id":"ops",` + tc.fields + `}]}`
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			c, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(c.EffectiveBots()) != 2 {
+				t.Fatal("missing profile")
+			}
+			for _, bot := range c.EffectiveBots() {
+				if got := bot.EffectivePermissionMode(); got != tc.want {
+					t.Fatalf("fields %s bot %s got %q want %q", tc.fields, bot.ID, got, tc.want)
+				}
+			}
+			if i == 0 {
+				if err := UpdateBotConfig(path, func(b *BotConfig) error { b.Model = "updated"; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}
+
+func TestBotDefaultProfileMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	data := `{"bot":{"model":"stale"},"bots":[{"id":"default","model":"old","confirmDestructive":true},{"id":"ops","model":"keep"}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(model, mode string) {
+		t.Helper()
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Bot.Model != model || c.Bot.EffectivePermissionMode() != mode || len(c.Bots) != 1 || c.Bots[0].Model != "keep" || c.EffectiveBots()[0].Model != model {
+			t.Fatalf("default=%+v others=%+v", c.Bot, c.Bots)
+		}
+	}
+	check("old", "confirm")
+	if err := UpdateBotConfig(path, func(b *BotConfig) error { b.PermissionMode = "read-only"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	check("old", "read-only")
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpsertBotProfile(path, BotProfile{ID: "default", Model: "new", PermissionMode: "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	check("new", "confirm")
 }

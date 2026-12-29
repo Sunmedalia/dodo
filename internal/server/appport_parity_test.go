@@ -215,7 +215,7 @@ func TestLocalAppClientNilSafetyAndDeletedReview(t *testing.T) {
 	if _, err := nilClient.Layout.NewWorkspace(ctx, "ws"); !appport.IsCode(err, appport.CodeUnavailable) {
 		t.Fatalf("expected CodeUnavailable for nil Layout, got %v", err)
 	}
-	if _, err := nilClient.Bot.BotSnapshot(ctx); !appport.IsCode(err, appport.CodeUnavailable) {
+	if _, err := nilClient.Bot.BotSnapshot(ctx, ""); !appport.IsCode(err, appport.CodeUnavailable) {
 		t.Fatalf("expected CodeUnavailable for nil Bot, got %v", err)
 	}
 	if _, err := nilClient.Review.ListReviewFiles(ctx, 1); !appport.IsCode(err, appport.CodeUnavailable) {

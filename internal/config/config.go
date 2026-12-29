@@ -241,7 +241,9 @@ type Config struct {
 	GroupPresets               map[string]GroupPreset   `json:"groupPresets,omitempty"`
 	AgentReview                AgentReviewConfig        `json:"agentReview,omitempty"`
 	Bot                        BotConfig                `json:"bot,omitempty"`
+	Bots                       []BotProfile             `json:"bots,omitempty"`
 	BotAPIKey                  string                   `json:"-"`
+	BotAPIKeys                 map[string]string        `json:"-"`
 	Sources                    map[string]ConfigSource  `json:"-"`
 	LoadWarnings               []string                 `json:"-"`
 	UntrustedSkippedKeys       []string                 `json:"-"`
@@ -415,8 +417,8 @@ func DoctorWithOptions(c Config, opts DoctorOptions) string {
 		}
 		out += fmt.Sprintf("  Model / Protocol:      %s (%s @ %s) [%s]\n",
 			c.Bot.Model, c.Bot.EffectiveKind(), c.Bot.EffectiveBaseURL(), keySrc)
-		out += fmt.Sprintf("  Confirm Destructive:   %v · maxSteps=%d\n",
-			c.Bot.EffectiveConfirmDestructive(), c.Bot.EffectiveMaxSteps())
+		out += fmt.Sprintf("  Permission Mode:       %s · maxSteps=%d\n",
+			c.Bot.EffectivePermissionMode(), c.Bot.EffectiveMaxSteps())
 	} else {
 		out += "  Status:                not configured (open Settings → Bot or set bot.model in config.json)\n"
 	}

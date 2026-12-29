@@ -479,20 +479,38 @@ func TestInboxHandlerWireContractAndRetryPayload(t *testing.T) {
 
 type fakeBotBackend struct{}
 
-func (fakeBotBackend) BotSnapshot(context.Context) (appport.BotSnapshot, error) {
+func (fakeBotBackend) BotList(context.Context) (appport.BotListResult, error) {
+	return appport.BotListResult{DefaultBotID: "default", Bots: []appport.BotSummary{{ID: "default", Name: "Dodo Bot", Driver: "llm", PermissionMode: appport.BotPermBypass}}}, nil
+}
+func (fakeBotBackend) BotSnapshot(context.Context, string) (appport.BotSnapshot, error) {
 	return appport.BotSnapshot{Configured: true, Enabled: true, Model: "gpt-4o-mini"}, nil
 }
 func (fakeBotBackend) BotSend(_ context.Context, req appport.BotSendRequest) (appport.BotActionResult, error) {
 	return appport.BotActionResult{OK: true, Busy: true, Message: req.Prompt}, nil
 }
-func (fakeBotBackend) BotCancel(context.Context) (appport.BotActionResult, error) {
+func (fakeBotBackend) BotCancel(context.Context, string) (appport.BotActionResult, error) {
 	return appport.BotActionResult{OK: true, Message: "cancelled"}, nil
 }
-func (fakeBotBackend) BotClear(context.Context) (appport.BotActionResult, error) {
+func (fakeBotBackend) BotClear(context.Context, string) (appport.BotActionResult, error) {
 	return appport.BotActionResult{OK: true, Message: "cleared"}, nil
+}
+func (fakeBotBackend) BotRestart(context.Context, string) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true, Message: "restarted"}, nil
 }
 func (fakeBotBackend) BotConfirm(_ context.Context, req appport.BotConfirmRequest) (appport.BotActionResult, error) {
 	return appport.BotActionResult{OK: true, Message: req.ConfirmID}, nil
+}
+func (fakeBotBackend) BotSetMode(context.Context, appport.BotSetModeRequest) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true}, nil
+}
+func (fakeBotBackend) BotBindPane(context.Context, appport.BotBindPaneRequest) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true}, nil
+}
+func (fakeBotBackend) BotUpsertProfile(context.Context, appport.BotProfileUpsertRequest) (appport.BotListResult, error) {
+	return appport.BotListResult{}, nil
+}
+func (fakeBotBackend) BotDeleteProfile(context.Context, string) (appport.BotListResult, error) {
+	return appport.BotListResult{}, nil
 }
 
 type fakeHookBackend struct {

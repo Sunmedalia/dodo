@@ -25,6 +25,14 @@ type fakeBotWorkbench struct {
 	pending      *appport.BotPendingConfirm
 	sendHook     func(ch chan appport.EventEnvelope)
 	lastMessages []appport.BotMessage
+
+	listResult  appport.BotListResult
+	snapshots   map[string]appport.BotSnapshot
+	snapshotIDs []string
+	cancelIDs   []string
+	clearIDs    []string
+	restartIDs  []string
+	setModeReqs []appport.BotSetModeRequest
 }
 
 func (f *fakeBotWorkbench) SubscribeEvents(ctx context.Context, _ appport.SubscribeRequest) (<-chan appport.EventEnvelope, func(), error) {
@@ -35,14 +43,28 @@ func (f *fakeBotWorkbench) SubscribeEvents(ctx context.Context, _ appport.Subscr
 	return ch, func() {}, nil
 }
 
-func (f *fakeBotWorkbench) BotSnapshot(context.Context) (appport.BotSnapshot, error) {
+func (f *fakeBotWorkbench) BotList(context.Context) (appport.BotListResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if len(f.listResult.Bots) > 0 || f.listResult.DefaultBotID != "" {
+		return f.listResult, nil
+	}
+	return appport.BotListResult{DefaultBotID: "default"}, nil
+}
+func (f *fakeBotWorkbench) BotSnapshot(_ context.Context, botID string) (appport.BotSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.snapshotIDs = append(f.snapshotIDs, botID)
+	if snap, ok := f.snapshots[botID]; ok {
+		return snap, nil
+	}
 	return appport.BotSnapshot{
+		BotID:          botID,
 		Configured:     true,
 		Enabled:        true,
 		Kind:           "openai-chat",
 		Model:          "gpt-4.1-mini",
+		PermissionMode: appport.BotPermBypass,
 		Busy:           f.busy,
 		Messages:       append([]appport.BotMessage(nil), f.lastMessages...),
 		PendingConfirm: f.pending,
@@ -62,16 +84,41 @@ func (f *fakeBotWorkbench) BotSend(_ context.Context, req appport.BotSendRequest
 	return appport.BotActionResult{OK: true, Busy: true, Message: "started", Snapshot: snap}, nil
 }
 
-func (f *fakeBotWorkbench) BotCancel(context.Context) (appport.BotActionResult, error) {
+func (f *fakeBotWorkbench) BotCancel(_ context.Context, botID string) (appport.BotActionResult, error) {
 	f.mu.Lock()
 	f.cancels++
+	f.cancelIDs = append(f.cancelIDs, botID)
 	f.busy = false
 	f.mu.Unlock()
 	return appport.BotActionResult{OK: true, Message: "cancelled"}, nil
 }
 
-func (f *fakeBotWorkbench) BotClear(context.Context) (appport.BotActionResult, error) {
+func (f *fakeBotWorkbench) BotClear(_ context.Context, botID string) (appport.BotActionResult, error) {
+	f.mu.Lock()
+	f.clearIDs = append(f.clearIDs, botID)
+	f.mu.Unlock()
 	return appport.BotActionResult{OK: true, Message: "cleared"}, nil
+}
+func (f *fakeBotWorkbench) BotRestart(_ context.Context, botID string) (appport.BotActionResult, error) {
+	f.mu.Lock()
+	f.restartIDs = append(f.restartIDs, botID)
+	f.mu.Unlock()
+	return appport.BotActionResult{OK: true, Message: "restarted"}, nil
+}
+func (f *fakeBotWorkbench) BotSetMode(_ context.Context, req appport.BotSetModeRequest) (appport.BotActionResult, error) {
+	f.mu.Lock()
+	f.setModeReqs = append(f.setModeReqs, req)
+	f.mu.Unlock()
+	return appport.BotActionResult{OK: true, Message: "mode updated"}, nil
+}
+func (f *fakeBotWorkbench) BotBindPane(context.Context, appport.BotBindPaneRequest) (appport.BotActionResult, error) {
+	return appport.BotActionResult{OK: true}, nil
+}
+func (f *fakeBotWorkbench) BotUpsertProfile(context.Context, appport.BotProfileUpsertRequest) (appport.BotListResult, error) {
+	return appport.BotListResult{}, nil
+}
+func (f *fakeBotWorkbench) BotDeleteProfile(context.Context, string) (appport.BotListResult, error) {
+	return appport.BotListResult{}, nil
 }
 
 func (f *fakeBotWorkbench) BotConfirm(_ context.Context, req appport.BotConfirmRequest) (appport.BotActionResult, error) {
@@ -494,5 +541,139 @@ func TestBotCLIRecoversPartialReplyAndBufferOverflowResync(t *testing.T) {
 	}
 	if strings.Contains(errBuf.String(), "Allow? [y/N]") || len(fbStaleConfirm.confirmed) != 0 {
 		t.Fatalf("expected no prompt or confirm call for already-resolved confirm, stderr=%q confirmed=%+v", errBuf.String(), fbStaleConfirm.confirmed)
+	}
+}
+
+func TestBotCLIMultiBotListModeRestartAndIsolation(t *testing.T) {
+	fb := &fakeBotWorkbench{
+		listResult: appport.BotListResult{
+			DefaultBotID: "default",
+			Bots: []appport.BotSummary{
+				{
+					ID:             "default",
+					Name:           "Dodo Bot",
+					Driver:         "llm",
+					Kind:           "openai-chat",
+					Model:          "gpt-4o-mini",
+					PermissionMode: appport.BotPermBypass,
+					Enabled:        true,
+					Configured:     true,
+					Default:        true,
+				},
+				{
+					ID:             "claude-ops",
+					Name:           "Claude Ops",
+					Driver:         "harness",
+					Harness:        "claude",
+					PermissionMode: appport.BotPermBypass,
+					Enabled:        true,
+					Configured:     true,
+					SelfPaneRef:    "w1:t2:p1",
+					BackingPaneRef: "w1:t9:p1",
+				},
+			},
+		},
+		snapshots: map[string]appport.BotSnapshot{
+			"claude-ops": {
+				BotID:          "claude-ops",
+				Name:           "Claude Ops",
+				Driver:         "harness",
+				Harness:        "claude",
+				PermissionMode: appport.BotPermBypass,
+				Enabled:        true,
+				Configured:     true,
+				SelfPaneUID:    "pn_bot",
+				SelfPaneRef:    "w1:t2:p1",
+				BackingPaneUID: "pn_pty",
+				BackingPaneRef: "w1:t9:p1",
+			},
+		},
+	}
+
+	newApp := func(out, errBuf *bytes.Buffer) *App {
+		return New(Options{
+			Client: &fakeDaemonClient{daemons: []daemon.Info{{ID: "d1", Root: "/proj", SocketPath: "/mock.sock"}}},
+			AppClientFactory: func(string) appport.WorkbenchClient {
+				return appport.WorkbenchClient{Bot: fb, Events: fb}
+			},
+			Env: MuxCLIEnv{Stdin: strings.NewReader(""), Stdout: out, Stderr: errBuf, Getwd: func() (string, error) { return "/proj", nil }},
+		})
+	}
+
+	// 1. --list in text and JSON modes.
+	var out, errBuf bytes.Buffer
+	code, err := newApp(&out, &errBuf).Run([]string{"bot", "--list"})
+	if code != 0 || err != nil {
+		t.Fatalf("bot --list failed: code=%d err=%v stderr=%q", code, err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "* default") || !strings.Contains(out.String(), "claude-ops") || !strings.Contains(out.String(), "harness") {
+		t.Fatalf("unexpected --list text output:\n%s", out.String())
+	}
+	out.Reset()
+	code, err = newApp(&out, &errBuf).Run([]string{"bot", "--list", "--json"})
+	if code != 0 || err != nil {
+		t.Fatalf("bot --list --json failed: code=%d err=%v", code, err)
+	}
+	var listRes appport.BotListResult
+	if err := json.Unmarshal(out.Bytes(), &listRes); err != nil || len(listRes.Bots) != 2 {
+		t.Fatalf("unexpected --list json: %q err=%v", out.String(), err)
+	}
+
+	// 2. --bot claude-ops --status prints harness, mode, self-pane, and backing PTY refs.
+	out.Reset()
+	code, err = newApp(&out, &errBuf).Run([]string{"bot", "--bot", "claude-ops", "--status"})
+	if code != 0 || err != nil {
+		t.Fatalf("bot --status failed: code=%d err=%v", code, err)
+	}
+	for _, want := range []string{"BotID:      claude-ops", "Driver:     harness", "Harness:    claude", "Mode:       bypass", "SelfPane:   w1:t2:p1", "BackingPTY: w1:t9:p1"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("expected %q in --status output:\n%s", want, out.String())
+		}
+	}
+
+	// 3. --bot claude-ops --mode confirm persists mode, and invalid mode errors cleanly.
+	out.Reset()
+	code, err = newApp(&out, &errBuf).Run([]string{"bot", "--bot", "claude-ops", "--mode", "confirm"})
+	if code != 0 || err != nil {
+		t.Fatalf("bot --mode confirm failed: code=%d err=%v", code, err)
+	}
+	if len(fb.setModeReqs) != 1 || fb.setModeReqs[0].BotID != "claude-ops" || fb.setModeReqs[0].PermissionMode != "confirm" || !fb.setModeReqs[0].Persist {
+		t.Fatalf("unexpected BotSetMode calls: %+v", fb.setModeReqs)
+	}
+	if code, err := newApp(&out, &errBuf).Run([]string{"bot", "--mode", "bogus"}); code != 1 || err == nil {
+		t.Fatalf("expected invalid --mode to fail with exit code 1, got code=%d err=%v", code, err)
+	}
+
+	// 4. --bot claude-ops --restart forwards BotID.
+	out.Reset()
+	code, err = newApp(&out, &errBuf).Run([]string{"bot", "--bot", "claude-ops", "--restart"})
+	if code != 0 || err != nil || len(fb.restartIDs) != 1 || fb.restartIDs[0] != "claude-ops" {
+		t.Fatalf("bot --restart failed: code=%d err=%v restarts=%+v", code, err, fb.restartIDs)
+	}
+
+	// 5. Targeted send ignores events from other BotIDs.
+	fb.sendSnap = &appport.BotSnapshot{
+		BotID:    "claude-ops",
+		Busy:     true,
+		Messages: []appport.BotMessage{{ID: "bm_c1", Role: "assistant"}},
+	}
+	fb.sendHook = func(ch chan appport.EventEnvelope) {
+		ch <- appport.EventEnvelope{Type: "bot.delta", BotID: "default", Text: "wrong bot "}
+		ch <- appport.EventEnvelope{Type: "bot.error", BotID: "default", Text: "wrong error"}
+		ch <- appport.EventEnvelope{Type: "bot.done", BotID: "default"}
+		ch <- appport.EventEnvelope{Type: "bot.delta", BotID: "claude-ops", Detail: "bm_c1", Text: "right reply"}
+		ch <- appport.EventEnvelope{Type: "bot.done", BotID: "claude-ops", Detail: "bm_c1"}
+	}
+	out.Reset()
+	errBuf.Reset()
+	code, err = newApp(&out, &errBuf).Run([]string{"bot", "--bot", "claude-ops", "--mode", "confirm", "check status"})
+	if code != 0 || err != nil {
+		t.Fatalf("targeted bot send failed: code=%d err=%v stderr=%q", code, err, errBuf.String())
+	}
+	if strings.TrimSpace(out.String()) != "right reply" {
+		t.Fatalf("expected only claude-ops reply, got %q", out.String())
+	}
+	if fb.sent.BotID != "claude-ops" || fb.sent.PermissionMode != appport.BotPermConfirm {
+		t.Fatalf("unexpected BotSendRequest: %+v", fb.sent)
 	}
 }

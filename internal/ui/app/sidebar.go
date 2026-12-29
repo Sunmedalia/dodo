@@ -35,12 +35,14 @@ type sidebarModeKind uint8
 
 const (
 	sidebarModeSpaces sidebarModeKind = iota
+	sidebarModeBots
 	sidebarModeAgents
 	sidebarModeGroups
 )
 
-var stackedSidebarSections = [3]sidebarModeKind{
+var stackedSidebarSections = [4]sidebarModeKind{
 	sidebarModeSpaces,
+	sidebarModeBots,
 	sidebarModeAgents,
 	sidebarModeGroups,
 }
@@ -51,33 +53,41 @@ const (
 	sidebarRowWorkspace sidebarRowKind = iota
 	sidebarRowTab
 	sidebarRowPane
+	sidebarRowBot
 	sidebarRowGroup
 )
 
 type sidebarRow struct {
-	Kind        sidebarRowKind
-	ID          string
-	Label       string
-	Sublabel    string
-	TreePrefix  string
-	Slot        int
-	Expandable  bool
-	Expanded    bool
-	Active      bool
-	WorkspaceID int
-	TabID       int
-	PaneUID     string
-	Running     int
-	Permissions int
-	HasError    bool
-	UnreadDone  int
-	Reviews     int
-	PaneKind    string
-	PaneState   string
-	Zoomed      bool
-	Hidden      bool
-	IsWorktree  bool
-	GroupID     string
+	Kind          sidebarRowKind
+	ID            string
+	Label         string
+	Sublabel      string
+	TreePrefix    string
+	Slot          int
+	Expandable    bool
+	Expanded      bool
+	Active        bool
+	WorkspaceID   int
+	TabID         int
+	PaneUID       string
+	Running       int
+	Permissions   int
+	HasError      bool
+	UnreadDone    int
+	Reviews       int
+	PaneKind      string
+	PaneState     string
+	Zoomed        bool
+	Hidden        bool
+	IsWorktree    bool
+	GroupID       string
+	BotID         string
+	BotDriver     string
+	BotHarness    string
+	BotPermMode   string
+	BotBusy       bool
+	BotBackingUID string
+	BotError      bool
 }
 
 func (m *WorkbenchModel) isWorkspaceExpanded(wsID int) bool {
@@ -130,6 +140,8 @@ func (m *WorkbenchModel) buildSidebarRows() []sidebarRow {
 
 func (m *WorkbenchModel) buildSidebarRowsForMode(mode sidebarModeKind, rows []sidebarRow) []sidebarRow {
 	switch mode {
+	case sidebarModeBots:
+		return m.buildBotSidebarRows(rows)
 	case sidebarModeAgents:
 		return m.buildAgentSidebarRows(rows)
 	case sidebarModeGroups:
@@ -170,8 +182,11 @@ func (m *WorkbenchModel) buildSpacesSidebarRows(rows []sidebarRow) []sidebarRow 
 		if isPaneError(p) {
 			errByWS[p.WorkspaceID] = true
 		}
-		if m.unreadDone[p.UID] != "" {
+		if m.unreadDone[p.UID] != "" && p.OwnerBotID == "" {
 			doneByWS[p.WorkspaceID]++
+		}
+		if p.Collapsed && p.OwnerBotID != "" {
+			continue
 		}
 		panesByWS[p.WorkspaceID] = append(panesByWS[p.WorkspaceID], p)
 		panesByWSTab[[2]int{p.WorkspaceID, p.TabID}] = append(panesByWSTab[[2]int{p.WorkspaceID, p.TabID}], p)
@@ -359,18 +374,18 @@ func (m *WorkbenchModel) paneSidebarRow(p appport.PaneInfo, prefix, focusedUID, 
 // Short terminals use tabs even when the configured layout is stacked.
 // Input and rendering must use the same scroll and selection state.
 func (m *WorkbenchModel) usesStackedSidebar() bool {
-	return m.sidebarLayout == sidebarLayoutStacked && m.sidebarRect.H >= 6
+	return m.sidebarLayout == sidebarLayoutStacked && m.sidebarRect.H >= 8
 }
 
 func (m *WorkbenchModel) renderSidebar(c *render.Canvas, hm *render.HitMap, rect layout.Rect) {
 	if c == nil || rect.W <= 0 || rect.H <= 0 {
 		return
 	}
-	m.sidebarSectionListRects = [3]layout.Rect{}
-	m.sidebarSectionBandRects = [3]layout.Rect{}
-	m.sidebarSectionSBRects = [3]layout.Rect{}
-	m.sidebarSectionSBTotal = [3]int{}
-	m.sidebarSectionSBVisible = [3]int{}
+	m.sidebarSectionListRects = [4]layout.Rect{}
+	m.sidebarSectionBandRects = [4]layout.Rect{}
+	m.sidebarSectionSBRects = [4]layout.Rect{}
+	m.sidebarSectionSBTotal = [4]int{}
+	m.sidebarSectionSBVisible = [4]int{}
 	m.ops.sidebarScrollRect = layout.Rect{}
 
 	if m.usesStackedSidebar() {
@@ -440,7 +455,9 @@ func (m *WorkbenchModel) renderSidebarTabbed(c *render.Canvas, hm *render.HitMap
 	visibleRows := listH
 	if len(rows) == 0 {
 		empty := "No workspaces"
-		if m.sidebarMode == sidebarModeAgents {
+		if m.sidebarMode == sidebarModeBots {
+			empty = "No bots (+ to create)"
+		} else if m.sidebarMode == sidebarModeAgents {
 			empty = "No active agents"
 		} else if m.sidebarMode == sidebarModeGroups {
 			empty = "No groups (+ to create)"
@@ -478,10 +495,10 @@ func (m *WorkbenchModel) renderSidebarStacked(c *render.Canvas, hm *render.HitMa
 	}
 
 	divH := 0
-	if rect.H >= 8 {
+	if rect.H >= 10 {
 		divH = 1
 	}
-	listBudget := max(0, rect.H-len(stackedSidebarSections)-2*divH)
+	listBudget := max(0, rect.H-len(stackedSidebarSections)-(len(stackedSidebarSections)-1)*divH)
 
 	expandedCount := 0
 	for i := range stackedSidebarSections {
@@ -490,7 +507,7 @@ func (m *WorkbenchModel) renderSidebarStacked(c *render.Canvas, hm *render.HitMa
 		}
 	}
 
-	var secListH [3]int
+	var secListH [4]int
 	if expandedCount > 0 {
 		base := listBudget / expandedCount
 		rem := listBudget % expandedCount
@@ -546,6 +563,8 @@ func (m *WorkbenchModel) renderSidebarStacked(c *render.Canvas, hm *render.HitMa
 				m.sidebarSectionScroll[secIdx] = 0
 				empty := "No workspaces"
 				switch mode {
+				case sidebarModeBots:
+					empty = "No bots (+ to create)"
 				case sidebarModeAgents:
 					empty = "No active agents"
 				case sidebarModeGroups:

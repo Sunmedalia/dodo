@@ -41,6 +41,8 @@ type PaneInfo struct {
 	Kind               string            `json:"kind"`
 	GroupID            string            `json:"groupId,omitempty"`
 	OwnerGroupID       string            `json:"ownerGroupId,omitempty"`
+	BotID              string            `json:"botId,omitempty"`
+	OwnerBotID         string            `json:"ownerBotId,omitempty"`
 	Title              string            `json:"title"`
 	Branch             string            `json:"branch,omitempty"`
 	CWD                string            `json:"cwd,omitempty"`
@@ -133,8 +135,9 @@ type ReviewDecisionResult struct {
 type SplitRequest struct {
 	Target    string  `json:"target,omitempty"`
 	Direction string  `json:"direction,omitempty"` // "right" | "down"
-	Kind      string  `json:"kind,omitempty"`      // "terminal" | "files" | "diff" | "group" | "inbox" | "config"
+	Kind      string  `json:"kind,omitempty"`      // "terminal" | "files" | "diff" | "group" | "inbox" | "config" | "bot"
 	Agent     string  `json:"agent,omitempty"`
+	BotID     string  `json:"botId,omitempty"`
 	Cmd       string  `json:"cmd,omitempty"`
 	Dir       string  `json:"dir,omitempty"`
 	Title     string  `json:"title,omitempty"`
@@ -242,6 +245,7 @@ type EventEnvelope struct {
 	InboxID        string `json:"inboxId,omitempty"`
 	GroupID        string `json:"groupId,omitempty"`
 	GroupAlias     string `json:"groupAlias,omitempty"`
+	BotID          string `json:"botId,omitempty"`
 	ResyncRequired bool   `json:"resyncRequired,omitempty"`
 	ResyncReason   string `json:"resyncReason,omitempty"`
 }

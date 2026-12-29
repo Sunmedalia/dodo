@@ -36,6 +36,8 @@ type PaneInfo struct {
 	Kind               string
 	GroupID            string
 	OwnerGroupID       string
+	BotID              string
+	OwnerBotID         string
 	Title              string
 	Focused            bool
 	Zoomed             bool
@@ -179,6 +181,8 @@ func paneInfoToDTO(p PaneInfo) daemon.MuxPaneInfo {
 		Kind:               p.Kind,
 		GroupID:            p.GroupID,
 		OwnerGroupID:       p.OwnerGroupID,
+		BotID:              p.BotID,
+		OwnerBotID:         p.OwnerBotID,
 		Title:              p.Title,
 		Focused:            p.Focused,
 		Zoomed:             p.Zoomed,

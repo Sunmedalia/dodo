@@ -31,9 +31,10 @@ type TabInfo struct {
 // NewTabRequest creates a new tab inside a workspace.
 type NewTabRequest struct {
 	Workspace string `json:"workspace,omitempty"`
-	Kind      string `json:"kind,omitempty"` // "terminal" | "files" | "diff" | "group" | "inbox" | "config"
+	Kind      string `json:"kind,omitempty"` // "terminal" | "files" | "diff" | "group" | "inbox" | "config" | "bot"
 	Title     string `json:"title,omitempty"`
 	Agent     string `json:"agent,omitempty"`
+	BotID     string `json:"botId,omitempty"`
 	Focus     *bool  `json:"focus,omitempty"`
 }
 

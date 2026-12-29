@@ -43,6 +43,7 @@ func paneSnapshotForHookLocked(ws *Workspace, p *Pane, activeWSID int, now time.
 		IsTerminal:    p.Kind == PaneTerminal,
 		IsActiveWS:    ws.ID == activeWSID,
 		IsActivePane:  activePane != nil && p.ID == activePane.ID,
+		OwnerBotID:    p.OwnerBotID,
 		External:      p.ExternalAgentStatus(),
 	}
 	if p.Kind == PaneTerminal {
@@ -185,6 +186,7 @@ func (h *kernelHookHost) ApplyHookTelemetry(req hookctrl.Request, agentName stri
 		PaneID:            p.ID,
 		PaneRef:           paneRef,
 		PaneUID:           p.UID,
+		OwnerBotID:        p.OwnerBotID,
 		Instance:          instance,
 		InboxFrom:         inboxFrom,
 		Config:            m.cfg,

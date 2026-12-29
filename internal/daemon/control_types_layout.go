@@ -8,9 +8,10 @@ import (
 
 type MuxSplitRequest struct {
 	Agent  string  `json:"agent,omitempty"`
+	BotID  string  `json:"botId,omitempty"`
 	Target string  `json:"target,omitempty"`
 	Axis   string  `json:"axis,omitempty"` // "horizontal" | "vertical"
-	Kind   string  `json:"kind,omitempty"` // "terminal" | "agent" | "files" | "diff"
+	Kind   string  `json:"kind,omitempty"` // "terminal" | "agent" | "files" | "diff" | "bot"
 	Dir    string  `json:"dir,omitempty"`
 	Cmd    string  `json:"cmd,omitempty"`
 	Title  string  `json:"title,omitempty"`
@@ -285,6 +286,7 @@ type MuxEvent struct {
 	InboxID        string `json:"inboxId,omitempty"`
 	GroupID        string `json:"groupId,omitempty"`
 	GroupAlias     string `json:"groupAlias,omitempty"`
+	BotID          string `json:"botId,omitempty"`
 	Seq            uint64 `json:"seq"`
 	Type           string `json:"type"`
 	DaemonID       string `json:"daemonId,omitempty"`

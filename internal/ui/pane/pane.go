@@ -51,6 +51,7 @@ type HostAction struct {
 type Context struct {
 	PaneID      int
 	PaneUID     string
+	PaneRef     string
 	WorkspaceID int
 	Title       string
 	Focused     bool

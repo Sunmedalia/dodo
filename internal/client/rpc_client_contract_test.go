@@ -460,7 +460,7 @@ func TestRPCClientBotReviewTasksAndSystemWireFidelity(t *testing.T) {
 	wb := client.NewRPCClient("inmem", client.Options{ClientID: "wire-client", Control: ft.control})
 
 	// Bot (all 5 methods)
-	botSnap, err := wb.Bot.BotSnapshot(ctx)
+	botSnap, err := wb.Bot.BotSnapshot(ctx, "")
 	if err != nil || !botSnap.Configured || botSnap.Model != "gpt-4.1-mini" || len(botSnap.Messages) != 1 {
 		t.Fatalf("BotSnapshot: %+v err=%v", botSnap, err)
 	}
@@ -473,10 +473,10 @@ func TestRPCClientBotReviewTasksAndSystemWireFidelity(t *testing.T) {
 	if res, err := wb.Bot.BotConfirm(ctx, appport.BotConfirmRequest{ConfirmID: "cf_1", Allow: true}); err != nil || !res.OK {
 		t.Fatalf("BotConfirm: %+v err=%v", res, err)
 	}
-	if res, err := wb.Bot.BotCancel(ctx); err != nil || !res.OK {
+	if res, err := wb.Bot.BotCancel(ctx, ""); err != nil || !res.OK {
 		t.Fatalf("BotCancel: %+v err=%v", res, err)
 	}
-	if res, err := wb.Bot.BotClear(ctx); err != nil || !res.OK {
+	if res, err := wb.Bot.BotClear(ctx, ""); err != nil || !res.OK {
 		t.Fatalf("BotClear: %+v err=%v", res, err)
 	}
 

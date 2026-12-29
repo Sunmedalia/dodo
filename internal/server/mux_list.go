@@ -52,7 +52,7 @@ func kernelPaneToMuxRPC(p core.KernelPaneInfo, inspect bool) muxrpc.PaneInfo {
 		p.Foreground = insp.Foreground
 		if insp.Agent != "" {
 			badge = core.KernelDetectedAgentBadge(insp.Agent, insp.AgentName, p.DetectedAgent)
-			if !p.HasCustomTitle {
+			if !p.HasCustomTitle && p.OwnerBotID == "" {
 				p.Title = insp.AgentName
 			}
 		} else if insp.ShellPID > 0 || insp.ForegroundPGID > 0 {
@@ -106,6 +106,8 @@ func kernelPaneToMuxRPC(p core.KernelPaneInfo, inspect bool) muxrpc.PaneInfo {
 		BlockSummary:       p.BlockSummary,
 		GroupID:            p.GroupID,
 		OwnerGroupID:       p.OwnerGroupID,
+		BotID:              p.BotID,
+		OwnerBotID:         p.OwnerBotID,
 		State:              p.State,
 		ActiveTermTab:      p.ActiveTermTab,
 		TermTabs:           append([]appport.TerminalTabInfo(nil), p.TermTabs...),
@@ -177,7 +179,7 @@ func (d *ControlDispatcher) ListWorkspacesDomain(req muxrpc.ListRequest) muxrpc.
 			if pi.Kind == string(core.PaneTerminal) {
 				res.TotalTerminals++
 			}
-			if pi.ExternalAgent != "" || pi.DetectedAgent != nil {
+			if pi.OwnerBotID == "" && (pi.ExternalAgent != "" || pi.DetectedAgent != nil) {
 				res.TotalAgents++
 			}
 		}

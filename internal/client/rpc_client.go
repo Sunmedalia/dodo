@@ -340,6 +340,7 @@ func (c *RPCClient) subscribeStream(ctx context.Context, subReq daemon.MuxSubscr
 				InboxID:        ev.InboxID,
 				GroupID:        ev.GroupID,
 				GroupAlias:     ev.GroupAlias,
+				BotID:          ev.BotID,
 				ResyncRequired: ev.ResyncRequired,
 				ResyncReason:   ev.ResyncReason,
 			})

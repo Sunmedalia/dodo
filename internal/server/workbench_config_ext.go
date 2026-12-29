@@ -79,6 +79,7 @@ func (s *WorkbenchDomainService) buildBotConfigInfo(cfg config.Config) appport.B
 		AllowInsecureHTTP:  cfg.Bot.AllowInsecureHTTP,
 		MaxSteps:           cfg.Bot.EffectiveMaxSteps(),
 		TimeoutSec:         cfg.Bot.EffectiveTimeoutSec(),
+		PermissionMode:     cfg.Bot.EffectivePermissionMode(),
 		ConfirmDestructive: cfg.Bot.EffectiveConfirmDestructive(),
 	}
 }
@@ -131,9 +132,28 @@ func applyBotConfigPatch(dst *config.BotConfig, req appport.BotConfigUpdateReque
 		}
 		dst.TimeoutSec = n
 	}
+	if req.PermissionMode != nil {
+		rawMode := strings.TrimSpace(*req.PermissionMode)
+		if !config.ValidBotPermissionMode(rawMode) {
+			return fmt.Errorf("bot.permissionMode must be bypass, confirm, or read-only (got %q)", rawMode)
+		}
+		mode := config.NormalizeBotPermissionMode(rawMode)
+		dst.PermissionMode = mode
+		if req.ConfirmDestructive == nil {
+			v := mode == config.BotPermConfirm
+			dst.ConfirmDestructive = &v
+		}
+	}
 	if req.ConfirmDestructive != nil {
 		v := *req.ConfirmDestructive
 		dst.ConfirmDestructive = &v
+		if req.PermissionMode == nil {
+			if v {
+				dst.PermissionMode = config.BotPermConfirm
+			} else if dst.PermissionMode == "" || dst.PermissionMode == config.BotPermConfirm {
+				dst.PermissionMode = config.BotPermBypass
+			}
+		}
 	}
 	return nil
 }

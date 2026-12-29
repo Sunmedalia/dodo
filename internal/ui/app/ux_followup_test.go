@@ -99,7 +99,8 @@ func TestChromeDeDupNarrowSidebarDropdownAndSpaceButton(t *testing.T) {
 	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "View" {
 		t.Fatalf("clicking narrow sidebar dropdown should open View menu, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
 	}
-	// Down -> Agents, Enter -> switches mode to Agents and updates dropdown label.
+	// Down -> Bots, Down -> Agents, Enter -> switches mode to Agents and updates dropdown label.
+	h.SendKey(tcell.KeyDown, 0, tcell.ModNone)
 	h.SendKey(tcell.KeyDown, 0, tcell.ModNone)
 	h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
 	h.DrainCmds(ctx)
@@ -157,18 +158,18 @@ func TestStackedSidebarLayoutSectionsCollapseAddAndToggle(t *testing.T) {
 	prevSpacesH := m.sidebarSectionListRects[0].H
 	var grpToggleX, grpToggleY int
 	for _, tgt := range h.HitMap().Targets() {
-		if tgt.ID == "sidebar:section:toggle:2" {
+		if tgt.ID == "sidebar:section:toggle:3" {
 			grpToggleX, grpToggleY = tgt.Rect.X+2, tgt.Rect.Y
 			break
 		}
 	}
 	if grpToggleX == 0 && grpToggleY == 0 {
-		t.Fatal("expected sidebar:section:toggle:2 hit target")
+		t.Fatal("expected sidebar:section:toggle:3 hit target")
 	}
 	h.SendMouse(grpToggleX, grpToggleY, tcell.ButtonPrimary, tcell.ModNone)
 	h.SendMouse(grpToggleX, grpToggleY, tcell.ButtonNone, tcell.ModNone)
 	h.Draw()
-	if !m.sidebarSectionCollapsed[2] {
+	if !m.sidebarSectionCollapsed[sidebarModeGroups] {
 		t.Fatal("expected clicking Groups header to collapse Groups section")
 	}
 	if m.sidebarSectionListRects[0].H <= prevSpacesH {
@@ -180,18 +181,18 @@ func TestStackedSidebarLayoutSectionsCollapseAddAndToggle(t *testing.T) {
 	// Click again (at its new collapsed Y position at bottom) to expand Groups.
 	grpToggleX, grpToggleY = 0, 0
 	for _, tgt := range h.HitMap().Targets() {
-		if tgt.ID == "sidebar:section:toggle:2" {
+		if tgt.ID == "sidebar:section:toggle:3" {
 			grpToggleX, grpToggleY = tgt.Rect.X+2, tgt.Rect.Y
 			break
 		}
 	}
 	if grpToggleX == 0 && grpToggleY == 0 {
-		t.Fatal("expected collapsed sidebar:section:toggle:2 hit target")
+		t.Fatal("expected collapsed sidebar:section:toggle:3 hit target")
 	}
 	h.SendMouse(grpToggleX, grpToggleY, tcell.ButtonPrimary, tcell.ModNone)
 	h.SendMouse(grpToggleX, grpToggleY, tcell.ButtonNone, tcell.ModNone)
 	h.Draw()
-	if m.sidebarSectionCollapsed[2] || !strings.Contains(h.ViewText(), "#arch") {
+	if m.sidebarSectionCollapsed[sidebarModeGroups] || !strings.Contains(h.ViewText(), "#arch") {
 		t.Fatal("expected second click on Groups header to expand Groups section")
 	}
 
@@ -215,6 +216,12 @@ func TestStackedSidebarLayoutSectionsCollapseAddAndToggle(t *testing.T) {
 	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
 
 	clickTarget("sidebar:section:new:1")
+	if m.ActiveOverlay() != "form" {
+		t.Fatalf("expected Bots '+' to open form, got %q", m.ActiveOverlay())
+	}
+	h.SendKey(tcell.KeyEsc, 0, tcell.ModNone)
+
+	clickTarget("sidebar:section:new:2")
 	if m.ActiveOverlay() != "menu" || m.contextMenu.Title != "New Agent" {
 		t.Fatalf("expected Agents '+' to open New Agent dropdown, got overlay=%q title=%q", m.ActiveOverlay(), m.contextMenu.Title)
 	}
@@ -299,12 +306,20 @@ func TestStackedSidebarLayoutSectionsCollapseAddAndToggle(t *testing.T) {
 	m.sidebarMode = sidebarModeSpaces
 	m.sidebarIdx = len(m.buildSidebarRowsForMode(sidebarModeSpaces, nil)) - 1
 	h.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	if m.sidebarMode != sidebarModeBots || m.sidebarIdx != 0 {
+		t.Fatalf("pressing j at bottom of Spaces should flow to Bots[0], got mode=%v idx=%d", m.sidebarMode, m.sidebarIdx)
+	}
+	h.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
 	if m.sidebarMode != sidebarModeAgents || m.sidebarIdx != 0 {
-		t.Fatalf("pressing j at bottom of Spaces should flow to Agents[0], got mode=%v idx=%d", m.sidebarMode, m.sidebarIdx)
+		t.Fatalf("pressing j at bottom of Bots should flow to Agents[0], got mode=%v idx=%d", m.sidebarMode, m.sidebarIdx)
+	}
+	h.SendKey(tcell.KeyRune, 'k', tcell.ModNone)
+	if m.sidebarMode != sidebarModeBots {
+		t.Fatalf("pressing k at top of Agents should flow back to Bots, got mode=%v", m.sidebarMode)
 	}
 	h.SendKey(tcell.KeyRune, 'k', tcell.ModNone)
 	if m.sidebarMode != sidebarModeSpaces {
-		t.Fatalf("pressing k at top of Agents should flow back to Spaces, got mode=%v", m.sidebarMode)
+		t.Fatalf("pressing k at top of Bots should flow back to Spaces, got mode=%v", m.sidebarMode)
 	}
 
 	// 6. Command palette toggle switches cleanly between stacked and tabs, and config reload syncs layout.
@@ -466,14 +481,14 @@ func TestStackedSidebarKeyboardSelection(t *testing.T) {
 		m.ops.sidebarGroups = []appport.GroupSummary{{ID: "g1", Name: "arch"}}
 		m.sidebarFocused = true
 		m.sidebarMode = sidebarModeGroups
-		m.handleSidebarButtonClick("sidebar:section:toggle:2", 2, 0, 0)
+		m.handleSidebarButtonClick("sidebar:section:toggle:3", int(sidebarModeGroups), 0, 0)
 		h.Draw()
 		h.SendKey(tcell.KeyRune, 'x', tcell.ModNone)
 		if m.overlay != overlayNone || !m.sidebarFocused {
 			t.Fatal("x targeted a hidden group")
 		}
 		h.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
-		if m.sidebarSectionCollapsed[2] || !m.sidebarFocused {
+		if m.sidebarSectionCollapsed[sidebarModeGroups] || !m.sidebarFocused {
 			t.Fatal("enter should expand the focused section")
 		}
 	})
@@ -486,13 +501,13 @@ func TestStackedSidebarKeyboardSelection(t *testing.T) {
 			m.ops.sidebarGroups = append(m.ops.sidebarGroups, appport.GroupSummary{ID: id, Name: id})
 		}
 		h.Draw()
-		m.scrollSidebarSection(2, 5)
+		m.scrollSidebarSection(int(sidebarModeGroups), 5)
 		h.Draw()
-		if m.sidebarSectionScroll[2] == 0 {
+		if m.sidebarSectionScroll[sidebarModeGroups] == 0 {
 			t.Fatal("expected scrolled groups")
 		}
 		h.SendKey(tcell.KeyTab, 0, tcell.ModNone)
-		if m.sidebarMode != sidebarModeGroups || m.sidebarIdx != 0 || m.sidebarSectionScroll[2] != 0 {
+		if m.sidebarMode != sidebarModeGroups || m.sidebarIdx != 0 || m.sidebarSectionScroll[sidebarModeGroups] != 0 {
 			t.Fatalf("tab left selection offscreen: mode=%d idx=%d scroll=%v", m.sidebarMode, m.sidebarIdx, m.sidebarSectionScroll)
 		}
 	})
@@ -501,7 +516,7 @@ func TestStackedSidebarKeyboardSelection(t *testing.T) {
 func TestShortStackedSidebarScrollsTabbedFallback(t *testing.T) {
 	m, h, _ := newTestWorkbench(t, newFakeBackend(), nil)
 	m.sidebarMode = sidebarModeGroups
-	m.sidebarSectionCollapsed[2] = true
+	m.sidebarSectionCollapsed[sidebarModeGroups] = true
 	for i := 0; i < 10; i++ {
 		id := fmt.Sprintf("g%d", i)
 		m.ops.sidebarGroups = append(m.ops.sidebarGroups, appport.GroupSummary{ID: id, Name: id})

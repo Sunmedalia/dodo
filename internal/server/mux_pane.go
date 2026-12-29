@@ -34,6 +34,7 @@ func (d *ControlDispatcher) SplitPaneDomain(req muxrpc.SplitRequest) (muxrpc.Pan
 		Dir:   strings.TrimSpace(req.Dir),
 		Title: strings.TrimSpace(req.Title),
 		Cmd:   strings.TrimSpace(req.Cmd),
+		BotID: strings.TrimSpace(req.BotID),
 	}
 	if req.Agent != "" {
 		rp, err := d.k.ResolvePaneTarget(req.Target)

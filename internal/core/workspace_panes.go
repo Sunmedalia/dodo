@@ -468,18 +468,27 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 	}
 	leaves := tab.Layout.LeafIDs()
 	if len(leaves) <= 1 {
-		// Promote the first valid hidden pane if this tab still has hidden panes.
+		// Promote the first valid non-bot hidden pane if this tab still has hidden panes.
 		if len(tab.Hidden) > 0 {
 			var promoted *HiddenPane
-			for len(tab.Hidden) > 0 {
-				cand := tab.Hidden[0]
-				tab.Hidden = tab.Hidden[1:]
-				if cand != nil && ws.Panes[cand.PaneID] != nil {
-					promoted = cand
-					break
+			var kept []*HiddenPane
+			for i, cand := range tab.Hidden {
+				if cand == nil {
+					continue
 				}
+				hp := ws.Panes[cand.PaneID]
+				if hp == nil {
+					continue
+				}
+				if promoted == nil && hp.OwnerBotID == "" {
+					promoted = cand
+					continue
+				}
+				kept = append(kept, cand)
+				_ = i
 			}
 			if promoted != nil {
+				tab.Hidden = kept
 				delete(ws.Panes, paneID)
 				tab.Layout = &LayoutNode{PaneID: promoted.PaneID}
 				tab.ActivePaneID = promoted.PaneID
@@ -489,7 +498,8 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 				return nil
 			}
 		}
-		// If this pane is the sole pane in its tab and other tabs exist, close the tab.
+		// If this pane is the sole pane in its tab and other tabs exist, close the tab
+		// (closing any remaining bot-owned hidden panes cleanly).
 		if len(ws.tabs) > 1 {
 			idx := -1
 			for i, t := range ws.tabs {
@@ -499,6 +509,16 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 				}
 			}
 			if idx >= 0 {
+				var hiddenToClose []*Pane
+				for _, cand := range tab.Hidden {
+					if cand != nil {
+						if hp := ws.Panes[cand.PaneID]; hp != nil {
+							delete(ws.Panes, cand.PaneID)
+							hiddenToClose = append(hiddenToClose, hp)
+						}
+					}
+				}
+				tab.Hidden = nil
 				delete(ws.Panes, paneID)
 				ws.tabs = append(ws.tabs[:idx], ws.tabs[idx+1:]...)
 				if tab == ws.WorkspaceTab {
@@ -506,6 +526,10 @@ func (m *WorkspaceManager) closePaneLocked(ws *Workspace, paneID int) error {
 				}
 				m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: paneID, PaneUID: p.UID})
 				go closePaneResources(p)
+				for _, hp := range hiddenToClose {
+					m.publishEvent(events.Event{Type: "pane.closed", WorkspaceID: ws.ID, TabID: tab.ID, PaneID: hp.ID, PaneUID: hp.UID})
+					go closePaneResources(hp)
+				}
 				return nil
 			}
 		}

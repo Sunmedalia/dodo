@@ -16,6 +16,7 @@ type menuTargetData struct {
 	wsRef      string
 	tabRef     string
 	paneUID    string
+	botID      string
 	wsID       int
 	tabID      int
 	direction  string
@@ -165,6 +166,7 @@ func (m *WorkbenchModel) splitDropdownItems(targetUID, direction string) []kit.M
 		{ID: "drop:split", Label: "Files", Icon: "▤", Shortcut: "^B f", Data: mk("files")},
 		{ID: "drop:split", Label: "Diff", Icon: "±", Shortcut: "^B g", Data: mk("diff")},
 		{ID: "drop:split", Label: "Inbox", Icon: "✉", Shortcut: "^B i", Data: mk("inbox")},
+		{ID: "drop:split", Label: "Bot", Icon: "◈", Shortcut: "^B b", Data: mk("bot")},
 		{ID: "drop:split", Label: "Group", Icon: "#", Shortcut: "^B M", Data: mk("group")},
 		{ID: "drop:split", Label: "Settings", Icon: "⚙", Shortcut: "^B C", Data: mk("config")},
 	}
@@ -205,6 +207,7 @@ func (m *WorkbenchModel) newTabDropdownItems() []kit.MenuItem {
 		{ID: "drop:newtab", Label: "Terminal", Icon: "▸", Data: mk("terminal")},
 		{ID: "drop:newtab", Label: "Files", Icon: "▤", Data: mk("files")},
 		{ID: "drop:newtab", Label: "Diff", Icon: "±", Data: mk("diff")},
+		{ID: "drop:newtab", Label: "Bot", Icon: "◈", Data: mk("bot")},
 		{ID: "drop:newtab", Label: "Group", Icon: "#", Data: mk("group")},
 	}
 	if hooked := m.hookedLaunchTools(); len(hooked) > 0 {
@@ -406,12 +409,17 @@ func (m *WorkbenchModel) openSidebarContextMenu(row sidebarRow, anchorX, anchorY
 		if info := m.lookupPaneInfo(row.PaneUID); info != nil {
 			m.openPaneContextMenu(*info, anchorX, anchorY)
 		}
+	case sidebarRowBot:
+		m.openBotSidebarContextMenu(row, anchorX, anchorY)
 	case sidebarRowGroup:
 		m.openGroupSidebarContextMenu(row, anchorX, anchorY)
 	}
 }
 
 func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
+	if cmd, handled := m.executeBotSidebarMenuAction(item); handled {
+		return cmd
+	}
 	if cmd, handled := m.executeGroupSidebarMenuAction(item); handled {
 		return cmd
 	}
@@ -430,6 +438,8 @@ func (m *WorkbenchModel) executeMenuAction(item kit.MenuItem) runtime.Cmd {
 		return nil
 	case item.ID == "sidebar:mode:spaces":
 		return m.selectSidebarMode(sidebarModeSpaces)
+	case item.ID == "sidebar:mode:bots":
+		return m.selectSidebarMode(sidebarModeBots)
 	case item.ID == "sidebar:mode:agents":
 		return m.selectSidebarMode(sidebarModeAgents)
 	case item.ID == "sidebar:mode:groups":

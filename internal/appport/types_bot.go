@@ -2,8 +2,31 @@ package appport
 
 import (
 	"context"
+	"strings"
 	"time"
 )
+
+// Bot permission modes shared between server engine, RPC transport, UI, and CLI.
+const (
+	BotPermBypass   = "bypass"
+	BotPermConfirm  = "confirm"
+	BotPermReadOnly = "read-only"
+)
+
+// NormalizeBotPermissionMode canonicalizes a Bot permission mode string,
+// preserving unknown values for rejection at the service boundary.
+func NormalizeBotPermissionMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", BotPermBypass:
+		return BotPermBypass
+	case BotPermConfirm:
+		return BotPermConfirm
+	case "readonly", BotPermReadOnly:
+		return BotPermReadOnly
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
 
 // BotToolCall records one Dodo-framework tool execution performed by the Bot.
 type BotToolCall struct {
@@ -35,31 +58,116 @@ type BotPendingConfirm struct {
 	CreatedAt time.Time `json:"createdAt,omitempty"`
 }
 
-// BotSnapshot is an immutable point-in-time view of the Dodo Operator Bot session.
+// BotSummary describes one configured Bot profile and its live session summary.
+type BotSummary struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Driver         string `json:"driver"`            // "llm" | "harness"
+	Harness        string `json:"harness,omitempty"` // external CLI id when driver == "harness"
+	Kind           string `json:"kind,omitempty"`    // LLM protocol when driver == "llm"
+	Model          string `json:"model,omitempty"`
+	PermissionMode string `json:"permissionMode"` // "bypass" | "confirm" | "read-only"
+	Enabled        bool   `json:"enabled"`
+	Configured     bool   `json:"configured"`
+	Default        bool   `json:"default,omitempty"`
+	Busy           bool   `json:"busy,omitempty"`
+	BackingPaneUID string `json:"backingPaneUid,omitempty"`
+	BackingPaneRef string `json:"backingPaneRef,omitempty"`
+	SelfPaneUID    string `json:"selfPaneUid,omitempty"`
+	SelfPaneRef    string `json:"selfPaneRef,omitempty"`
+	UnreadCount    int    `json:"unreadCount,omitempty"`
+	LastError      string `json:"lastError,omitempty"`
+}
+
+// BotListResult lists all configured Bots and their live state summaries.
+type BotListResult struct {
+	DefaultBotID string       `json:"defaultBotId,omitempty"`
+	Bots         []BotSummary `json:"bots"`
+}
+
+// BotSnapshot is an immutable point-in-time view of a Dodo Operator Bot session.
 type BotSnapshot struct {
+	BotID          string             `json:"botId,omitempty"`
+	Name           string             `json:"name,omitempty"`
+	Driver         string             `json:"driver,omitempty"`  // "llm" | "harness"
+	Harness        string             `json:"harness,omitempty"` // CLI id when driver == "harness"
 	Configured     bool               `json:"configured"`
 	Enabled        bool               `json:"enabled"`
 	Kind           string             `json:"kind,omitempty"`
 	Model          string             `json:"model,omitempty"`
+	PermissionMode string             `json:"permissionMode,omitempty"` // "bypass" | "confirm" | "read-only"
 	Busy           bool               `json:"busy,omitempty"`
 	LastError      string             `json:"lastError,omitempty"`
 	Revision       uint64             `json:"revision"`
+	SelfPaneUID    string             `json:"selfPaneUid,omitempty"`
+	SelfPaneRef    string             `json:"selfPaneRef,omitempty"`
+	BackingPaneUID string             `json:"backingPaneUid,omitempty"`
+	BackingPaneRef string             `json:"backingPaneRef,omitempty"`
 	Messages       []BotMessage       `json:"messages,omitempty"`
 	PendingConfirm *BotPendingConfirm `json:"pendingConfirm,omitempty"`
 }
 
-// BotSendRequest submits a natural-language operator instruction to Dodo Bot.
+// BotSendRequest submits a natural-language operator instruction to a Dodo Bot.
 type BotSendRequest struct {
-	Prompt      string `json:"prompt"`
-	ReadOnly    bool   `json:"readOnly,omitempty"`
-	AutoApprove bool   `json:"autoApprove,omitempty"`
-	Workspace   string `json:"workspace,omitempty"`
+	BotID          string `json:"botId,omitempty"`
+	Prompt         string `json:"prompt"`
+	PermissionMode string `json:"permissionMode,omitempty"` // "bypass" | "confirm" | "read-only"
+	ReadOnly       bool   `json:"readOnly,omitempty"`
+	AutoApprove    bool   `json:"autoApprove,omitempty"`
+	Workspace      string `json:"workspace,omitempty"`
+	SelfPaneUID    string `json:"selfPaneUid,omitempty"`
+	SelfPaneRef    string `json:"selfPaneRef,omitempty"`
 }
 
 // BotConfirmRequest approves or denies a pending destructive Dodo Bot action.
 type BotConfirmRequest struct {
+	BotID     string `json:"botId,omitempty"`
 	ConfirmID string `json:"confirmId"`
 	Allow     bool   `json:"allow"`
+}
+
+// BotActionRequest targets a single Bot session by ID (empty selects the default Bot).
+type BotActionRequest struct {
+	BotID string `json:"botId,omitempty"`
+}
+
+// BotSetModeRequest updates the active permission mode for a Bot session.
+type BotSetModeRequest struct {
+	BotID          string `json:"botId,omitempty"`
+	PermissionMode string `json:"permissionMode"` // "bypass" | "confirm" | "read-only"
+	Persist        bool   `json:"persist,omitempty"`
+}
+
+// BotBindPaneRequest binds a Bot session to the PaneBot tab/pane displaying it.
+type BotBindPaneRequest struct {
+	BotID       string `json:"botId,omitempty"`
+	SelfPaneUID string `json:"selfPaneUid,omitempty"`
+	SelfPaneRef string `json:"selfPaneRef,omitempty"`
+	Workspace   string `json:"workspace,omitempty"`
+}
+
+// BotProfileUpsertRequest creates or updates a named Bot profile and optionally its API key.
+type BotProfileUpsertRequest struct {
+	ID                string            `json:"id,omitempty"`
+	Name              string            `json:"name"`
+	Driver            string            `json:"driver"`            // "llm" | "harness"
+	Harness           string            `json:"harness,omitempty"` // e.g. "claude", "codex", "gemini", "agy", "droid", "opencode", "pi"
+	Kind              string            `json:"kind,omitempty"`    // LLM API kind
+	BaseURL           string            `json:"baseUrl,omitempty"`
+	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
+	APIKey            string            `json:"apiKey,omitempty"`
+	ClearAPIKey       bool              `json:"clearApiKey,omitempty"`
+	Model             string            `json:"model,omitempty"`
+	ReasoningLevel    string            `json:"reasoningLevel,omitempty"`
+	ReasoningLevelSet bool              `json:"reasoningLevelSet,omitempty"` // Explicitly clear when ReasoningLevel is empty.
+	ExtraArgs         []string          `json:"extraArgs,omitempty"`
+	PermissionMode    string            `json:"permissionMode,omitempty"` // "bypass" | "confirm" | "read-only"
+	Enabled           *bool             `json:"enabled,omitempty"`
+	MaxSteps          int               `json:"maxSteps,omitempty"`
+	TimeoutSec        int               `json:"timeoutSec,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	HeadersSet        bool              `json:"headersSet,omitempty"`
+	Default           bool              `json:"default,omitempty"`
 }
 
 // BotActionResult reports the result of a Bot lifecycle or interaction call.
@@ -70,7 +178,7 @@ type BotActionResult struct {
 	Snapshot *BotSnapshot `json:"snapshot,omitempty"`
 }
 
-// BotConfigInfo is the redacted runtime view of Dodo Bot LLM settings.
+// BotConfigInfo is the redacted runtime view of Dodo Bot settings.
 type BotConfigInfo struct {
 	Enabled            bool              `json:"enabled"`
 	Kind               string            `json:"kind"`
@@ -83,6 +191,7 @@ type BotConfigInfo struct {
 	AllowInsecureHTTP  bool              `json:"allowInsecureHttp,omitempty"`
 	MaxSteps           int               `json:"maxSteps"`
 	TimeoutSec         int               `json:"timeoutSec"`
+	PermissionMode     string            `json:"permissionMode,omitempty"` // "bypass" | "confirm" | "read-only"
 	ConfirmDestructive bool              `json:"confirmDestructive"`
 }
 
@@ -100,15 +209,22 @@ type BotConfigUpdateRequest struct {
 	AllowInsecureHTTP  *bool             `json:"allowInsecureHttp,omitempty"`
 	MaxSteps           *int              `json:"maxSteps,omitempty"`
 	TimeoutSec         *int              `json:"timeoutSec,omitempty"`
+	PermissionMode     *string           `json:"permissionMode,omitempty"`
 	ConfirmDestructive *bool             `json:"confirmDestructive,omitempty"`
 	Persist            bool              `json:"persist,omitempty"`
 }
 
-// BotPort controls the lightweight Dodo Operator Bot session.
+// BotPort controls the Dodo Operator Bot roster and per-bot sessions.
 type BotPort interface {
-	BotSnapshot(ctx context.Context) (BotSnapshot, error)
+	BotList(ctx context.Context) (BotListResult, error)
+	BotSnapshot(ctx context.Context, botID string) (BotSnapshot, error)
 	BotSend(ctx context.Context, req BotSendRequest) (BotActionResult, error)
-	BotCancel(ctx context.Context) (BotActionResult, error)
-	BotClear(ctx context.Context) (BotActionResult, error)
+	BotCancel(ctx context.Context, botID string) (BotActionResult, error)
+	BotClear(ctx context.Context, botID string) (BotActionResult, error)
+	BotRestart(ctx context.Context, botID string) (BotActionResult, error)
 	BotConfirm(ctx context.Context, req BotConfirmRequest) (BotActionResult, error)
+	BotSetMode(ctx context.Context, req BotSetModeRequest) (BotActionResult, error)
+	BotBindPane(ctx context.Context, req BotBindPaneRequest) (BotActionResult, error)
+	BotUpsertProfile(ctx context.Context, req BotProfileUpsertRequest) (BotListResult, error)
+	BotDeleteProfile(ctx context.Context, botID string) (BotListResult, error)
 }

@@ -9,7 +9,25 @@ import (
 	"dodo/internal/appport"
 )
 
-func registerMuxTools(ops WorkbenchOps) []botTool {
+func isSelfPaneTarget(target string, selfFn func() (string, string)) bool {
+	if selfFn == nil {
+		return false
+	}
+	t := strings.TrimSpace(target)
+	if t == "" {
+		return false
+	}
+	uid, ref := selfFn()
+	if uid != "" && strings.EqualFold(t, uid) {
+		return true
+	}
+	if ref != "" && strings.EqualFold(t, ref) {
+		return true
+	}
+	return false
+}
+
+func registerMuxTools(ops WorkbenchOps, selfFn func() (string, string)) []botTool {
 	return []botTool{
 		{
 			Name:        "dodo_list",
@@ -95,7 +113,7 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 				"type":"object",
 				"properties":{
 					"workspace":{"type":"string","description":"Target workspace ref/UID/title (default active)"},
-					"kind":{"type":"string","enum":["terminal","files","diff","group","inbox","config"],"description":"Initial pane kind (default terminal)"},
+					"kind":{"type":"string","enum":["terminal","files","diff","group","inbox","config","bot"],"description":"Initial pane kind (default terminal)"},
 					"title":{"type":"string","description":"Optional tab title"},
 					"agent":{"type":"string","description":"Optional external CLI agent ID to launch in the terminal (e.g. claude, codex, gemini)"}
 				}
@@ -119,7 +137,7 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 				"properties":{
 					"target":{"type":"string","description":"Target pane ref/UID (default active pane)"},
 					"direction":{"type":"string","enum":["right","down"],"description":"Split direction (default right)"},
-					"kind":{"type":"string","enum":["terminal","files","diff","group","inbox","config"],"description":"New pane kind (default terminal)"},
+					"kind":{"type":"string","enum":["terminal","files","diff","group","inbox","config","bot"],"description":"New pane kind (default terminal)"},
 					"agent":{"type":"string","description":"Optional external CLI agent ID (claude, codex, gemini, opencode, pi, agy)"},
 					"dir":{"type":"string","description":"Optional working directory for terminal pane"},
 					"title":{"type":"string","description":"Optional pane title"},
@@ -188,6 +206,9 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 				}
 				if strings.TrimSpace(in.Target) == "" {
 					return nil, fmt.Errorf("target pane is required")
+				}
+				if isSelfPaneTarget(in.Target, selfFn) {
+					return nil, fmt.Errorf("cannot kill the bot's own pane %q", in.Target)
 				}
 				if err := ops.ClosePane(ctx, in.Target, in.Force); err != nil {
 					return nil, err
@@ -259,8 +280,99 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 			},
 		},
 		{
+			Name:        "dodo_prompt_pane",
+			Description: "Atomically send a prompt to an external CLI agent pane (paste + delay + Enter), optionally wait for completion/block/error, and return extracted output delta.",
+			Schema: json.RawMessage(`{
+				"type":"object",
+				"required":["target","prompt"],
+				"properties":{
+					"target":{"type":"string","description":"Target terminal/agent pane ref or UID"},
+					"prompt":{"type":"string","description":"Prompt text to send"},
+					"wait":{"type":"boolean","description":"Wait for turn completion, block, or timeout (default true)"},
+					"timeoutMs":{"type":"integer","description":"Wait timeout in milliseconds (default 30000, max 120000)"},
+					"lastLines":{"type":"integer","description":"Trailing screen lines to inspect (default 120, max 400)"}
+				}
+			}`),
+			Destructive: func(raw json.RawMessage) (bool, string, string) {
+				var in struct {
+					Target string `json:"target"`
+					Prompt string `json:"prompt"`
+				}
+				_ = json.Unmarshal(raw, &in)
+				return true, fmt.Sprintf("Prompt agent pane %q", in.Target), fmt.Sprintf("target=%q prompt=%q", in.Target, truncateText(in.Prompt, 120))
+			},
+			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				var in PromptPaneRequest
+				if err := unmarshalArgs(raw, &in); err != nil {
+					return nil, err
+				}
+				if strings.TrimSpace(in.Target) == "" || strings.TrimSpace(in.Prompt) == "" {
+					return nil, fmt.Errorf("target and prompt are required")
+				}
+				if isSelfPaneTarget(in.Target, selfFn) {
+					return nil, fmt.Errorf("cannot prompt the bot's own pane %q", in.Target)
+				}
+				wait := true
+				if in.Wait != nil {
+					wait = *in.Wait
+				}
+				in.Wait = &wait
+				if in.TimeoutMs <= 0 {
+					in.TimeoutMs = 30000
+				}
+				if in.TimeoutMs > 120000 {
+					in.TimeoutMs = 120000
+				}
+				if in.LastLines <= 0 {
+					in.LastLines = 120
+				}
+				if in.LastLines > 400 {
+					in.LastLines = 400
+				}
+				return ops.PromptPane(ctx, in)
+			},
+		},
+		{
+			Name:        "dodo_exec_pane",
+			Description: "Execute a shell command cleanly inside an interactive terminal pane and return captured stdout and exitCode.",
+			Schema: json.RawMessage(`{
+				"type":"object",
+				"required":["command"],
+				"properties":{
+					"target":{"type":"string","description":"Target terminal pane ref/UID (optional; uses/creates non-bot terminal)"},
+					"command":{"type":"string","description":"Shell command to run inside the terminal pane"},
+					"create":{"type":"boolean","description":"Create a terminal pane if none exists"},
+					"timeoutMs":{"type":"integer","description":"Command timeout in milliseconds (default 30000, max 120000)"}
+				}
+			}`),
+			Destructive: func(raw json.RawMessage) (bool, string, string) {
+				var in ExecPaneRequest
+				_ = json.Unmarshal(raw, &in)
+				return true, fmt.Sprintf("Execute command in pane %q", in.Target), fmt.Sprintf("target=%q command=%q", in.Target, truncateText(in.Command, 120))
+			},
+			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				var in ExecPaneRequest
+				if err := unmarshalArgs(raw, &in); err != nil {
+					return nil, err
+				}
+				if strings.TrimSpace(in.Command) == "" {
+					return nil, fmt.Errorf("command is required")
+				}
+				if isSelfPaneTarget(in.Target, selfFn) {
+					return nil, fmt.Errorf("cannot execute commands in the bot's own pane %q", in.Target)
+				}
+				if in.TimeoutMs <= 0 {
+					in.TimeoutMs = 30000
+				}
+				if in.TimeoutMs > 120000 {
+					in.TimeoutMs = 120000
+				}
+				return ops.ExecPane(ctx, in)
+			},
+		},
+		{
 			Name:        "dodo_send_keys",
-			Description: "Send text, bracketed paste, or key tokens (e.g. Enter, C-c, Esc) to a terminal pane or external CLI agent pane (requires confirmation).",
+			Description: "Send text, bracketed paste, or key tokens (e.g. Enter, C-c, Esc) to a terminal pane; set wait=true to atomically wait for output and return deltaText.",
 			Schema: json.RawMessage(`{
 				"type":"object",
 				"required":["target","text"],
@@ -269,7 +381,12 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 					"text":{"type":"string","description":"Text or key token (e.g. Enter, C-c, Esc when literal is false)"},
 					"paste":{"type":"boolean","description":"Send as bracketed paste (recommended for multi-line prompts to external CLIs)"},
 					"literal":{"type":"boolean","description":"Send text literally without interpreting key token names (default false)"},
-					"enter":{"type":"boolean","description":"Press Enter after sending text"}
+					"enter":{"type":"boolean","description":"Press Enter after sending text"},
+					"wait":{"type":"boolean","description":"Wait after sending and return deltaText/tailText"},
+					"waitTimeoutMs":{"type":"integer","description":"Wait timeout when wait=true (default 15000, max 60000)"},
+					"waitMatch":{"type":"string","description":"Optional regex to wait for when wait=true"},
+					"waitIdle":{"type":"boolean","description":"Wait for idle/completion when wait=true (default true if waitMatch empty)"},
+					"captureLines":{"type":"integer","description":"Trailing lines to capture after wait (default 80)"}
 				}
 			}`),
 			Destructive: func(raw json.RawMessage) (bool, string, string) {
@@ -283,17 +400,37 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 			},
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
 				var in struct {
-					Target  string `json:"target"`
-					Text    string `json:"text"`
-					Paste   bool   `json:"paste"`
-					Literal bool   `json:"literal"`
-					Enter   bool   `json:"enter"`
+					Target        string `json:"target"`
+					Text          string `json:"text"`
+					Paste         bool   `json:"paste"`
+					Literal       bool   `json:"literal"`
+					Enter         bool   `json:"enter"`
+					Wait          bool   `json:"wait"`
+					WaitTimeoutMs int    `json:"waitTimeoutMs"`
+					WaitMatch     string `json:"waitMatch"`
+					WaitIdle      bool   `json:"waitIdle"`
+					CaptureLines  int    `json:"captureLines"`
 				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
 				if strings.TrimSpace(in.Target) == "" {
 					return nil, fmt.Errorf("target pane is required")
+				}
+				if isSelfPaneTarget(in.Target, selfFn) {
+					return nil, fmt.Errorf("cannot send input to the bot's own pane %q", in.Target)
+				}
+				lines := in.CaptureLines
+				if lines <= 0 {
+					lines = 80
+				}
+				var beforeCap appport.TerminalCapture
+				var haveBefore bool
+				if in.Wait {
+					if c, cerr := ops.CapturePane(ctx, in.Target, lines); cerr == nil {
+						beforeCap = c
+						haveBefore = true
+					}
 				}
 				req := appport.TerminalSendRequest{
 					Target:  in.Target,
@@ -305,7 +442,48 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 				if err := ops.SendKeys(ctx, req); err != nil {
 					return nil, err
 				}
-				return map[string]any{"ok": true, "target": in.Target}, nil
+				if !in.Wait {
+					return map[string]any{"ok": true, "target": in.Target}, nil
+				}
+				timeoutMs := in.WaitTimeoutMs
+				if timeoutMs <= 0 {
+					timeoutMs = 15000
+				}
+				if timeoutMs > 60000 {
+					timeoutMs = 60000
+				}
+				waitIdle := in.WaitIdle || strings.TrimSpace(in.WaitMatch) == ""
+				wres, werr := ops.WaitPane(ctx, WaitPaneRequest{
+					Target:     in.Target,
+					Idle:       waitIdle,
+					Blocked:    true,
+					Error:      true,
+					Exit:       true,
+					Match:      in.WaitMatch,
+					AfterSend:  true,
+					PreFeedSeq: beforeCap.FeedSeq,
+					TimeoutMs:  timeoutMs,
+					LastLines:  lines,
+				})
+				if werr != nil {
+					return nil, werr
+				}
+				delta := wres.DeltaText
+				if delta == "" && haveBefore {
+					delta = ComputeDeltaText(beforeCap.Text, wres.TailText)
+				}
+				return map[string]any{
+					"ok":           wres.Matched,
+					"target":       in.Target,
+					"paneRef":      wres.PaneRef,
+					"timedOut":     wres.TimedOut,
+					"waitState":    wres.State,
+					"reason":       wres.Reason,
+					"deltaText":    delta,
+					"tailText":     wres.TailText,
+					"blockSummary": wres.BlockSummary,
+					"errorMessage": wres.ErrorMessage,
+				}, nil
 			},
 		},
 		{
@@ -342,31 +520,84 @@ func registerMuxTools(ops WorkbenchOps) []botTool {
 		},
 		{
 			Name:        "dodo_wait_pane",
-			Description: "Wait for a pane to become idle, match a regex, exit, or reach an external agent state.",
+			Description: "Wait for a pane condition (idle, match, exit, externalState, blocked, stableMs) and return state plus tailText/deltaText even on timeout.",
 			Schema: json.RawMessage(`{
 				"type":"object",
 				"properties":{
 					"target":{"type":"string","description":"Pane ref/UID (default active pane)"},
-					"idle":{"type":"boolean","description":"Wait until shell is idle"},
+					"idle":{"type":"boolean","description":"Wait until shell or agent becomes idle"},
+					"blocked":{"type":"boolean","description":"Wake immediately if pane blocks for permission/confirmation (default true)"},
+					"error":{"type":"boolean","description":"Wake immediately if agent errors (default true)"},
 					"match":{"type":"string","description":"Wait until screen output matches regex"},
 					"exit":{"type":"boolean","description":"Wait until process exits"},
 					"externalState":{"type":"string","description":"Wait for external agent state (e.g. idle, completed, blocked)"},
+					"stableMs":{"type":"integer","description":"Wait until screen stabilizes for this many milliseconds"},
+					"lastLines":{"type":"integer","description":"Number of trailing lines to return (default 80)"},
 					"timeoutMs":{"type":"integer","description":"Timeout in milliseconds (default 15000, max 60000)"}
 				}
 			}`),
 			ReadOnly: true,
 			Execute: func(ctx context.Context, raw json.RawMessage) (any, error) {
-				var in WaitPaneRequest
+				var in struct {
+					Target        string `json:"target"`
+					Idle          bool   `json:"idle"`
+					Blocked       *bool  `json:"blocked"`
+					Error         *bool  `json:"error"`
+					Match         string `json:"match"`
+					Exit          bool   `json:"exit"`
+					ExternalState string `json:"externalState"`
+					StableMs      int    `json:"stableMs"`
+					StallMs       int    `json:"stallMs"`
+					LastLines     int    `json:"lastLines"`
+					TimeoutMs     int    `json:"timeoutMs"`
+				}
 				if err := unmarshalArgs(raw, &in); err != nil {
 					return nil, err
 				}
-				if in.TimeoutMs <= 0 {
-					in.TimeoutMs = 15000
+				blocked := true
+				if in.Blocked != nil {
+					blocked = *in.Blocked
 				}
-				if in.TimeoutMs > 60000 {
-					in.TimeoutMs = 60000
+				onErr := true
+				if in.Error != nil {
+					onErr = *in.Error
 				}
-				return ops.WaitPane(ctx, in)
+				idle := in.Idle
+				if !idle && strings.TrimSpace(in.Match) == "" && !in.Exit && strings.TrimSpace(in.ExternalState) == "" && in.StableMs <= 0 && in.StallMs <= 0 {
+					idle = true
+				}
+				timeoutMs := in.TimeoutMs
+				if timeoutMs <= 0 {
+					timeoutMs = 15000
+				}
+				if timeoutMs > 60000 {
+					timeoutMs = 60000
+				}
+				lastLines := in.LastLines
+				if lastLines <= 0 {
+					lastLines = 80
+				}
+				beforeCap, capErr := ops.CapturePane(ctx, in.Target, lastLines)
+				res, err := ops.WaitPane(ctx, WaitPaneRequest{
+					Target:        in.Target,
+					Idle:          idle,
+					Blocked:       blocked,
+					Error:         onErr,
+					Match:         in.Match,
+					Exit:          in.Exit,
+					ExternalState: in.ExternalState,
+					StableMs:      in.StableMs,
+					StallMs:       in.StallMs,
+					TimeoutMs:     timeoutMs,
+					LastLines:     lastLines,
+				})
+				if err != nil {
+					return nil, err
+				}
+				if res.DeltaText == "" && capErr == nil {
+					res.DeltaText = ComputeDeltaText(beforeCap.Text, res.TailText)
+				}
+				return res, nil
 			},
 		},
 		{
