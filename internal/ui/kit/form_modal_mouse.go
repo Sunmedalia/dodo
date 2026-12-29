@@ -126,6 +126,9 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 		modalID = fm.Modal.ID
 	}
 	if fh, isForm := target.Data.(formHitData); isForm && fh.modalID == modalID {
+		if res, handled := fm.handleDropdownMouse(fh); handled {
+			return res
+		}
 		switch fh.action {
 		case "submit":
 			return fm.trySubmit()
@@ -179,13 +182,25 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 					f.BoolValue = !f.BoolValue
 					fm.notifyChange(f.ID)
 				} else if f.Kind == FieldSelect && len(f.Options) > 0 {
-					f.OptionIdx = (f.OptionIdx + 1) % len(f.Options)
-					f.Value = f.Options[f.OptionIdx]
-					fm.notifyChange(f.ID)
+					if f.Dropdown {
+						if fm.dropdownOpen && fm.dropdownFieldIdx == fh.index {
+							fm.closeDropdown()
+						} else {
+							fm.openDropdown(fh.index)
+						}
+					} else {
+						f.OptionIdx = (f.OptionIdx + 1) % len(f.Options)
+						f.Value = f.Options[f.OptionIdx]
+						fm.notifyChange(f.ID)
+					}
 				}
 			}
 			return FormResult{Handled: true}
 		}
+	}
+	if fm.dropdownOpen {
+		fm.closeDropdown()
+		return FormResult{Handled: true}
 	}
 	if fm.Modal != nil && fm.Modal.HandleMouse(ev, hm) {
 		return FormResult{Handled: true, Canceled: true}

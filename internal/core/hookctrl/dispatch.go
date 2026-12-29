@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"dodo/internal/appport"
 	"dodo/internal/config"
@@ -132,6 +133,7 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 				PaneID:      paneID,
 				BotID:       resolved.OwnerBotID,
 				Detail:      inboxFrom,
+				Text:        extractHookAssistantReply(req),
 			})
 		case "idle":
 			host.PublishEvent(events.Event{
@@ -422,4 +424,51 @@ func Process(ctx context.Context, host Host, req Request) (Result, error) {
 
 	host.EmitChange()
 	return resp, nil
+}
+
+const maxHookAssistantReplyBytes = 64 * 1024
+
+func extractHookAssistantReply(req Request) string {
+	reply := ""
+	if len(req.Payload) > 0 {
+		reply = HookField(
+			req.Payload,
+			"last_assistant_message",
+			"last-assistant-message",
+			"assistant_message",
+			"assistantMessage",
+			"prompt_response",
+			"response",
+			"final_response",
+			"finalResponse",
+		)
+	}
+	if reply == "" {
+		cand := strings.TrimSpace(req.Message)
+		if cand != "" && !isGenericHookStopMessage(cand) {
+			reason := ""
+			if len(req.Payload) > 0 {
+				reason = HookField(req.Payload, "terminationReason", "reason", "notification_type")
+			}
+			if reason == "" || !strings.EqualFold(cand, reason) {
+				reply = cand
+			}
+		}
+	}
+	if len(reply) > maxHookAssistantReplyBytes {
+		n := maxHookAssistantReplyBytes
+		for n > 0 && !utf8.RuneStart(reply[n]) {
+			n--
+		}
+		reply = strings.TrimSpace(reply[:n])
+	}
+	return reply
+}
+
+func isGenericHookStopMessage(msg string) bool {
+	switch strings.ToLower(strings.TrimSpace(msg)) {
+	case "", "done", "completed", "turn_complete", "turn-complete", "no_tool_call", "end_turn", "stop", "turn aborted", "turn completed", "waiting for approval":
+		return true
+	}
+	return false
 }

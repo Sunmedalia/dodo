@@ -115,8 +115,7 @@ func (m *WorkbenchModel) handleSidebarButtonClick(id string, index, ax, ay int) 
 		if _, err := fmt.Sscanf(rest, "%d", &sec); err == nil && sec >= 0 && sec < len(stackedSidebarSections) {
 			switch stackedSidebarSections[sec] {
 			case sidebarModeBots:
-				m.openBotProfileForm(nil)
-				return nil, true
+				return m.openBotProfileForm(nil), true
 			case sidebarModeGroups:
 				return m.openCreateGroupForm(), true
 			case sidebarModeAgents:
@@ -566,8 +565,7 @@ func (m *WorkbenchModel) handleSidebarKey(ev *tcell.EventKey) runtime.Cmd {
 	case "n":
 		m.sidebarFocused = false
 		if m.sidebarMode == sidebarModeBots {
-			m.openBotProfileForm(nil)
-			return nil
+			return m.openBotProfileForm(nil)
 		}
 		if m.sidebarMode == sidebarModeGroups {
 			return m.openCreateGroupForm()

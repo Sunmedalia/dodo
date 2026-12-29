@@ -54,6 +54,7 @@ type KernelWaitRequest struct {
 	PreExternalUpdatedMs int64
 	PreEventSeq          uint64
 	HasPreEventSeq       bool
+	RequireOutput        bool
 }
 
 // KernelWaitResult reports the outcome of Kernel.WaitPane.
@@ -70,6 +71,7 @@ type KernelWaitResult struct {
 	ExternalAgentState string
 	MatchedLine        string
 	ErrorMessage       string
+	HookReply          string
 	BlockInfo          *KernelBlockInfo
 	StallInfo          *KernelStallInfo
 	ElapsedMs          int64
@@ -200,6 +202,7 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 	sawExternalUpdate := false
 	sawExternalRunning := false
 	sawExternalTurnEnd := false
+	hookReply := ""
 
 	noteExtEvent := func(e events.Event) {
 		switch e.Type {
@@ -209,6 +212,9 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 		case "agent.turn_end":
 			sawExternalTurnEnd = true
 			sawExternalUpdate = true
+			if txt := strings.TrimSpace(e.Text); txt != "" {
+				hookReply = txt
+			}
 		case "external_agent.hook", "agent.permission", "agent.error":
 			sawExternalUpdate = true
 		}
@@ -446,9 +452,10 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 				}
 			}
 		}
+		busyScreen := screenShowsBusyIndicator(cap.Lines)
 		if !matched && req.ExternalAgentReady && info.Kind == PaneTerminal && !info.Exited &&
 			(info.ExternalAgent == "" || extStale) && cap.DetectedAgent != nil && cap.DetectedAgent.ID != "" &&
-			!cap.DetectedAgent.Running && !info.Blocked && info.PendingPermissions == 0 &&
+			!cap.DetectedAgent.Running && !busyScreen && !info.Blocked && info.PendingPermissions == 0 &&
 			(cap.BracketedPaste || cap.AltScreen) && time.Since(lastFeedAt) >= externalReadyDetectedQuietGrace {
 			matched = true
 			reason = "external_agent_ready"
@@ -462,7 +469,7 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 			detState := "idle"
 			if info.Blocked || info.PendingPermissions > 0 {
 				detState = "permission"
-			} else if cap.DetectedAgent.Running {
+			} else if cap.DetectedAgent.Running || busyScreen {
 				detState = "running"
 			}
 			quietGrace := externalReadyDetectedQuietGrace
@@ -491,7 +498,7 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 			!info.Blocked && info.PendingPermissions == 0
 		detectedAgentIdle := info.Kind == PaneTerminal && (info.ExternalAgentState == "" || extStale) &&
 			cap.DetectedAgent != nil && cap.DetectedAgent.ID != "" &&
-			!cap.DetectedAgent.Running && !info.Blocked && info.PendingPermissions == 0
+			!cap.DetectedAgent.Running && !busyScreen && !info.Blocked && info.PendingPermissions == 0
 		if !matched && req.Idle && ((info.Idle != nil && *info.Idle) || hookedExternalIdle || detectedAgentIdle) {
 			if !req.AfterSend {
 				matched = true
@@ -540,7 +547,9 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 			}
 		}
 		if !matched && stableDur > 0 {
-			if cap.Hash != lastHash {
+			hasText := !req.RequireOutput || (strings.TrimSpace(cap.Text) != "" && (sawNewOutput || (req.PreFeedSeq == 0 && cap.FeedSeq > 0)))
+			stillWorking := (req.AfterSend || req.Idle) && (busyScreen || (!extStale && (info.ExternalAgentState == "running" || info.AgentTurnActive)))
+			if !hasText || stillWorking || cap.Hash != lastHash {
 				lastHash = cap.Hash
 				stableSince = time.Now()
 			} else if (!req.AfterSend || sawNewOutput || time.Since(start) >= afterSendGrace) && time.Since(stableSince) >= stableDur {
@@ -576,6 +585,7 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 				ExternalAgentState: info.ExternalAgentState,
 				MatchedLine:        matchedLine,
 				ErrorMessage:       errMsg,
+				HookReply:          hookReply,
 				BlockInfo:          blockInfo,
 				StallInfo:          stallInfo,
 				ElapsedMs:          time.Since(start).Milliseconds(),
@@ -599,6 +609,7 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 				Reason:             "timeout",
 				ExternalAgent:      info.ExternalAgent,
 				ExternalAgentState: info.ExternalAgentState,
+				HookReply:          hookReply,
 				ElapsedMs:          time.Since(start).Milliseconds(),
 			}
 			if req.Capture {
@@ -631,4 +642,35 @@ func (k *Kernel) WaitPane(ctx context.Context, req KernelWaitRequest, onOutput f
 			return KernelWaitResult{}, ctx.Err()
 		}
 	}
+}
+
+func screenShowsBusyIndicator(lines []string) bool {
+	checked := 0
+	brailleSpinners := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	for i := len(lines) - 1; i >= 0 && checked < 4; i-- {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" {
+			continue
+		}
+		checked++
+		low := strings.ToLower(trimmed)
+		if strings.Contains(low, "esc to interrupt") ||
+			strings.Contains(low, "ctrl+c to interrupt") ||
+			strings.Contains(low, "ctrl+c to cancel") ||
+			strings.Contains(low, "working (") ||
+			strings.Contains(low, "thinking…") ||
+			strings.Contains(low, "thinking...") ||
+			strings.Contains(low, "generating…") ||
+			strings.Contains(low, "generating...") {
+			return true
+		}
+		if len(trimmed) < 80 {
+			for _, sp := range brailleSpinners {
+				if strings.HasPrefix(trimmed, sp) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

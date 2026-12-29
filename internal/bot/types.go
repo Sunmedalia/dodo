@@ -13,24 +13,27 @@ import (
 
 // WaitPaneRequest configures waiting on a pane's state or screen text.
 type WaitPaneRequest struct {
-	Target             string `json:"target,omitempty"`
-	Idle               bool   `json:"idle,omitempty"`
-	Blocked            bool   `json:"blocked,omitempty"`
-	Error              bool   `json:"error,omitempty"`
-	Match              string `json:"match,omitempty"`
-	Exit               bool   `json:"exit,omitempty"`
-	ExternalState      string `json:"externalState,omitempty"`
-	ExternalAgentReady bool   `json:"externalAgentReady,omitempty"`
-	StableMs           int    `json:"stableMs,omitempty"`
-	StallMs            int    `json:"stallMs,omitempty"`
-	AfterSend          bool   `json:"afterSend,omitempty"`
-	PreFeedSeq         uint64 `json:"preFeedSeq,omitempty"`
-	PreEventSeq        uint64 `json:"preEventSeq,omitempty"`
-	HasPreEventSeq     bool   `json:"hasPreEventSeq,omitempty"`
-	JoinWrapped        bool   `json:"joinWrapped,omitempty"`
-	TimeoutMs          int    `json:"timeoutMs,omitempty"`
-	LastLines          int    `json:"lastLines,omitempty"`
-	ScrollbackLines    int    `json:"scrollbackLines,omitempty"`
+	Target               string `json:"target,omitempty"`
+	Idle                 bool   `json:"idle,omitempty"`
+	Blocked              bool   `json:"blocked,omitempty"`
+	Error                bool   `json:"error,omitempty"`
+	Match                string `json:"match,omitempty"`
+	Exit                 bool   `json:"exit,omitempty"`
+	ExternalState        string `json:"externalState,omitempty"`
+	ExternalAgentReady   bool   `json:"externalAgentReady,omitempty"`
+	StableMs             int    `json:"stableMs,omitempty"`
+	StallMs              int    `json:"stallMs,omitempty"`
+	AfterSend            bool   `json:"afterSend,omitempty"`
+	PreFeedSeq           uint64 `json:"preFeedSeq,omitempty"`
+	PreCmdSeq            uint64 `json:"preCmdSeq,omitempty"`
+	PreExternalUpdatedMs int64  `json:"preExternalUpdatedMs,omitempty"`
+	PreEventSeq          uint64 `json:"preEventSeq,omitempty"`
+	HasPreEventSeq       bool   `json:"hasPreEventSeq,omitempty"`
+	RequireOutput        bool   `json:"requireOutput,omitempty"`
+	JoinWrapped          bool   `json:"joinWrapped,omitempty"`
+	TimeoutMs            int    `json:"timeoutMs,omitempty"`
+	LastLines            int    `json:"lastLines,omitempty"`
+	ScrollbackLines      int    `json:"scrollbackLines,omitempty"`
 }
 
 // WaitPaneResult reports the outcome of waiting on a pane.
@@ -49,6 +52,7 @@ type WaitPaneResult struct {
 	BlockKind          string `json:"blockKind,omitempty"`
 	BlockSummary       string `json:"blockSummary,omitempty"`
 	ErrorMessage       string `json:"errorMessage,omitempty"`
+	HookReply          string `json:"hookReply,omitempty"`
 	DeltaText          string `json:"deltaText,omitempty"`
 	TailText           string `json:"tailText,omitempty"`
 }
@@ -120,12 +124,33 @@ type BotHarnessPaneInfo struct {
 	FeedSeq     uint64
 }
 
+// HarnessCaptureSnapshot captures pre-turn PTY screen text and monotonic
+// sequence numbers aligned with WaitPaneStream parameters.
+type HarnessCaptureSnapshot struct {
+	Text              string
+	FeedSeq           uint64
+	CmdSeq            uint64
+	EventSeq          uint64
+	ExternalUpdatedMs int64
+	BracketedPaste    bool
+	AltScreen         bool
+	Exited            bool
+}
+
 // WorkflowSummary describes one declarative orchestration workflow available in Dodo.
 type WorkflowSummary struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
 	Source      string   `json:"source,omitempty"`
 	Vars        []string `json:"vars,omitempty"`
+}
+
+// HarnessOps manages hidden backing PTYs and aligned snapshots for Harness Bots.
+type HarnessOps interface {
+	SpawnBotHarnessPane(ctx context.Context, req BotHarnessSpawnRequest) (BotHarnessPaneInfo, error)
+	CloseBotBackingPane(ctx context.Context, paneUID string) error
+	IsPaneAlive(ctx context.Context, paneUID string) (bool, appport.PaneInfo)
+	CaptureHarnessSnapshot(ctx context.Context, paneUID string) (HarnessCaptureSnapshot, error)
 }
 
 // MuxOps exposes Dodo workspace, tab, pane, terminal, and script operations.
@@ -145,9 +170,6 @@ type MuxOps interface {
 	WaitPaneStream(ctx context.Context, req WaitPaneRequest, onOutput func(string) bool) (WaitPaneResult, error)
 	PromptPane(ctx context.Context, req PromptPaneRequest) (PromptPaneResult, error)
 	ExecPane(ctx context.Context, req ExecPaneRequest) (ExecPaneResult, error)
-	SpawnBotHarnessPane(ctx context.Context, req BotHarnessSpawnRequest) (BotHarnessPaneInfo, error)
-	CloseBotBackingPane(ctx context.Context, paneUID string) error
-	IsPaneAlive(ctx context.Context, paneUID string) (bool, appport.PaneInfo)
 	ListScripts(ctx context.Context, workspace string) (appport.ScriptsListResult, error)
 	RunScript(ctx context.Context, req appport.RunScriptRequest) (appport.RunScriptResult, error)
 }
@@ -201,6 +223,7 @@ type ObserveOps interface {
 type WorkbenchOps interface {
 	// Resolve aliases (including the active workspace) before matching a backing PTY.
 	ResolveBotWorkspace(target string) (string, error)
+	HarnessOps
 	MuxOps
 	OrchOps
 	CollabOps

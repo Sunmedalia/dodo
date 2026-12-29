@@ -232,3 +232,113 @@ func TestFormModalFieldSectionSkipsFocusAndExcludesValues(t *testing.T) {
 		t.Fatalf("expected leading FieldSection to remain visible when wrapping back to index 1:\n%s", s3.String())
 	}
 }
+
+func TestFormModalDropdownKeyMouseAndOptions(t *testing.T) {
+	fm := NewFormModal("form:dd", "New Bot")
+	var changes []string
+	fm.Open("New Bot", "Create", []FormField{
+		{ID: "name", Label: "Name", Kind: FieldText, Value: "Ops"},
+		{ID: "driver", Label: "Driver", Kind: FieldSelect, Dropdown: true, Value: "harness", Options: []string{"harness", "llm"}},
+		{ID: "harness", Label: "Harness", Kind: FieldSelect, Dropdown: true, Value: "codex", Options: []string{"claude", "codex", "opencode"}},
+	}, nil)
+	fm.OnChange = func(fieldID string, m *FormModal) {
+		changes = append(changes, fieldID+"="+m.FieldValue(fieldID))
+	}
+
+	// Move to driver dropdown (idx 1), Enter opens dropdown, Down -> llm, Esc closes ONLY dropdown (not modal).
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	res := fm.HandleKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !res.Handled || !fm.dropdownOpen || fm.dropdownFieldIdx != 1 {
+		t.Fatalf("expected Enter on Dropdown field to open dropdown, open=%v idx=%d", fm.dropdownOpen, fm.dropdownFieldIdx)
+	}
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+	res = fm.HandleKey(tcell.NewEventKey(tcell.KeyEsc, "", tcell.ModNone))
+	if !res.Handled || res.Canceled || fm.dropdownOpen {
+		t.Fatalf("expected Esc to close only dropdown (not cancel modal), res=%+v open=%v", res, fm.dropdownOpen)
+	}
+	if fm.FieldValue("driver") != "harness" {
+		t.Fatalf("expected Esc not to commit uncommitted highlight, got %q", fm.FieldValue("driver"))
+	}
+
+	// Space opens dropdown, Down -> llm, Enter selects llm & triggers OnChange.
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone))
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+	res = fm.HandleKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !res.Handled || res.Submitted || fm.dropdownOpen || fm.FieldValue("driver") != "llm" {
+		t.Fatalf("expected Enter in dropdown to pick llm and keep modal open, val=%q res=%+v", fm.FieldValue("driver"), res)
+	}
+	if len(changes) == 0 || changes[len(changes)-1] != "driver=llm" {
+		t.Fatalf("expected OnChange driver=llm, got %v", changes)
+	}
+
+	// Tab closes an open dropdown and advances focus to harness (idx 2).
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyRune, " ", tcell.ModNone))
+	fm.HandleKey(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))
+	if fm.dropdownOpen || fm.FocusIdx != 2 {
+		t.Fatalf("expected Tab from open dropdown to close and focus idx 2, open=%v focus=%d", fm.dropdownOpen, fm.FocusIdx)
+	}
+
+	// Render with dropdown open via mouse click on harness dropdown target, then click option 0 ("claude").
+	surf := render.NewBufferSurface(80, 28)
+	c := render.NewCanvas(surf)
+	hm := render.NewHitMap()
+	fm.Render(c, hm, theme.DarkTheme())
+
+	var ddHit render.HitTarget
+	for _, tgt := range hm.Targets() {
+		if tgt.ID == "form:dd:dropdown:harness" {
+			ddHit = tgt
+			break
+		}
+	}
+	if ddHit.Rect.W == 0 {
+		t.Fatal("expected form:dd:dropdown:harness hit target")
+	}
+	fm.lastMouseBtns = 0
+	fm.HandleMouse(tcell.NewEventMouse(ddHit.Rect.X+1, ddHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone), hm)
+	if !fm.dropdownOpen || fm.dropdownFieldIdx != 2 {
+		t.Fatalf("expected mouse click on dropdown box to open popup, open=%v idx=%d", fm.dropdownOpen, fm.dropdownFieldIdx)
+	}
+	surf2 := render.NewBufferSurface(80, 28)
+	hm2 := render.NewHitMap()
+	fm.Render(render.NewCanvas(surf2), hm2, theme.DarkTheme())
+	if !strings.Contains(surf2.String(), "claude") || !strings.Contains(surf2.String(), "✓ codex") {
+		t.Fatalf("expected open dropdown popup to list options with ✓ on selected item:\n%s", surf2.String())
+	}
+	var pickHit render.HitTarget
+	for _, tgt := range hm2.Targets() {
+		if tgt.ID == "form:dd:dropdown_pick:harness:0" {
+			pickHit = tgt
+			break
+		}
+	}
+	if pickHit.Rect.W == 0 {
+		t.Fatal("expected form:dd:dropdown_pick:harness:0 hit target")
+	}
+	fm.lastMouseBtns = 0
+	fm.HandleMouse(tcell.NewEventMouse(pickHit.Rect.X+1, pickHit.Rect.Y, tcell.ButtonPrimary, tcell.ModNone), hm2)
+	if fm.dropdownOpen || fm.FieldValue("harness") != "claude" {
+		t.Fatalf("expected clicking dropdown option 0 to select claude, open=%v val=%q", fm.dropdownOpen, fm.FieldValue("harness"))
+	}
+
+	// Clicking outside an open dropdown closes it.
+	fm.openDropdown(2)
+	surf3 := render.NewBufferSurface(80, 28)
+	hm3 := render.NewHitMap()
+	fm.Render(render.NewCanvas(surf3), hm3, theme.DarkTheme())
+	fm.lastMouseBtns = 0
+	fm.HandleMouse(tcell.NewEventMouse(0, 0, tcell.ButtonPrimary, tcell.ModNone), hm3)
+	if fm.dropdownOpen {
+		t.Fatal("expected clicking outside dropdown popup to close it")
+	}
+
+	// SetFieldOptions preserves current selection if present, else clamps to index 0.
+	fm.SetFieldOptions("harness", []string{"opencode", "claude"}, true)
+	if fm.FieldValue("harness") != "claude" {
+		t.Fatalf("expected SetFieldOptions to preserve claude, got %q", fm.FieldValue("harness"))
+	}
+	fm.SetFieldOptions("harness", []string{"pi", "agy"}, false)
+	if fm.FieldValue("harness") != "pi" {
+		t.Fatalf("expected SetFieldOptions to reset to index 0 (pi) when previous value removed, got %q", fm.FieldValue("harness"))
+	}
+}

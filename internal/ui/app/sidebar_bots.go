@@ -427,58 +427,121 @@ func (m *WorkbenchModel) buildBotSidebarRows(rows []sidebarRow) []sidebarRow {
 	return rows
 }
 
-func (m *WorkbenchModel) openBotProfileForm(existing *appport.BotSummary) {
-	if m.formModal == nil {
+const noHookedHarnessOption = "(no hooked harness)"
+
+func (m *WorkbenchModel) botHarnessDropdownOptions(existingHarness string) ([]string, bool) {
+	seen := make(map[string]bool)
+	var opts []string
+	for _, tool := range m.hookedLaunchTools() {
+		id := strings.TrimSpace(tool.ID)
+		if id == "" {
+			continue
+		}
+		low := strings.ToLower(id)
+		if seen[low] {
+			continue
+		}
+		seen[low] = true
+		opts = append(opts, id)
+	}
+	hasHooked := len(opts) > 0
+	if cur := strings.TrimSpace(existingHarness); cur != "" && !seen[strings.ToLower(cur)] {
+		opts = append(opts, cur)
+	}
+	if len(opts) == 0 {
+		return []string{noHookedHarnessOption}, false
+	}
+	return opts, hasHooked
+}
+
+func (m *WorkbenchModel) refreshBotProfileFormHarnesses() {
+	if m.overlay != overlayForm || m.formModal == nil || m.formModal.Data != formBotUpsert {
 		return
 	}
-	title := "New Bot Profile"
-	submit := "Create Bot"
+	existingHarness := ""
+	if m.editingBotID != "" {
+		if sum := m.findBotSummary(m.editingBotID); sum != nil {
+			existingHarness = strings.TrimSpace(sum.Harness)
+		}
+	}
+	opts, _ := m.botHarnessDropdownOptions(existingHarness)
+	m.formModal.SetFieldOptions("harness", opts, true)
+	if m.formModal.OnChange != nil {
+		m.formModal.OnChange("harness", m.formModal)
+	}
+}
+
+func (m *WorkbenchModel) openBotProfileForm(existing *appport.BotSummary) runtime.Cmd {
+	if m.formModal == nil {
+		return nil
+	}
+	title := "New Bot"
+	submit := "Create"
 	nameVal := ""
 	driverVal := "harness"
-	harnessVal := "claude"
+	existingHarness := ""
 	modelVal := ""
 	modeVal := appport.BotPermBypass
 	m.editingBotID = ""
 	if existing != nil {
 		m.editingBotID = existing.ID
 		title = "Edit Bot: " + nonEmptyStr(existing.Name, existing.ID)
-		submit = "Save Bot"
+		submit = "Save"
 		nameVal = existing.Name
 		if existing.Driver != "" {
 			driverVal = existing.Driver
 		}
-		if existing.Harness != "" {
-			harnessVal = existing.Harness
-		}
+		existingHarness = strings.TrimSpace(existing.Harness)
 		modelVal = existing.Model
 		if existing.PermissionMode != "" {
 			modeVal = appport.NormalizeBotPermissionMode(existing.PermissionMode)
 		}
 	}
 
-	harnessOpts := []string{"claude", "codex", "gemini", "agy", "droid", "opencode", "pi", "cursor", "aider", "copilot"}
-	for _, tool := range m.hookedLaunchTools() {
-		found := false
-		for _, opt := range harnessOpts {
-			if strings.EqualFold(opt, tool.ID) {
-				found = true
-				break
-			}
-		}
-		if !found && tool.ID != "" {
-			harnessOpts = append(harnessOpts, tool.ID)
-		}
+	harnessOpts, _ := m.botHarnessDropdownOptions(existingHarness)
+	harnessVal := harnessOpts[0]
+	if existingHarness != "" {
+		harnessVal = existingHarness
 	}
 
 	m.formModal.Open(title, submit, []kit.FormField{
-		{ID: "name", Label: "Bot Name", Kind: kit.FieldText, Value: nameVal, Required: true, Placeholder: "e.g. Claude Ops, Reviewer"},
-		{ID: "driver", Label: "Driver", Kind: kit.FieldSelect, Value: driverVal, Options: []string{"harness", "llm"}},
-		{ID: "harness", Label: "Harness CLI (when driver=harness)", Kind: kit.FieldSelect, Value: harnessVal, Options: harnessOpts},
-		{ID: "model", Label: "Model (optional override / LLM model)", Kind: kit.FieldText, Value: modelVal, Placeholder: "e.g. gpt-4o-mini or sonnet"},
-		{ID: "permissionMode", Label: "Permission Mode", Kind: kit.FieldSelect, Value: modeVal, Options: []string{appport.BotPermBypass, appport.BotPermConfirm, appport.BotPermReadOnly}},
-		{ID: "apiKey", Label: "API Key (optional when driver=llm)", Kind: kit.FieldText, Secret: true, Placeholder: "sk-... (stored 0600 sidecar)"},
+		{ID: "name", Label: "Name", Kind: kit.FieldText, Value: nameVal, Required: true, Placeholder: "e.g. Codex Ops"},
+		{ID: "driver", Label: "Driver", Kind: kit.FieldSelect, Dropdown: true, Value: driverVal, Options: []string{"harness", "llm"}},
+		{ID: "harness", Label: "Harness", Kind: kit.FieldSelect, Dropdown: true, Value: harnessVal, Options: harnessOpts},
+		{ID: "model", Label: "Model", Kind: kit.FieldText, Value: modelVal, Placeholder: "optional"},
+		{ID: "permissionMode", Label: "Mode", Kind: kit.FieldSelect, Dropdown: true, Value: modeVal, Options: []string{appport.BotPermBypass, appport.BotPermConfirm, appport.BotPermReadOnly}},
+		{ID: "apiKey", Label: "API Key", Kind: kit.FieldText, Secret: true, Placeholder: "LLM only (optional)"},
 	}, formBotUpsert)
+
+	syncBotFormStatus := func(fm *kit.FormModal) {
+		if fm == nil {
+			return
+		}
+		drv := strings.ToLower(strings.TrimSpace(fm.FieldValue("driver")))
+		har := strings.TrimSpace(fm.FieldValue("harness"))
+		if drv == "harness" && (har == "" || har == noHookedHarnessOption) {
+			fm.SetStatus("No hooked harnesses — install hooks in Settings -> Ecosystem or switch Driver to llm", kit.ToneWarning)
+			return
+		}
+		fm.SetStatus("", kit.ToneNeutral)
+	}
+	m.formModal.OnChange = func(_ string, fm *kit.FormModal) {
+		syncBotFormStatus(fm)
+	}
+	m.formModal.Validate = func(values map[string]string, _ map[string]bool) string {
+		drv := strings.ToLower(strings.TrimSpace(values["driver"]))
+		if drv == "" {
+			drv = "harness"
+		}
+		har := strings.TrimSpace(values["harness"])
+		if drv == "harness" && (har == "" || har == noHookedHarnessOption) {
+			return "No hooked harness selected — install hooks in Settings -> Ecosystem or choose llm driver"
+		}
+		return ""
+	}
+	syncBotFormStatus(m.formModal)
 	m.overlay = overlayForm
+	return m.refreshLaunchToolsCmd()
 }
 
 func (m *WorkbenchModel) executeBotFormResult(kind formActionKind, res kit.FormResult) (runtime.Cmd, bool) {
@@ -493,11 +556,18 @@ func (m *WorkbenchModel) executeBotFormResult(kind formActionKind, res kit.FormR
 	if driver == "" {
 		driver = "harness"
 	}
+	harness := strings.TrimSpace(res.Values["harness"])
+	if driver == "harness" && (harness == "" || harness == noHookedHarnessOption) {
+		return m.pushToast(kit.ToastWarning, "Bot Profile", "No hooked harness selected"), true
+	}
+	if driver != "harness" {
+		harness = ""
+	}
 	req := appport.BotProfileUpsertRequest{
 		ID:             m.editingBotID,
 		Name:           name,
 		Driver:         driver,
-		Harness:        strings.TrimSpace(res.Values["harness"]),
+		Harness:        harness,
 		Model:          strings.TrimSpace(res.Values["model"]),
 		PermissionMode: appport.NormalizeBotPermissionMode(res.Values["permissionMode"]),
 	}
@@ -569,8 +639,7 @@ func (m *WorkbenchModel) executeBotSidebarMenuAction(item kit.MenuItem) (runtime
 	case "bot:clear":
 		return m.clearBotCmd(data.botID), true
 	case "bot:edit":
-		m.openBotProfileForm(m.findBotSummary(data.botID))
-		return nil, true
+		return m.openBotProfileForm(m.findBotSummary(data.botID)), true
 	case "bot:delete":
 		return m.deleteBotProfileCmd(data.botID), true
 	}

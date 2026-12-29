@@ -264,3 +264,79 @@ func TestCanonicalPathCaseInsensitiveMatching(t *testing.T) {
 		t.Fatalf("expected nested MatchPath across case variants, got matched=%v exact=%v", matched, exact)
 	}
 }
+
+func TestProcessStopAndAfterAgentCapturesAssistantReply(t *testing.T) {
+	inb, err := inbox.Open(filepath.Join(t.TempDir(), "inbox.jsonl"), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkHost := func() *fakeHookHost {
+		return &fakeHookHost{
+			found: true,
+			inb:   inb,
+			resolved: ResolvedTarget{
+				WorkspaceID: 1,
+				TabID:       1,
+				PaneID:      7,
+				PaneRef:     "w1:t1:p7",
+				PaneUID:     "pn_bot_pty",
+				OwnerBotID:      "codex-bot",
+				InboxFrom:       "codex",
+				Config:          config.Default(),
+				UpdateTelemetry: true,
+			},
+		}
+	}
+
+	turnEndText := func(evs []events.Event) string {
+		for i := len(evs) - 1; i >= 0; i-- {
+			if evs[i].Type == "agent.turn_end" {
+				return evs[i].Text
+			}
+		}
+		return "<missing>"
+	}
+
+	// 1. Stop with last_assistant_message captures structured reply onto agent.turn_end.Text.
+	h1 := mkHost()
+	if _, err := Process(context.Background(), h1, Request{
+		Agent: "codex",
+		Event: "Stop",
+		Payload: map[string]any{
+			"last_assistant_message": "## Summary\n\nAll tests passed.",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := turnEndText(h1.events); got != "## Summary\n\nAll tests passed." {
+		t.Fatalf("Stop turn_end Text = %q, want structured assistant reply", got)
+	}
+
+	// 2. Gemini AfterAgent with response field captures structured reply.
+	h2 := mkHost()
+	if _, err := Process(context.Background(), h2, Request{
+		Agent: "gemini",
+		Event: "AfterAgent",
+		Payload: map[string]any{
+			"response": "Gemini finished auditing.",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := turnEndText(h2.events); got != "Gemini finished auditing." {
+		t.Fatalf("AfterAgent turn_end Text = %q, want Gemini reply", got)
+	}
+
+	// 3. Generic stop message ("Done" / "Waiting for input") is ignored so screen capture stays primary.
+	h3 := mkHost()
+	if _, err := Process(context.Background(), h3, Request{
+		Agent:   "claude",
+		Event:   "Stop",
+		Message: "Done",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := turnEndText(h3.events); got != "" {
+		t.Fatalf("expected generic Stop message ignored, got %q", got)
+	}
+}

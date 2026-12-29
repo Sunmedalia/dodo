@@ -42,7 +42,9 @@ func DefaultPaneFactory() pane.Factory {
 		case "group":
 			return group.New(paneUID, workspaceID, client.Groups, client.GroupMembers, client.Files)
 		case "bot", "bots":
-			return botpane.New(paneUID, workspaceID, client.Bot)
+			bm := botpane.New(paneUID, workspaceID, client.Bot)
+			bm.SetConfigPort(client.Config)
+			return bm
 		case "config", "settings":
 			return config.New(paneUID, workspaceID, client.Config)
 		default:
