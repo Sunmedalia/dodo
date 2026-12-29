@@ -291,3 +291,29 @@ func TestPaneBotStreamingDeltaAndConfirm(t *testing.T) {
 	}
 	port.mu.Unlock()
 }
+
+func TestBotModeWaitsForServerAndRejectsTypos(t *testing.T) {
+	port := &fakeBotPort{}
+	m := New("pn_bot", 1, port)
+	m.snap.PermissionMode = "read-only"
+	ctx := pane.Context{}
+	if appport.NormalizeBotPermissionMode("read-onyl") == "bypass" {
+		t.Fatal("typo elevated permissions")
+	}
+	cmd := m.setModeCmd("bypass", true)
+	if cmd == nil || m.effectivePermissionMode() != "read-only" {
+		t.Fatal("mode changed before acknowledgement")
+	}
+	m.composer.Insert("draft")
+	if m.handleKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone), ctx) != nil || m.composer.Empty() {
+		t.Fatal("submitted draft while mode change pending")
+	}
+	m.Update(botActionMsg{op: "mode", err: context.Canceled}, ctx)
+	if m.modePending || m.effectivePermissionMode() != "read-only" {
+		t.Fatal("failed write changed mode")
+	}
+	runBatchCmd(m, m.sendCmd("test"), ctx)
+	if len(port.sends) != 1 || port.sends[0].PermissionMode != "" {
+		t.Fatal("UI overrode server permission mode")
+	}
+}

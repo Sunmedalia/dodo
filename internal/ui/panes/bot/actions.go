@@ -56,12 +56,12 @@ func (m *Model) sendCmd(prompt string) runtime.Cmd {
 	m.liveToolNote = ""
 	m.scroll = 0
 	port := m.port
+	// Leave PermissionMode unset so a stale snapshot cannot override the server.
 	req := appport.BotSendRequest{
-		BotID:          m.BotID(),
-		Prompt:         prompt,
-		PermissionMode: m.effectivePermissionMode(),
-		SelfPaneUID:    m.paneUID,
-		SelfPaneRef:    m.paneRef,
+		BotID:       m.BotID(),
+		Prompt:      prompt,
+		SelfPaneUID: m.paneUID,
+		SelfPaneRef: m.paneRef,
 	}
 	return func(ctx context.Context) runtime.Msg {
 		if ctx == nil {
@@ -156,7 +156,10 @@ func (m *Model) setModeCmd(mode string, persist bool) runtime.Cmd {
 		return nil
 	}
 	norm := appport.NormalizeBotPermissionMode(mode)
-	m.snap.PermissionMode = norm
+	if m.modePending {
+		return nil
+	}
+	m.modePending = true
 	port := m.port
 	req := appport.BotSetModeRequest{
 		BotID:          m.BotID(),
@@ -209,6 +212,10 @@ func (m *Model) handleKey(ev *tcell.EventKey, ctx pane.Context) runtime.Cmd {
 	}
 
 	switch name {
+	case "enter":
+		if m.modePending {
+			return nil
+		}
 	case "ctrl+c":
 		if m.snap.Busy || m.sending {
 			return m.cancelCmd()

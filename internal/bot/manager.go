@@ -236,6 +236,10 @@ func (m *Manager) Restart(ctx context.Context, botID string) (appport.BotActionR
 
 // Confirm approves or denies a pending confirmation on req.BotID (or finds the active pending confirm).
 func (m *Manager) Confirm(req appport.BotConfirmRequest) (appport.BotActionResult, error) {
+	cid := strings.TrimSpace(req.ConfirmID)
+	if cid == "" {
+		return appport.BotActionResult{}, appport.NewError(appport.CodeInvalidArgument, "confirmation ID is required")
+	}
 	if strings.TrimSpace(req.BotID) != "" {
 		sess, _, err := m.resolveSession(req.BotID)
 		if err != nil {
@@ -243,25 +247,30 @@ func (m *Manager) Confirm(req appport.BotConfirmRequest) (appport.BotActionResul
 		}
 		return sess.Confirm(req)
 	}
-	if cid := strings.TrimSpace(req.ConfirmID); cid != "" {
-		m.mu.Lock()
-		cands := make([]*Session, 0, len(m.sessions))
-		for _, s := range m.sessions {
-			cands = append(cands, s)
-		}
-		m.mu.Unlock()
-		for _, s := range cands {
-			snap := s.Snapshot()
-			if snap.PendingConfirm != nil && snap.PendingConfirm.ID == cid {
-				return s.Confirm(req)
-			}
-		}
+	m.mu.Lock()
+	candidates := make([]*Session, 0, len(m.sessions))
+	for _, sess := range m.sessions {
+		candidates = append(candidates, sess)
 	}
-	sess, _, err := m.resolveSession("")
-	if err != nil {
-		return appport.BotActionResult{}, err
+	m.mu.Unlock()
+	var match *Session
+	for _, sess := range candidates {
+		sess.mu.Lock()
+		matches := sess.pendingConfirm != nil && sess.pendingConfirm.ID == cid
+		sess.mu.Unlock()
+		if !matches {
+			continue
+		}
+		if match != nil {
+			return appport.BotActionResult{}, appport.NewError(appport.CodeInvalidArgument, "ambiguous confirmation ID; specify bot ID")
+		}
+		match = sess
 	}
-	return sess.Confirm(req)
+	if match == nil {
+		return appport.BotActionResult{}, appport.NewError(appport.CodeNotFound, "no matching confirmation")
+	}
+	// Confirm rechecks the ID under the session lock in case the turn ended.
+	return match.Confirm(req)
 }
 
 // SetMode changes the live permission mode for req.BotID.
@@ -270,7 +279,10 @@ func (m *Manager) SetMode(req appport.BotSetModeRequest) (appport.BotActionResul
 	if err != nil {
 		return appport.BotActionResult{}, err
 	}
-	return sess.SetPermissionMode(req.PermissionMode), nil
+	if !config.ValidBotPermissionMode(req.PermissionMode) {
+		return appport.BotActionResult{}, appport.NewError(appport.CodeInvalidArgument, "invalid bot permission mode")
+	}
+	return sess.setPermissionMode(req.PermissionMode, req.Persist), nil
 }
 
 // BindPane binds a PaneBot UID/Ref to req.BotID.

@@ -231,3 +231,67 @@ func TestMultiBotProfilesAndPerBotSidecarSecrets(t *testing.T) {
 		t.Fatalf("expected 2 bots after delete, got %d", len(cfgAfter.EffectiveBots()))
 	}
 }
+
+func TestBotLegacyPermissionPrecedence(t *testing.T) {
+	for _, tc := range []struct{ fields, want string }{
+		{`"confirmDestructive":true`, "confirm"},
+		{`"confirmDestructive":false`, "bypass"},
+		{`"confirmDestructive":true,"permissionMode":"read-only"`, "read-only"},
+		{`"confirmDestructive":true,"permissionMode":"bypass"`, "bypass"},
+	} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		data := `{"bot":{` + tc.fields + `},"bots":[{"id":"ops",` + tc.fields + `}]}`
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			c, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(c.EffectiveBots()) != 2 {
+				t.Fatal("missing profile")
+			}
+			for _, bot := range c.EffectiveBots() {
+				if got := bot.EffectivePermissionMode(); got != tc.want {
+					t.Fatalf("fields %s bot %s got %q want %q", tc.fields, bot.ID, got, tc.want)
+				}
+			}
+			if i == 0 {
+				if err := UpdateBotConfig(path, func(b *BotConfig) error { b.Model = "updated"; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}
+
+func TestBotDefaultProfileMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	data := `{"bot":{"model":"stale"},"bots":[{"id":"default","model":"old","confirmDestructive":true},{"id":"ops","model":"keep"}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(model, mode string) {
+		t.Helper()
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Bot.Model != model || c.Bot.EffectivePermissionMode() != mode || len(c.Bots) != 1 || c.Bots[0].Model != "keep" || c.EffectiveBots()[0].Model != model {
+			t.Fatalf("default=%+v others=%+v", c.Bot, c.Bots)
+		}
+	}
+	check("old", "confirm")
+	if err := UpdateBotConfig(path, func(b *BotConfig) error { b.PermissionMode = "read-only"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	check("old", "read-only")
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpsertBotProfile(path, BotProfile{ID: "default", Model: "new", PermissionMode: "confirm"}); err != nil {
+		t.Fatal(err)
+	}
+	check("new", "confirm")
+}

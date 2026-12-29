@@ -310,7 +310,7 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 	// Bot deep merge (preserves global bot fields when project overrides a subset in trusted repos).
 	if _, botRaw, ok := findKey(rawMap, "bot"); ok && len(botRaw) > 0 {
 		mergedBot := prevBot.Clone()
-		if err := json.Unmarshal(botRaw, &mergedBot); err != nil {
+		if err := decodeBotLayer(botRaw, &mergedBot); err != nil {
 			return fmt.Errorf("bot: %w", err)
 		}
 		c.Bot = mergedBot
@@ -347,6 +347,24 @@ func applyConfigLayer(c *Config, path string, data []byte, source ConfigSource, 
 			c.Bots = merged
 		} else {
 			c.Bots = prevBots
+		}
+	}
+
+	// Fold the legacy array entry into the same default that settings and
+	// subsequent layers edit. Never retain two competing live defaults.
+	for i, bp := range c.Bots {
+		if NormalizeBotID(bp.ID) == DefaultBotID {
+			if bp.Name == "" {
+				bp.Name = c.Bot.Name
+			}
+			c.Bot = bp.ToBotConfig()
+			c.Bots = append(c.Bots[:i:i], c.Bots[i+1:]...)
+			for _, other := range c.Bots {
+				if NormalizeBotID(other.ID) == DefaultBotID {
+					return fmt.Errorf("duplicate default bot")
+				}
+			}
+			break
 		}
 	}
 

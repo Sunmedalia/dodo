@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,30 +30,33 @@ func (s *Session) NotifyBackingPaneExited(paneUID string, exitCode int) {
 	s.emit(Event{Type: "bot.updated", Detail: "backing_exited"})
 }
 
+func sameHarnessLaunch(a, b BotHarnessSpawnRequest) bool {
+	return a.BotID == b.BotID && a.BotName == b.BotName &&
+		a.Workspace == b.Workspace && a.PermissionMode == b.PermissionMode &&
+		a.Harness == b.Harness && a.Model == b.Model && a.ReasoningLevel == b.ReasoningLevel &&
+		a.SelfPaneUID == b.SelfPaneUID && a.SelfPaneRef == b.SelfPaneRef &&
+		slices.Equal(a.ExtraArgs, b.ExtraArgs)
+}
+
 func (s *Session) ensureBackingHarnessPane(ctx context.Context, prof config.BotProfile, turnMode string, workspace string) (string, string, bool, error) {
+	if strings.TrimSpace(workspace) == "" {
+		workspace = prof.Workspace
+	}
+	workspace, err := s.ops.ResolveBotWorkspace(workspace)
+	if err != nil {
+		return "", "", false, err
+	}
+
 	s.mu.Lock()
 	curUID := s.backingPaneUID
 	curRef := s.backingPaneRef
 	prompted := s.backingPrompted
 	selfUID := s.selfPaneUID
 	selfRef := s.selfPaneRef
+	previous := s.backingLaunch
 	s.mu.Unlock()
 
-	if curUID != "" {
-		if alive, info := s.ops.IsPaneAlive(ctx, curUID); alive {
-			if info.Ref != "" && info.Ref != curRef {
-				s.mu.Lock()
-				s.backingPaneRef = info.Ref
-				s.mu.Unlock()
-				curRef = info.Ref
-			}
-			return curUID, curRef, prompted, nil
-		}
-		// Previously spawned backing PTY died or was closed; respawn below.
-		prompted = false
-	}
-
-	spawned, err := s.ops.SpawnBotHarnessPane(ctx, BotHarnessSpawnRequest{
+	launch := BotHarnessSpawnRequest{
 		BotID:          prof.ID,
 		BotName:        prof.Name,
 		Harness:        prof.EffectiveHarness(),
@@ -63,12 +67,39 @@ func (s *Session) ensureBackingHarnessPane(ctx context.Context, prof config.BotP
 		Workspace:      workspace,
 		SelfPaneUID:    selfUID,
 		SelfPaneRef:    selfRef,
-	})
+	}
+
+	if curUID != "" {
+		if alive, info := s.ops.IsPaneAlive(ctx, curUID); alive {
+			if sameHarnessLaunch(previous, launch) {
+				if info.Ref != "" && info.Ref != curRef {
+					s.mu.Lock()
+					s.backingPaneRef = info.Ref
+					s.mu.Unlock()
+					curRef = info.Ref
+				}
+				return curUID, curRef, prompted, nil
+			}
+			if err := s.ops.CloseBotBackingPane(ctx, curUID); err != nil {
+				return "", "", false, err
+			}
+		}
+		s.mu.Lock()
+		if s.backingPaneUID == curUID {
+			s.backingPaneUID, s.backingPaneRef, s.backingPrompted = "", "", false
+		}
+		s.mu.Unlock()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", false, err
+	}
+	spawned, err := s.ops.SpawnBotHarnessPane(ctx, launch)
 	if err != nil {
 		return "", "", false, err
 	}
 
 	s.mu.Lock()
+	s.backingLaunch = launch
 	s.backingPaneUID = spawned.PaneUID
 	s.backingPaneRef = spawned.PaneRef
 	s.backingPrompted = false

@@ -199,6 +199,8 @@ type ObserveOps interface {
 // WorkbenchOps is the narrow Dodo-only execution boundary used by the Bot.
 // It deliberately excludes source-file editing and arbitrary shell execution.
 type WorkbenchOps interface {
+	// Resolve aliases (including the active workspace) before matching a backing PTY.
+	ResolveBotWorkspace(target string) (string, error)
 	MuxOps
 	OrchOps
 	CollabOps

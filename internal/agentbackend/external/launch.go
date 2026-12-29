@@ -242,7 +242,7 @@ func ConfigureInteractiveLaunch(ctx context.Context, opts *InteractiveLaunchOpts
 			opts.ProgramArgs = append(opts.ProgramArgs, "--permission-mode", "plan")
 			return ""
 		}
-		return ""
+		return fmt.Sprintf("cannot enforce read-only mode for %s: unsupported permission flags", id)
 	}
 	full := normMode == "full" || normMode == "bypass"
 	if !full && (id != "opencode" || model == "") {

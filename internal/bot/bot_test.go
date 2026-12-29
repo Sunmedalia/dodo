@@ -162,6 +162,7 @@ func (f *fakeOps) ExecPane(_ context.Context, req ExecPaneRequest) (ExecPaneResu
 	f.mu.Unlock()
 	return ExecPaneResult{OK: true, PaneID: 1, ExitCode: 0, Output: "exec ok"}, nil
 }
+func (f *fakeOps) ResolveBotWorkspace(target string) (string, error) { return target, nil }
 func (f *fakeOps) SpawnBotHarnessPane(_ context.Context, req BotHarnessSpawnRequest) (BotHarnessPaneInfo, error) {
 	f.mu.Lock()
 	f.spawnReqs = append(f.spawnReqs, req)
@@ -905,5 +906,84 @@ func TestBotHarnessDriverStreamingAndManagerMultiBot(t *testing.T) {
 	}
 	if len(ops.closedBacking) != 1 || ops.closedBacking[0] != "pn_bot_pty_99" {
 		t.Fatalf("expected backing PTY closed on mode switch, got %v", ops.closedBacking)
+	}
+}
+
+type workspaceHarnessOps struct {
+	*fakeOps
+	active string
+}
+
+func (f *workspaceHarnessOps) ResolveBotWorkspace(spec string) (string, error) {
+	if spec == "" || spec == "active" {
+		return f.active, nil
+	}
+	return spec, nil
+}
+
+func TestBotHarnessReuseRequiresSameLaunch(t *testing.T) {
+	ops := &workspaceHarnessOps{fakeOps: &fakeOps{}, active: "ws_one"}
+	s := NewSession(Options{Ops: ops})
+	defer s.Close()
+	p := config.BotProfile{ID: "ops", Driver: "harness", Harness: "codex"}
+	run := func(mode, ws, wantWS string, count int) {
+		t.Helper()
+		if _, _, _, err := s.ensureBackingHarnessPane(t.Context(), p, mode, ws); err != nil {
+			t.Fatal(err)
+		}
+		if len(ops.spawnReqs) != count || len(ops.closedBacking) != count-1 {
+			t.Fatalf("launches=%+v closed=%v", ops.spawnReqs, ops.closedBacking)
+		}
+		last := ops.spawnReqs[count-1]
+		if last.Workspace != wantWS || last.PermissionMode != mode {
+			t.Fatalf("wrong launch: %+v", last)
+		}
+	}
+	run("bypass", "", "ws_one", 1)
+	run("bypass", "ws_one", "ws_one", 1)
+	run("read-only", "active", "ws_one", 2)
+	ops.active = "ws_two"
+	run("read-only", "", "ws_two", 3)
+	p.Workspace = "ws_one"
+	run("read-only", "", "ws_one", 4)
+	run("read-only", "ws_two", "ws_two", 5)
+	p.Model = "another-model"
+	run("read-only", "ws_two", "ws_two", 6)
+}
+
+func TestBotSendRejectsInvalidPermission(t *testing.T) {
+	ops := &fakeOps{}
+	s := NewSession(Options{Ops: ops, ProfileProvider: func() (config.BotProfile, string) {
+		return config.BotProfile{ID: "ops", Driver: "harness", Harness: "codex", PermissionMode: "read-only"}, ""
+	}})
+	defer s.Close()
+	if _, err := s.Send(t.Context(), appport.BotSendRequest{Prompt: "check", PermissionMode: "read-onyl"}); !appport.IsCode(err, appport.CodeInvalidArgument) {
+		t.Fatalf("invalid mode: %v", err)
+	}
+	if s.Snapshot().Busy || len(ops.spawnReqs) != 0 {
+		t.Fatal("invalid request started a turn")
+	}
+	if got := resolveTurnPermissionMode(appport.BotSendRequest{ReadOnly: true, PermissionMode: "bypass"}, "", config.BotProfile{}); got != "read-only" {
+		t.Fatalf("read-only flag lost: %s", got)
+	}
+}
+
+func TestBotHarnessOneTurnReadOnly(t *testing.T) {
+	ops := &fakeOps{}
+	s := NewSession(Options{Ops: ops, ProfileProvider: func() (config.BotProfile, string) {
+		return config.BotProfile{ID: "ops", Driver: "harness", Harness: "codex", PermissionMode: "bypass"}, ""
+	}})
+	defer s.Close()
+	for i, want := range []string{"bypass", "read-only", "bypass"} {
+		req := appport.BotSendRequest{Prompt: "check", ReadOnly: i == 1}
+		if _, err := s.Send(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WaitIdle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(ops.spawnReqs) != i+1 || ops.spawnReqs[i].PermissionMode != want || len(ops.closedBacking) != i {
+			t.Fatalf("turn %d: want fresh %s launch, got %+v, closed %v", i, want, ops.spawnReqs, ops.closedBacking)
+		}
 	}
 }

@@ -14,7 +14,7 @@ const (
 )
 
 // NormalizeBotPermissionMode canonicalizes a Bot permission mode string,
-// defaulting empty/unknown values to bypass.
+// preserving unknown values for rejection at the service boundary.
 func NormalizeBotPermissionMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", BotPermBypass:
@@ -24,7 +24,7 @@ func NormalizeBotPermissionMode(raw string) string {
 	case "readonly", BotPermReadOnly:
 		return BotPermReadOnly
 	default:
-		return BotPermBypass
+		return strings.ToLower(strings.TrimSpace(raw))
 	}
 }
 
@@ -148,25 +148,26 @@ type BotBindPaneRequest struct {
 
 // BotProfileUpsertRequest creates or updates a named Bot profile and optionally its API key.
 type BotProfileUpsertRequest struct {
-	ID             string            `json:"id,omitempty"`
-	Name           string            `json:"name"`
-	Driver         string            `json:"driver"`            // "llm" | "harness"
-	Harness        string            `json:"harness,omitempty"` // e.g. "claude", "codex", "gemini", "agy", "droid", "opencode", "pi"
-	Kind           string            `json:"kind,omitempty"`    // LLM API kind
-	BaseURL        string            `json:"baseUrl,omitempty"`
-	APIKeyEnv      string            `json:"apiKeyEnv,omitempty"`
-	APIKey         string            `json:"apiKey,omitempty"`
-	ClearAPIKey    bool              `json:"clearApiKey,omitempty"`
-	Model          string            `json:"model,omitempty"`
-	ReasoningLevel string            `json:"reasoningLevel,omitempty"`
-	ExtraArgs      []string          `json:"extraArgs,omitempty"`
-	PermissionMode string            `json:"permissionMode,omitempty"` // "bypass" | "confirm" | "read-only"
-	Enabled        *bool             `json:"enabled,omitempty"`
-	MaxSteps       int               `json:"maxSteps,omitempty"`
-	TimeoutSec     int               `json:"timeoutSec,omitempty"`
-	Headers        map[string]string `json:"headers,omitempty"`
-	HeadersSet     bool              `json:"headersSet,omitempty"`
-	Default        bool              `json:"default,omitempty"`
+	ID                string            `json:"id,omitempty"`
+	Name              string            `json:"name"`
+	Driver            string            `json:"driver"`            // "llm" | "harness"
+	Harness           string            `json:"harness,omitempty"` // e.g. "claude", "codex", "gemini", "agy", "droid", "opencode", "pi"
+	Kind              string            `json:"kind,omitempty"`    // LLM API kind
+	BaseURL           string            `json:"baseUrl,omitempty"`
+	APIKeyEnv         string            `json:"apiKeyEnv,omitempty"`
+	APIKey            string            `json:"apiKey,omitempty"`
+	ClearAPIKey       bool              `json:"clearApiKey,omitempty"`
+	Model             string            `json:"model,omitempty"`
+	ReasoningLevel    string            `json:"reasoningLevel,omitempty"`
+	ReasoningLevelSet bool              `json:"reasoningLevelSet,omitempty"` // Explicitly clear when ReasoningLevel is empty.
+	ExtraArgs         []string          `json:"extraArgs,omitempty"`
+	PermissionMode    string            `json:"permissionMode,omitempty"` // "bypass" | "confirm" | "read-only"
+	Enabled           *bool             `json:"enabled,omitempty"`
+	MaxSteps          int               `json:"maxSteps,omitempty"`
+	TimeoutSec        int               `json:"timeoutSec,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	HeadersSet        bool              `json:"headersSet,omitempty"`
+	Default           bool              `json:"default,omitempty"`
 }
 
 // BotActionResult reports the result of a Bot lifecycle or interaction call.

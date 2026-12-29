@@ -51,6 +51,7 @@ type Model struct {
 	loaded        bool
 	loading       bool
 	sending       bool
+	modePending   bool
 	errText       string
 	streamingText string
 	liveToolNote  string
@@ -135,6 +136,7 @@ func (m *Model) SetBotID(botID string) {
 	m.loaded = false
 	m.loading = false
 	m.sending = false
+	m.modePending = false
 	m.streamingText = ""
 	m.liveToolNote = ""
 	m.errText = ""
@@ -293,6 +295,9 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 
 	case botActionMsg:
 		if ev.botID == "" || m.botID == "" || strings.EqualFold(ev.botID, m.botID) {
+			if ev.op == "mode" {
+				m.modePending = false
+			}
 			m.sending = false
 			if ev.err != nil {
 				m.errText = ev.err.Error()

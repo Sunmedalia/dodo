@@ -49,7 +49,9 @@ func TestInteractiveBypassAndReadOnlyModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	optsPiRO := externalbackend.InteractiveLaunchOpts{Program: piBin}
-	_ = externalbackend.ConfigureInteractiveLaunch(t.Context(), &optsPiRO, "pi", "read-only", root, "")
+	if warning := externalbackend.ConfigureInteractiveLaunch(t.Context(), &optsPiRO, "pi", "read-only", root, ""); warning == "" {
+		t.Fatal("unsupported read-only launch reported success")
+	}
 	if len(optsPiRO.ProgramArgs) != 0 {
 		t.Fatalf("expected pi read-only not to receive unsupported --sandbox flags, got %v", optsPiRO.ProgramArgs)
 	}

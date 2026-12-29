@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -296,5 +297,55 @@ func TestBotServiceWaitTimeoutPreservesTailAndProfileCRUD(t *testing.T) {
 	afterDel, err := local.BotDeleteProfile(ctx, "codex-ops")
 	if err != nil || len(afterDel.Bots) != 1 {
 		t.Fatalf("BotDeleteProfile failed: %+v err=%v", afterDel, err)
+	}
+}
+
+func TestBotPersistFailureKeepsLiveMode(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.FilePath = filepath.Join(root, "config.json")
+	if err := os.WriteFile(cfg.FilePath, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Bot.PermissionMode = "read-only"
+	cfg.Bots = []config.BotProfile{{ID: "ops", PermissionMode: "read-only"}}
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: root, Config: cfg, SkipTermPTY: true})
+	defer mgr.Close()
+	disp := NewControlDispatcher(mgr)
+	defer disp.Close()
+	local := &localAppClient{m: mgr, disp: disp}
+	for _, id := range []string{"default", "ops"} {
+		if _, err := local.BotSetMode(t.Context(), appport.BotSetModeRequest{BotID: id, PermissionMode: "bypass", Persist: true}); err == nil {
+			t.Fatalf("%s: persistence failure ignored", id)
+		}
+		snap, err := local.BotSnapshot(t.Context(), id)
+		if err != nil || snap.PermissionMode != "read-only" {
+			t.Fatalf("%s: mode=%q err=%v", id, snap.PermissionMode, err)
+		}
+	}
+}
+
+func TestBotReadOnlyUnsupportedHarnessDoesNotSpawn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX CLI fixture")
+	}
+	root := t.TempDir()
+	const name = "dodo-test-no-read-only"
+	if err := os.WriteFile(filepath.Join(root, name), []byte("#!/bin/sh\necho '  --approve'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	mgr := core.NewWorkspaceManager(core.ManagerOptions{Root: root, Config: config.Default(), SkipTermPTY: true})
+	defer mgr.Close()
+	disp := NewControlDispatcher(mgr)
+	defer disp.Close()
+	adapter := &botWorkbenchAdapter{disp: disp}
+	ws, err := adapter.ResolveBotWorkspace("active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = adapter.SpawnBotHarnessPane(t.Context(), bot.BotHarnessSpawnRequest{BotID: "ops", Harness: name, Workspace: ws, PermissionMode: "read-only"})
+	if !appport.IsCode(err, appport.CodeInvalidArgument) {
+		t.Fatalf("expected unsupported read-only mode, got %v", err)
 	}
 }
