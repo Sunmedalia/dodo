@@ -1,0 +1,3 @@
+{
+  "install": "command -v rg >/dev/null 2>&1 || { sudo DEBIAN_FRONTEND=noninteractive apt-get update -y && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ripgrep; } && go mod download && go mod verify && make build && ./dodo --version"
+}
