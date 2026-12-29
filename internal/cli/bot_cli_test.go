@@ -584,11 +584,13 @@ func TestBotCLIMultiBotListModeRestartAndIsolation(t *testing.T) {
 				Enabled:        true,
 				Configured:     true,
 				Usage: &appport.BotUsage{
-					Requests:         2,
-					InputTokens:      150,
-					OutputTokens:     40,
-					CacheReadTokens:  800,
-					CacheWriteTokens: 50,
+					Requests:            2,
+					InputTokens:         150,
+					OutputTokens:        40,
+					CacheReadTokens:     800,
+					CacheWriteTokens:    50,
+					LastInputTokens:     50,
+					LastCacheReadTokens: 450,
 				},
 			},
 			"claude-ops": {
@@ -652,7 +654,7 @@ func TestBotCLIMultiBotListModeRestartAndIsolation(t *testing.T) {
 	if code != 0 || err != nil {
 		t.Fatalf("default bot --status failed: code=%d err=%v", code, err)
 	}
-	if !strings.Contains(out.String(), "Usage:      2 req · prompt 1000 (cache 80%, read 800, write 50) · out 40") {
+	if !strings.Contains(out.String(), "Usage:      2 req · prompt 1000 (cache 80%, last 90%, read 800, write 50) · out 40") {
 		t.Fatalf("expected Usage cache hit rate in --status output:\n%s", out.String())
 	}
 

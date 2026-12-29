@@ -161,3 +161,38 @@ func TestBotClearDoesNotResurrectCachedAPIKey(t *testing.T) {
 		}
 	}
 }
+
+func TestBotUpsertProfilePromptCacheConfig(t *testing.T) {
+	c, path := profileClient(t, "")
+	cacheKey := true
+	if _, err := c.BotUpsertProfile(t.Context(), appport.BotProfileUpsertRequest{
+		ID:              "ops",
+		Name:            "Ops",
+		Driver:          "llm",
+		Kind:            "openai-chat",
+		Model:           "gpt-5.2",
+		PromptCacheTTL:  "24h",
+		MessageCacheTTL: "5m",
+		PromptCacheKey:  &cacheKey,
+	}); err != nil {
+		t.Fatalf("BotUpsertProfile valid cache config failed: %v", err)
+	}
+	cfg, err := config.LoadWithOptions(config.LoadOptions{GlobalPath: path, SkipEnvLayer: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Bots) != 1 || cfg.Bots[0].PromptCacheTTL != "24h" || cfg.Bots[0].MessageCacheTTL != "5m" ||
+		cfg.Bots[0].PromptCacheKey == nil || !*cfg.Bots[0].PromptCacheKey {
+		t.Fatalf("persisted profile missing prompt cache config: %+v", cfg.Bots)
+	}
+	if _, err := c.BotUpsertProfile(t.Context(), appport.BotProfileUpsertRequest{
+		ID: "ops", Name: "Ops", Driver: "llm", PromptCacheTTL: "2h",
+	}); !appport.IsCode(err, appport.CodeInvalidArgument) {
+		t.Fatalf("expected invalid promptCacheTTL error, got %v", err)
+	}
+	if _, err := c.BotUpsertProfile(t.Context(), appport.BotProfileUpsertRequest{
+		ID: "ops", Name: "Ops", Driver: "llm", MessageCacheTTL: "24h",
+	}); !appport.IsCode(err, appport.CodeInvalidArgument) {
+		t.Fatalf("expected invalid messageCacheTTL error, got %v", err)
+	}
+}

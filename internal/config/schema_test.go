@@ -29,6 +29,14 @@ func TestBuildAndWriteJSONSchema(t *testing.T) {
 			t.Fatalf("schema missing top-level property %q", key)
 		}
 	}
+	botProps := props["bot"].(map[string]any)["properties"].(map[string]any)
+	botsProps := props["bots"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+	for _, holder := range []map[string]any{botProps, botsProps} {
+		pkTypes := holder["promptCacheKey"].(map[string]any)["type"].([]any)
+		if len(pkTypes) != 2 || pkTypes[0] != "boolean" || pkTypes[1] != "null" {
+			t.Fatalf("expected promptCacheKey type [boolean null], got %#v", pkTypes)
+		}
+	}
 
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.jsonc")

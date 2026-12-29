@@ -51,14 +51,29 @@ func TestWorkbenchEcosystemHooksAndBotConfig(t *testing.T) {
 	kind := "anthropic"
 	model := "claude-sonnet-4-5"
 	maxSteps := 15
+	promptTTL := "1h"
+	msgTTL := "1h"
+	cacheKey := true
 	botInfo, err := svc.WorkbenchUpdateBotConfig(ctx, appport.BotConfigUpdateRequest{
-		Kind:     &kind,
-		Model:    &model,
-		MaxSteps: &maxSteps,
-		Persist:  true,
+		Kind:            &kind,
+		Model:           &model,
+		MaxSteps:        &maxSteps,
+		PromptCacheTTL:  &promptTTL,
+		MessageCacheTTL: &msgTTL,
+		PromptCacheKey:  &cacheKey,
+		Persist:         true,
 	})
-	if err != nil || botInfo.Kind != "anthropic" || botInfo.Model != "claude-sonnet-4-5" || botInfo.MaxSteps != 15 {
+	if err != nil || botInfo.Kind != "anthropic" || botInfo.Model != "claude-sonnet-4-5" || botInfo.MaxSteps != 15 ||
+		botInfo.PromptCacheTTL != "1h" || botInfo.MessageCacheTTL != "1h" || botInfo.PromptCacheKey == nil || !*botInfo.PromptCacheKey {
 		t.Fatalf("WorkbenchUpdateBotConfig = (%+v, %v)", botInfo, err)
+	}
+	badPromptTTL := "2h"
+	if _, err := svc.WorkbenchUpdateBotConfig(ctx, appport.BotConfigUpdateRequest{PromptCacheTTL: &badPromptTTL}); !appport.IsCode(err, appport.CodeInvalidArgument) {
+		t.Fatalf("expected invalid promptCacheTTL error, got %v", err)
+	}
+	badMsgTTL := "24h"
+	if _, err := svc.WorkbenchUpdateBotConfig(ctx, appport.BotConfigUpdateRequest{MessageCacheTTL: &badMsgTTL}); !appport.IsCode(err, appport.CodeInvalidArgument) {
+		t.Fatalf("expected invalid messageCacheTTL error, got %v", err)
 	}
 	botInfo, err = svc.WorkbenchSetBotAPIKey(ctx, "sk-ant-test-123")
 	if err != nil || !botInfo.HasAPIKey || botInfo.KeySource != "secret-file" {

@@ -53,6 +53,16 @@ func (f *fakeConfigAdvPort) UpdateBotConfig(_ context.Context, req appport.BotCo
 	if req.TimeoutSec != nil {
 		f.snap.Bot.TimeoutSec = *req.TimeoutSec
 	}
+	if req.PromptCacheTTL != nil {
+		f.snap.Bot.PromptCacheTTL = *req.PromptCacheTTL
+	}
+	if req.MessageCacheTTL != nil {
+		f.snap.Bot.MessageCacheTTL = *req.MessageCacheTTL
+	}
+	if req.PromptCacheKey != nil {
+		v := *req.PromptCacheKey
+		f.snap.Bot.PromptCacheKey = &v
+	}
 	return f.snap.Bot, nil
 }
 
@@ -178,5 +188,54 @@ func TestWaveD2ConfigWorkbenchHooksPathsAndKeybindings(t *testing.T) {
 	wantOps := []string{"install_ext_hook", "toggle_hook", "remove_path", "delete_keybinding"}
 	if strings.Join(gotOps, ",") != strings.Join(wantOps, ",") {
 		t.Fatalf("workbench ecosystem mutations = %v, want %v", gotOps, wantOps)
+	}
+}
+
+func TestBotSettingsCacheTTLToggle(t *testing.T) {
+	fp := &fakeConfigAdvPort{
+		fakeConfigPort: &fakeConfigPort{
+			snap: appport.ConfigSnapshot{
+				ConfigPath: "/home/u/.config/dodo/config.jsonc",
+				ThemeName:  "dark",
+				Bot: appport.BotConfigInfo{
+					Enabled:         true,
+					Kind:            "anthropic",
+					Model:           "claude-sonnet-4-5",
+					PromptCacheTTL:  "auto",
+					MessageCacheTTL: "5m",
+				},
+			},
+		},
+	}
+
+	m := config.New("pn-cfg-bot", 1, fp)
+	ad := &cfgAdapter{
+		m: m,
+		ctx: pane.Context{
+			PaneUID: "pn-cfg-bot", WorkspaceID: 1, Focused: true, Width: 112, Height: 30, Theme: theme.DarkTheme(),
+		},
+	}
+	th := runtime.NewTestHarness(ad, 112, 30)
+	ctx := context.Background()
+	th.DrainCmds(ctx)
+
+	// Section 7 (Bot): navigate to Prompt Cache TTL (row 11) and Message Cache TTL (row 12).
+	th.SendKey(tcell.KeyRune, '7', tcell.ModNone)
+	if !strings.Contains(th.ViewText(), "Prompt Cache TTL") || !strings.Contains(th.ViewText(), "Message Cache TTL") {
+		t.Fatalf("expected Bot cache TTL rows in section 7:\n%s", th.ViewText())
+	}
+	for range 11 {
+		th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	}
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.DrainCmds(ctx)
+	th.SendKey(tcell.KeyRune, 'j', tcell.ModNone)
+	th.SendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	th.DrainCmds(ctx)
+
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	if fp.snap.Bot.PromptCacheTTL != "5m" || fp.snap.Bot.MessageCacheTTL != "1h" {
+		t.Fatalf("expected PromptCacheTTL=5m and MessageCacheTTL=1h after toggling, got %+v", fp.snap.Bot)
 	}
 }

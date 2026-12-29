@@ -194,14 +194,26 @@ func runBotCLIWithEnv(args []string, env muxCLIEnv) (int, error) {
 		}
 		fmt.Fprintf(env.Stdout, "Messages:   %d\n", len(snap.Messages))
 		if snap.Usage != nil && snap.Usage.Requests > 0 {
-			fmt.Fprintf(env.Stdout, "Usage:      %d req · prompt %d (cache %.0f%%, read %d, write %d) · out %d\n",
-				snap.Usage.Requests,
-				snap.Usage.TotalPromptTokens(),
-				snap.Usage.CacheHitRatio()*100,
-				snap.Usage.CacheReadTokens,
-				snap.Usage.CacheWriteTokens,
-				snap.Usage.OutputTokens,
-			)
+			if snap.Usage.Requests > 1 && snap.Usage.LastPromptTokens() > 0 {
+				fmt.Fprintf(env.Stdout, "Usage:      %d req · prompt %d (cache %.0f%%, last %.0f%%, read %d, write %d) · out %d\n",
+					snap.Usage.Requests,
+					snap.Usage.TotalPromptTokens(),
+					snap.Usage.CacheHitRatio()*100,
+					snap.Usage.LastCacheHitRatio()*100,
+					snap.Usage.CacheReadTokens,
+					snap.Usage.CacheWriteTokens,
+					snap.Usage.OutputTokens,
+				)
+			} else {
+				fmt.Fprintf(env.Stdout, "Usage:      %d req · prompt %d (cache %.0f%%, read %d, write %d) · out %d\n",
+					snap.Usage.Requests,
+					snap.Usage.TotalPromptTokens(),
+					snap.Usage.CacheHitRatio()*100,
+					snap.Usage.CacheReadTokens,
+					snap.Usage.CacheWriteTokens,
+					snap.Usage.OutputTokens,
+				)
+			}
 		}
 		if snap.PendingConfirm != nil {
 			fmt.Fprintf(env.Stdout, "Pending:    %s (%s)\n", snap.PendingConfirm.ToolName, snap.PendingConfirm.Summary)

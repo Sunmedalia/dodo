@@ -58,19 +58,19 @@ type Session struct {
 	usage                appport.BotUsage
 	busy                 bool
 	lastError            string
-	revision        uint64
-	permissionMode  string // "" means inherit from profile.EffectivePermissionMode() (default bypass)
-	selfPaneUID     string
-	selfPaneRef     string
-	backingPaneUID  string
-	backingPaneRef  string
-	backingPrompted bool
-	backingLaunch   BotHarnessSpawnRequest
-	cancelTurn      context.CancelFunc
-	turnDone        chan struct{}
-	pendingConfirm  *appport.BotPendingConfirm
-	confirmCh       chan bool
-	closed          bool
+	revision             uint64
+	permissionMode       string // "" means inherit from profile.EffectivePermissionMode() (default bypass)
+	selfPaneUID          string
+	selfPaneRef          string
+	backingPaneUID       string
+	backingPaneRef       string
+	backingPrompted      bool
+	backingLaunch        BotHarnessSpawnRequest
+	cancelTurn           context.CancelFunc
+	turnDone             chan struct{}
+	pendingConfirm       *appport.BotPendingConfirm
+	confirmCh            chan bool
+	closed               bool
 }
 
 // NewSession creates a lightweight Dodo Operator Bot session backed by ops.

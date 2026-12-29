@@ -185,7 +185,7 @@ func (m *Model) appendBotRows(rows []settingRow, srcBadge func(string) string) [
 			id:          "bot:messageCacheTtl",
 			section:     secBot,
 			label:       "Message Cache TTL",
-			description: "Rolling history cache TTL for Anthropic Bot calls (5m | 1h)",
+			description: "Rolling history cache TTL for Anthropic Bot calls (5m | 1h; 1h requires Prompt Cache TTL = 1h/24h)",
 			value:       nonEmpty(b.MessageCacheTTL, "5m"),
 			options:     []string{"5m", "1h"},
 			kind:        rowEnum,

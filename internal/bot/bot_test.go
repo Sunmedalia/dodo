@@ -1344,3 +1344,90 @@ func TestBotHysteresisHistoryTrimming(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBotMidTurnHardCapHistoryTrimming(t *testing.T) {
+	ops := &fakeOps{}
+	prov := &scriptProvider{}
+	// 37 plain turns => 74 msgs (< maxLLMHistoryMsgs 80).
+	for i := 0; i < 37; i++ {
+		prov.handlers = append(prov.handlers, func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "ok"})
+			return llm.Usage{}, "end_turn", nil
+		})
+	}
+	// Turn 38 runs 25 tool steps (+50 msgs), crossing maxLLMHistoryHardMsgs (120) mid-turn.
+	var stepLens []int
+	for step := 0; step < 25; step++ {
+		idx := step
+		prov.handlers = append(prov.handlers, func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			stepLens = append(stepLens, len(req.Messages))
+			if len(req.Messages) == 0 || req.Messages[0].Role != llm.RoleUser {
+				t.Fatalf("step %d: expected RoleUser head, got %+v", idx, req.Messages)
+			}
+			for mIdx, m := range req.Messages {
+				if m.Role == llm.RoleTool && (mIdx == 0 || req.Messages[mIdx-1].Role != llm.RoleAssistant) {
+					t.Fatalf("step %d: orphaned RoleTool at index %d", idx, mIdx)
+				}
+			}
+			emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "tc_hard", ToolName: "dodo_list", Args: json.RawMessage(`{}`)})
+			return llm.Usage{}, "tool_use", nil
+		})
+	}
+	prov.handlers = append(prov.handlers, func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+		stepLens = append(stepLens, len(req.Messages))
+		if len(req.Messages) == 0 || req.Messages[0].Role != llm.RoleUser {
+			t.Fatalf("final step invalid head: %+v", req.Messages)
+		}
+		headLast := req.Messages[0].Parts[len(req.Messages[0].Parts)-1].Text
+		if headLast != "turn-38" {
+			t.Fatalf("expected hard-cap mid-turn trim to keep turn-38 at index 0, got %q", headLast)
+		}
+		emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "done"})
+		return llm.Usage{}, "end_turn", nil
+	})
+	// Turn 39 must re-inject <dodo_workbench_context> because mid-turn hard trim cleared lastWorkbenchContext.
+	prov.handlers = append(prov.handlers, func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+		last := req.Messages[len(req.Messages)-1]
+		if len(last.Parts) < 2 || !strings.Contains(last.Parts[0].Text, "<dodo_workbench_context>") {
+			t.Fatalf("expected Turn 39 after hard-cap trim to re-inject workbench context, got %+v", last.Parts)
+		}
+		emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "t39"})
+		return llm.Usage{}, "end_turn", nil
+	})
+
+	sess := NewSession(Options{
+		Ops: ops,
+		ConfigProvider: func() (config.BotConfig, string) {
+			cfg := testBotCfg()
+			cfg.MaxSteps = 30
+			return cfg, "sk-test"
+		},
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return prov, nil },
+	})
+	defer sess.Close()
+
+	for i := 0; i < 37; i++ {
+		if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "old"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := sess.WaitIdle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "turn-38"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Step 22 saw 119 msgs, appended 2 -> 121 > 120 -> trimmed 74 old msgs down to 47 at step 23.
+	if len(stepLens) != 26 || stepLens[22] != 119 || stepLens[23] != 47 {
+		t.Fatalf("expected hard-cap trim from 119+2 -> 47 between steps 22 and 23, got %v", stepLens)
+	}
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "turn-39"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -535,12 +535,16 @@ func (p BotProfile) EffectiveHarness() string { return p.ToBotConfig().Effective
 func (p BotProfile) EffectivePermissionMode() string {
 	return p.ToBotConfig().EffectivePermissionMode()
 }
-func (p BotProfile) EffectiveKind() string            { return p.ToBotConfig().EffectiveKind() }
-func (p BotProfile) EffectiveBaseURL() string         { return p.ToBotConfig().EffectiveBaseURL() }
-func (p BotProfile) EffectiveMaxSteps() int           { return p.ToBotConfig().EffectiveMaxSteps() }
-func (p BotProfile) EffectiveTimeoutSec() int         { return p.ToBotConfig().EffectiveTimeoutSec() }
-func (p BotProfile) EffectivePromptCacheTTL() string  { return p.ToBotConfig().EffectivePromptCacheTTL() }
-func (p BotProfile) EffectiveMessageCacheTTL() string { return p.ToBotConfig().EffectiveMessageCacheTTL() }
+func (p BotProfile) EffectiveKind() string    { return p.ToBotConfig().EffectiveKind() }
+func (p BotProfile) EffectiveBaseURL() string { return p.ToBotConfig().EffectiveBaseURL() }
+func (p BotProfile) EffectiveMaxSteps() int   { return p.ToBotConfig().EffectiveMaxSteps() }
+func (p BotProfile) EffectiveTimeoutSec() int { return p.ToBotConfig().EffectiveTimeoutSec() }
+func (p BotProfile) EffectivePromptCacheTTL() string {
+	return p.ToBotConfig().EffectivePromptCacheTTL()
+}
+func (p BotProfile) EffectiveMessageCacheTTL() string {
+	return p.ToBotConfig().EffectiveMessageCacheTTL()
+}
 
 // EffectiveName returns the display name of p.
 func (p BotProfile) EffectiveName() string {

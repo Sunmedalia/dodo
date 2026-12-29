@@ -384,7 +384,7 @@ func SettingMetadata() []SettingMeta {
 			Path:        []string{"bot", "messageCacheTTL"},
 			Category:    "bot",
 			Label:       "Bot Message Cache TTL",
-			Description: "Rolling conversation history cache TTL for Anthropic Bot LLM calls (5m | 1h)",
+			Description: "Rolling conversation history cache TTL for Anthropic Bot LLM calls (5m | 1h; 1h requires promptCacheTTL = 1h or 24h)",
 			Keywords:    []string{"bot", "cache", "message", "ttl"},
 			Type:        "string",
 			Enum:        []string{"5m", "1h"},
