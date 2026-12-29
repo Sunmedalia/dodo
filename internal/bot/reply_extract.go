@@ -308,15 +308,17 @@ func isTUIChromeLine(trimmed string) bool {
 		"press esc",
 		"bypass permissions on",
 		"accept edits on",
-		"shift+tab to cycle",
-		"shift+tab",
+		"shift+tab to ",
+		"shift+tab cycle",
+		"shift+tab mode",
 		"context left",
 		"% left",
-		"tab switch",
-		"ctrl+p",
-		"no sandbox",
+		"tab switch agent",
+		"ctrl+p commands",
+		"ctrl+p palette",
+		"no sandbox (",
+		"see /docs",
 		"enter to send",
-		"ctrl+c to",
 		"type your message",
 		"ask anything",
 		"send a message",
@@ -422,10 +424,7 @@ func stripSharedChromeEdges(before, after []string, prompt string) ([]string, []
 			continue
 		}
 		if len(bRem) == 0 {
-			if findPromptBoundaryInLines(aRem, prompt) >= 0 || len(aRem) > 0 {
-				return nil, aRem
-			}
-			continue
+			return nil, aRem
 		}
 		if idx := findAnchorEndIndex(bRem, aRem); idx >= 0 && idx < len(aRem) {
 			return bRem, aRem

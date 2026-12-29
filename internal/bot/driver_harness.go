@@ -453,6 +453,9 @@ func (s *Session) runHarnessTurn(ctx context.Context, done chan struct{}, prof c
 		}
 	}
 
+	if reply == "" && ctx.Err() == nil {
+		reply = fmt.Sprintf("No reply text captured from `%s`. Run `/terminal` to inspect the backing session.", harnessName)
+	}
 	if reply != "" {
 		s.setAssistFinalText(assistID, reply)
 	}

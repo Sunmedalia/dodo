@@ -503,11 +503,16 @@ func (m *Model) Update(msg runtime.Msg, ctx pane.Context) runtime.Cmd {
 			if ev.op == "mode" {
 				m.modePending = false
 			}
-			m.sending = false
+			turnOp := ev.op == "send" || ev.op == "cancel" || ev.op == "clear" || ev.op == "restart"
+			if turnOp {
+				m.sending = false
+			}
 			if ev.err != nil {
 				m.errText = ev.err.Error()
-				m.livePhase = ""
-				m.runStartedAt = time.Time{}
+				if !m.isBusy() {
+					m.livePhase = ""
+					m.runStartedAt = time.Time{}
+				}
 				if ctx.Notify != nil {
 					ctx.Notify("error", ev.err.Error())
 				}

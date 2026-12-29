@@ -105,17 +105,12 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		bottomY = cRect.Y
 	}
 
-	// 4. Conditional error, running status, or slash command preview/notice bar.
+	// 4. Conditional running status, error, or slash command preview/notice bar.
 	errBanner := strings.TrimSpace(m.errText)
 	if errBanner == "" {
 		errBanner = strings.TrimSpace(m.snap.LastError)
 	}
-	if errBanner != "" && bottomY-y >= 2 {
-		eRect := layout.Rect{X: bounds.X, Y: bottomY - 1, W: bounds.W, H: 1}
-		canvas.Fill(eRect, ' ', tcell.StyleDefault.Foreground(th.Error).Background(cardTintBG(th)))
-		canvas.DrawTextEllipsis(eRect.X+1, eRect.Y, max(1, eRect.W-2), "! "+errBanner, tcell.StyleDefault.Foreground(th.Error).Background(cardTintBG(th)).Bold(true))
-		bottomY--
-	} else if m.isBusy() && bottomY-y >= 2 {
+	if m.isBusy() && bottomY-y >= 2 {
 		sRect := layout.Rect{X: bounds.X, Y: bottomY - 1, W: bounds.W, H: 1}
 		bg := cardTintBG(th)
 		canvas.Fill(sRect, ' ', tcell.StyleDefault.Background(bg))
@@ -126,6 +121,11 @@ func (m *Model) View(canvas *render.Canvas, hits *render.HitMap, ctx pane.Contex
 		}
 		line := fmt.Sprintf("%s %s%s · ^C stop", m.spinnerGlyph(ctx.ASCII), phase, elapsed)
 		canvas.DrawTextEllipsis(sRect.X+1, sRect.Y, max(1, sRect.W-2), line, tcell.StyleDefault.Foreground(th.Info).Background(bg).Bold(true))
+		bottomY--
+	} else if errBanner != "" && bottomY-y >= 2 {
+		eRect := layout.Rect{X: bounds.X, Y: bottomY - 1, W: bounds.W, H: 1}
+		canvas.Fill(eRect, ' ', tcell.StyleDefault.Foreground(th.Error).Background(cardTintBG(th)))
+		canvas.DrawTextEllipsis(eRect.X+1, eRect.Y, max(1, eRect.W-2), "! "+errBanner, tcell.StyleDefault.Foreground(th.Error).Background(cardTintBG(th)).Bold(true))
 		bottomY--
 	} else if statusTxt, statusTone := m.composerStatusLine(ctx); statusTxt != "" && bottomY-y >= 2 {
 		sRect := layout.Rect{X: bounds.X, Y: bottomY - 1, W: bounds.W, H: 1}

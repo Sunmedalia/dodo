@@ -140,6 +140,7 @@ func (m *Model) sendCmd(prompt string) runtime.Cmd {
 	}
 	m.sending = true
 	m.errText = ""
+	m.snap.LastError = ""
 	m.streamingText = ""
 	m.liveToolNote = ""
 	m.livePhase = "Starting…"
@@ -184,6 +185,7 @@ func (m *Model) clearCmd() runtime.Cmd {
 	m.streamingText = ""
 	m.liveToolNote = ""
 	m.errText = ""
+	m.snap.LastError = ""
 	m.scroll = 0
 	if m.mdCache != nil {
 		m.mdCache.Clear()
@@ -206,6 +208,7 @@ func (m *Model) restartCmd() runtime.Cmd {
 	m.streamingText = ""
 	m.liveToolNote = ""
 	m.errText = ""
+	m.snap.LastError = ""
 	port := m.port
 	targetID := m.BotID()
 	return func(ctx context.Context) runtime.Msg {

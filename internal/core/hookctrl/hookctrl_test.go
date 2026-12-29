@@ -327,16 +327,18 @@ func TestProcessStopAndAfterAgentCapturesAssistantReply(t *testing.T) {
 		t.Fatalf("AfterAgent turn_end Text = %q, want Gemini reply", got)
 	}
 
-	// 3. Generic stop message ("Done" / "Waiting for input") is ignored so screen capture stays primary.
-	h3 := mkHost()
-	if _, err := Process(context.Background(), h3, Request{
-		Agent:   "claude",
-		Event:   "Stop",
-		Message: "Done",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := turnEndText(h3.events); got != "" {
-		t.Fatalf("expected generic Stop message ignored, got %q", got)
+	// 3. Generic stop messages ("Done", "Waiting for input") are ignored so screen capture stays primary.
+	for _, msg := range []string{"Done", "Waiting for input", "Ready for input"} {
+		h3 := mkHost()
+		if _, err := Process(context.Background(), h3, Request{
+			Agent:   "claude",
+			Event:   "Stop",
+			Message: msg,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := turnEndText(h3.events); got != "" {
+			t.Fatalf("expected generic Stop message %q ignored, got %q", msg, got)
+		}
 	}
 }

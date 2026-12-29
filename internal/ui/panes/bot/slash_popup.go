@@ -74,15 +74,13 @@ func (m *Model) syncSlashPopup() {
 				if sc.takesArgs {
 					ins += " "
 				}
-				lbl := sc.cmd
+				det := sc.desc
 				if sc.args != "" {
-					lbl = fmt.Sprintf("%-11s", sc.cmd)
-				} else {
-					lbl = fmt.Sprintf("%-11s", sc.cmd)
+					det = sc.args + " — " + sc.desc
 				}
 				catItems = append(catItems, botPopupItem{
-					label:     lbl,
-					detail:    sc.desc,
+					label:     fmt.Sprintf("%-11s", sc.cmd),
+					detail:    det,
 					category:  cat.key,
 					insert:    ins,
 					directRun: sc.directRun,
@@ -132,10 +130,14 @@ func (m *Model) syncSlashPopup() {
 		if sc.takesArgs {
 			ins += " "
 		}
+		det := sc.desc
+		if sc.args != "" {
+			det = sc.args + " — " + sc.desc
+		}
 		results = append(results, scored{
 			item: botPopupItem{
 				label:     fmt.Sprintf("%-11s", sc.cmd),
-				detail:    sc.desc,
+				detail:    det,
 				category:  sc.category,
 				insert:    ins,
 				directRun: sc.directRun,

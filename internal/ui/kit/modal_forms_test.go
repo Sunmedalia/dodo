@@ -323,6 +323,17 @@ func TestFormModalDropdownKeyMouseAndOptions(t *testing.T) {
 
 	// Clicking outside an open dropdown closes it.
 	fm.openDropdown(2)
+	fm.dropdownSel = 0
+	// Mouse wheel down/up steps dropdown selection instead of scrolling form body.
+	fm.HandleMouse(tcell.NewEventMouse(0, 0, tcell.WheelDown, tcell.ModNone), hm)
+	if fm.dropdownSel != 1 || fm.scrollY != 0 {
+		t.Fatalf("expected wheel down to advance dropdownSel to 1 without scrolling form, sel=%d scrollY=%d", fm.dropdownSel, fm.scrollY)
+	}
+	fm.HandleMouse(tcell.NewEventMouse(0, 0, tcell.WheelUp, tcell.ModNone), hm)
+	if fm.dropdownSel != 0 {
+		t.Fatalf("expected wheel up to move dropdownSel back to 0, got %d", fm.dropdownSel)
+	}
+
 	surf3 := render.NewBufferSurface(80, 28)
 	hm3 := render.NewHitMap()
 	fm.Render(render.NewCanvas(surf3), hm3, theme.DarkTheme())

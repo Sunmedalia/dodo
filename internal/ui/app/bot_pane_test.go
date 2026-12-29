@@ -566,4 +566,22 @@ func TestBotFormDropdownHookedOnlyAndSidebarBusySpinner(t *testing.T) {
 	if !strings.Contains(h.ViewText(), m.spinnerGlyph()) && !strings.Contains(h.ViewText(), "Claude Helper") {
 		t.Fatalf("expected Bots sidebar busy row rendered:\n%s", h.ViewText())
 	}
+
+	// 4. handleBotEvent updates Busy in-place on phase:/streaming without issuing a BotList RPC, and clears synchronously on bot.done.
+	m.bots[1].Busy = false
+	if cmd := m.handleBotEvent(appport.EventEnvelope{Type: "bot.updated", BotID: "claude-bot", Detail: "phase:running", Text: "Running claude…"}); cmd != nil {
+		t.Fatalf("expected phase:* bot.updated not to schedule BotList RPC when bot is known, got %v", cmd)
+	}
+	if !m.bots[1].Busy {
+		t.Fatal("expected phase:* bot.updated to mark claude-bot Busy in place")
+	}
+	if cmd := m.handleBotEvent(appport.EventEnvelope{Type: "bot.updated", BotID: "claude-bot", Detail: "streaming"}); cmd != nil {
+		t.Fatalf("expected streaming bot.updated not to schedule BotList RPC when bot is known, got %v", cmd)
+	}
+	if cmd := m.handleBotEvent(appport.EventEnvelope{Type: "bot.done", BotID: "claude-bot"}); cmd == nil {
+		t.Fatal("expected bot.done to still schedule authoritative BotList refresh")
+	}
+	if m.bots[1].Busy {
+		t.Fatal("expected bot.done to clear Busy synchronously")
+	}
 }

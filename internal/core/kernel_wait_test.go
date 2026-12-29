@@ -33,9 +33,14 @@ func TestKernelWaitPaneRequireOutputScreenBusyAndHookReply(t *testing.T) {
 		sess.Close()
 	}()
 	termRef := mgr.PaneRefByID(termPane.ID)
+	feedSafe := func(b []byte) {
+		termPane.ActiveTerminal().VTMu.Lock()
+		sess.Feed(b)
+		termPane.ActiveTerminal().VTMu.Unlock()
+	}
 
 	// 1. Seed initial prompt (no busy indicator) and check RequireOutput blocks StableMs when FeedSeq == PreFeedSeq.
-	sess.Feed([]byte("Ready\r\n> explain repo\r\n"))
+	feedSafe([]byte("Ready\r\n> explain repo\r\n"))
 	cap0, err := mgr.Kernel().CapturePane(KernelCaptureRequest{Target: termRef, ScrollbackLines: 200, JoinWrapped: true})
 	if err != nil {
 		t.Fatalf("CapturePane: %v", err)
@@ -82,7 +87,7 @@ func TestKernelWaitPaneRequireOutputScreenBusyAndHookReply(t *testing.T) {
 
 	time.Sleep(40 * time.Millisecond)
 	// First feed keeps "esc to interrupt" -> must wait rather than treating spinner screen as idle.
-	sess.Feed([]byte("Working...\r\nesc to interrupt\r\n"))
+	feedSafe([]byte("Working...\r\nesc to interrupt\r\n"))
 	time.Sleep(100 * time.Millisecond)
 	select {
 	case <-doneCh:

@@ -401,8 +401,13 @@ func TestBotHarnessRealKernelWaitPaneStreamEndToEnd(t *testing.T) {
 		termPane.ActiveTerminal().Session = nil
 		sess.Close()
 	}()
+	feedSafe := func(b []byte) {
+		termPane.ActiveTerminal().VTMu.Lock()
+		sess.Feed(b)
+		termPane.ActiveTerminal().VTMu.Unlock()
+	}
 	// Seed Codex-style ready TUI banner + bracketed paste mode.
-	sess.Feed([]byte("\x1b[?2004h╭──────────────────╮\r\n│ ›                │\r\n╰──────────────────╯\r\n  95% context left\r\n"))
+	feedSafe([]byte("\x1b[?2004h╭──────────────────╮\r\n│ ›                │\r\n╰──────────────────╯\r\n  95% context left\r\n"))
 
 	disp := NewControlDispatcher(mgr)
 	defer disp.Close()
@@ -482,9 +487,9 @@ func TestBotHarnessRealKernelWaitPaneStreamEndToEnd(t *testing.T) {
 	}
 	waitPromptWrite("summarize repo")
 	// Emit intermediate screen with busy indicator ("esc to interrupt"), then final markdown reply + chrome.
-	sess.Feed([]byte("\r\n› summarize repo\r\nWorking...  esc to interrupt\r\n"))
+	feedSafe([]byte("\r\n› summarize repo\r\nWorking...  esc to interrupt\r\n"))
 	time.Sleep(180 * time.Millisecond)
-	sess.Feed([]byte("\r\n• ## Repo Summary\r\n\r\nKernel and mux are healthy.\r\n╭──────────────────╮\r\n│ ›                │\r\n╰──────────────────╯\r\n  90% context left\r\n"))
+	feedSafe([]byte("\r\n• ## Repo Summary\r\n\r\nKernel and mux are healthy.\r\n╭──────────────────╮\r\n│ ›                │\r\n╰──────────────────╯\r\n  90% context left\r\n"))
 
 	if err := bs.WaitIdle(ctx); err != nil {
 		t.Fatalf("Turn 1 WaitIdle: %v", err)
@@ -510,7 +515,7 @@ func TestBotHarnessRealKernelWaitPaneStreamEndToEnd(t *testing.T) {
 		t.Fatalf("Turn 2 Send: %v", err)
 	}
 	waitPromptWrite("check hook stop")
-	sess.Feed([]byte("\r\n› check hook stop\r\nThinking...  esc to interrupt\r\n"))
+	feedSafe([]byte("\r\n› check hook stop\r\nThinking...  esc to interrupt\r\n"))
 	time.Sleep(80 * time.Millisecond)
 	if _, err := disp.k.ProcessExternalHook(ctx, hookctrl.Request{
 		Target: termRef,

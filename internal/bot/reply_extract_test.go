@@ -125,3 +125,13 @@ func TestExtractLiveActivity(t *testing.T) {
 		t.Fatalf("unexpected live activity: %q", got)
 	}
 }
+
+func TestExtractHarnessReplyPreservesProseMentioningShortcuts(t *testing.T) {
+	before := "›\n"
+	after := "› summarize shortcuts\n\nUse Ctrl+P to open files.\nPress Shift+Tab to dedent.\nPress Ctrl+C to copy in the editor.\n\n╭──────────────────────╮\n│ ›                    │\n╰──────────────────────╯\n  tab switch agent   ctrl+p commands\n"
+	got := ExtractHarnessReply(before, after, "summarize shortcuts")
+	want := "Use Ctrl+P to open files.\nPress Shift+Tab to dedent.\nPress Ctrl+C to copy in the editor."
+	if got != want {
+		t.Fatalf("ExtractHarnessReply stripped legitimate prose:\ngot:\n%q\nwant:\n%q", got, want)
+	}
+}

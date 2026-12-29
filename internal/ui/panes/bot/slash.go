@@ -115,11 +115,20 @@ func (m *Model) executeSlashCommand(raw string, ctx pane.Context) runtime.Cmd {
 		return nil
 
 	case "/mode":
-		targetMode := arg
-		if targetMode == "" {
-			targetMode = nextPermissionMode(m.effectivePermissionMode())
+		if arg == "" {
+			return m.setModeCmd(nextPermissionMode(m.effectivePermissionMode()), true)
 		}
-		return m.setModeCmd(targetMode, true)
+		switch strings.ToLower(strings.TrimSpace(arg)) {
+		case modeBypass:
+			return m.setModeCmd(modeBypass, true)
+		case modeConfirm:
+			return m.setModeCmd(modeConfirm, true)
+		case modeReadOnly, "ro":
+			return m.setModeCmd(modeReadOnly, true)
+		default:
+			m.setNotice(kit.ToneWarning, "Usage: /mode [bypass|confirm|read-only]")
+			return nil
+		}
 
 	case "/bot":
 		if arg == "" {

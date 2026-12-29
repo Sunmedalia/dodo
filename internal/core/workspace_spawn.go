@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"dodo/internal/core/events"
@@ -253,6 +254,12 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		Dir:         dir,
 	}
 	tab.SetScope(ws.ID, wsTabID, p.ID)
+	var cleanupOnce sync.Once
+	runCleanup := func() {
+		if spawnOpts.cleanupProgram != nil {
+			cleanupOnce.Do(spawnOpts.cleanupProgram)
+		}
+	}
 	if !m.skipTermPTY {
 		env := m.paneMuxEnvForLocked(ws, p.tab, p)
 		if len(spawnOpts.ExtraEnv) > 0 {
@@ -393,9 +400,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				})
 			},
 			OnExited: func(info terminal.ExitInfo) {
-				if spawnOpts.cleanupProgram != nil {
-					spawnOpts.cleanupProgram()
-				}
+				runCleanup()
 				var closeFloating *Pane
 				var closeLastApp bool
 				// Wait until tab.Session is populated so fast-exiting commands
@@ -456,16 +461,21 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				ok := live()
 				m.mu.RUnlock()
 				if !ok || ctx.Err() != nil {
+					runCleanup()
 					return
 				}
 				timer := time.AfterFunc(150*time.Millisecond, m.emitChange)
 				sess, err := m.startTerminalWithOptions(ctx, opts)
 				timer.Stop()
+				if err != nil {
+					runCleanup()
+				}
 				m.mu.Lock()
 				if !live() {
 					discarded = true
 					m.mu.Unlock()
 					close(sessionReady)
+					runCleanup()
 					if sess != nil {
 						sess.Close()
 					}
@@ -500,6 +510,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 				_ = sess.SendInput(spawnOpts.Cmd, terminal.InputOptions{Submit: true})
 			}
 		} else {
+			runCleanup()
 			close(sessionReady)
 			tab.SetExited(0, err)
 		}
@@ -510,6 +521,7 @@ func (m *WorkspaceManager) spawnTerminalTabWithOptsLocked(ws *Workspace, p *Pane
 		}
 		return tab
 	}
+	runCleanup()
 	p.Terms = append(p.Terms, tab)
 	p.ActiveTab = len(p.Terms) - 1
 	return tab

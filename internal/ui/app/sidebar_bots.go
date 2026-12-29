@@ -169,8 +169,19 @@ func (m *WorkbenchModel) handleBotEvent(ev appport.EventEnvelope) runtime.Cmd {
 		botID = m.effectiveDefaultBotID()
 	}
 
+	setBotBusy := func(id string, busy bool) bool {
+		for i := range m.bots {
+			if strings.EqualFold(m.bots[i].ID, id) {
+				m.bots[i].Busy = busy
+				return true
+			}
+		}
+		return false
+	}
+
 	switch ev.Type {
 	case "bot.done":
+		setBotBusy(botID, false)
 		if !m.isFocusedBotPane(botID) {
 			if m.botUnread == nil {
 				m.botUnread = make(map[string]int)
@@ -181,6 +192,7 @@ func (m *WorkbenchModel) handleBotEvent(ev appport.EventEnvelope) runtime.Cmd {
 			cmds = append(cmds, lc)
 		}
 	case "bot.error":
+		setBotBusy(botID, false)
 		if strings.TrimSpace(ev.Text) != "" {
 			cmds = append(cmds, m.pushToast(kit.ToastError, "Bot", strings.TrimSpace(ev.Text)))
 		}
@@ -199,6 +211,17 @@ func (m *WorkbenchModel) handleBotEvent(ev appport.EventEnvelope) runtime.Cmd {
 			cmds = append(cmds, lc)
 		}
 	case "bot.updated":
+		if strings.HasPrefix(ev.Detail, "phase:") || ev.Detail == "streaming" {
+			if !setBotBusy(botID, true) {
+				if lc := m.loadBotListCmd(); lc != nil {
+					cmds = append(cmds, lc)
+				}
+			}
+			break
+		}
+		if ev.Detail == "started" {
+			setBotBusy(botID, true)
+		}
 		if lc := m.loadBotListCmd(); lc != nil {
 			cmds = append(cmds, lc)
 		}

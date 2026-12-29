@@ -467,7 +467,7 @@ func extractHookAssistantReply(req Request) string {
 
 func isGenericHookStopMessage(msg string) bool {
 	switch strings.ToLower(strings.TrimSpace(msg)) {
-	case "", "done", "completed", "turn_complete", "turn-complete", "no_tool_call", "end_turn", "stop", "turn aborted", "turn completed", "waiting for approval":
+	case "", "done", "completed", "turn_complete", "turn-complete", "no_tool_call", "end_turn", "stop", "turn aborted", "turn completed", "waiting for approval", "waiting for input", "ready for input":
 		return true
 	}
 	return false

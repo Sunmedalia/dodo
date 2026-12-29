@@ -98,10 +98,22 @@ func (fm *FormModal) HandleMouse(ev *tcell.EventMouse, hm *render.HitMap) FormRe
 		return FormResult{Handled: true}
 	}
 	if btns&tcell.WheelUp != 0 {
+		if fm.dropdownOpen && fm.dropdownFieldIdx >= 0 && fm.dropdownFieldIdx < len(fm.Fields) {
+			if n := len(fm.Fields[fm.dropdownFieldIdx].Options); n > 0 {
+				fm.dropdownSel = max(0, fm.dropdownSel-1)
+				return FormResult{Handled: true}
+			}
+		}
 		fm.scrollY = max(0, fm.scrollY-2)
 		return FormResult{Handled: true}
 	}
 	if btns&tcell.WheelDown != 0 {
+		if fm.dropdownOpen && fm.dropdownFieldIdx >= 0 && fm.dropdownFieldIdx < len(fm.Fields) {
+			if n := len(fm.Fields[fm.dropdownFieldIdx].Options); n > 0 {
+				fm.dropdownSel = min(n-1, fm.dropdownSel+1)
+				return FormResult{Handled: true}
+			}
+		}
 		fm.scrollY = min(fm.maxScroll, fm.scrollY+2)
 		return FormResult{Handled: true}
 	}

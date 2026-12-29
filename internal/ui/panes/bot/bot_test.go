@@ -584,4 +584,43 @@ func TestPaneBotRuntimeStatusSpinnerPhaseAndElapsed(t *testing.T) {
 	if indDone := m.StatusIndicator(); indDone.Tone != "success" {
 		t.Fatalf("expected StatusIndicator tone=success after done, got %+v", indDone)
 	}
+
+	// Regression checks:
+	// 1. /mode typo is rejected client-side without silently coercing to confirm.
+	port.mu.Lock()
+	modeCountBefore := len(port.modes)
+	port.mu.Unlock()
+	if cmd := m.handleSubmit("/mode read-onyl", ctx); cmd != nil {
+		t.Fatalf("expected invalid /mode arg rejected locally, got non-nil cmd")
+	}
+	if !strings.Contains(m.noticeText, "Usage: /mode") {
+		t.Fatalf("expected /mode usage warning, got %q", m.noticeText)
+	}
+	port.mu.Lock()
+	if len(port.modes) != modeCountBefore {
+		t.Fatalf("expected invalid /mode not to call BotSetMode, calls went from %d to %d", modeCountBefore, len(port.modes))
+	}
+	port.mu.Unlock()
+
+	// 2. Stale snap.LastError is cleared on sendCmd, inflight bind error preserves m.sending/livePhase, and busy status bar stays visible.
+	m.snap.LastError = "old error from previous turn"
+	sendCmd := m.sendCmd("new turn")
+	if sendCmd == nil {
+		t.Fatal("expected non-nil sendCmd")
+	}
+	m.runStartedAt = start
+	if m.snap.LastError != "" {
+		t.Fatalf("expected sendCmd to clear stale snap.LastError, got %q", m.snap.LastError)
+	}
+	m.Update(botActionMsg{op: "bind", botID: "codex-bot", err: context.Canceled}, ctx)
+	if !m.sending || m.livePhase == "" {
+		t.Fatalf("expected unrelated bind action not to clear active sending=%v phase=%q", m.sending, m.livePhase)
+	}
+	m.errText = ""
+	runBatchCmd(m, sendCmd, ctx)
+	surfBusy := render.NewBufferSurface(84, 24)
+	m.View(render.NewCanvas(surfBusy), render.NewHitMap(), ctx)
+	if !strings.Contains(surfBusy.String(), "^C stop") {
+		t.Fatalf("expected running strip shown when busy:\n%s", surfBusy.String())
+	}
 }

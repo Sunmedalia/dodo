@@ -1102,4 +1102,32 @@ func TestBotHarnessDriverStreamCallbackHookReplyAndStartupFail(t *testing.T) {
 	if !strings.Contains(failSnap.LastError, "backing harness exited") || len(opsFail.sendKeyReqs) != 0 {
 		t.Fatalf("expected startup exit error before sending prompt, lastErr=%q len(sendKeys)=%d", failSnap.LastError, len(opsFail.sendKeyReqs))
 	}
+
+	// 3. Verify empty extracted output produces explicit /terminal guidance instead of blank message.
+	opsEmpty := &fakeOps{
+		captureTexts: []string{"› \n", "› \n"},
+		waitStreamFn: func(req WaitPaneRequest, _ func(string) bool) (WaitPaneResult, error) {
+			if req.ExternalAgentReady {
+				return WaitPaneResult{Matched: true, Reason: "external_agent_ready"}, nil
+			}
+			return WaitPaneResult{Matched: true, State: "completed", Reason: "idle", TailText: "› \n"}, nil
+		},
+	}
+	sEmpty := NewSession(Options{
+		Ops: opsEmpty,
+		ProfileProvider: func() (config.BotProfile, string) {
+			return config.BotProfile{ID: "empty-bot", Driver: config.BotDriverHarness, Harness: "codex", PermissionMode: config.BotPermBypass}, ""
+		},
+	})
+	defer sEmpty.Close()
+	if _, err := sEmpty.Send(t.Context(), appport.BotSendRequest{Prompt: "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sEmpty.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	emptySnap := sEmpty.Snapshot()
+	if len(emptySnap.Messages) != 2 || !strings.Contains(emptySnap.Messages[1].Text, "No reply text captured") || !strings.Contains(emptySnap.Messages[1].Text, "/terminal") {
+		t.Fatalf("expected non-empty fallback guidance on blank harness output, got %+v", emptySnap.Messages)
+	}
 }
