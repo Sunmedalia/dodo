@@ -27,9 +27,13 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 	if snap, err := s.ops.ListWorkspaces(ctx); err == nil {
 		wsSnap = &snap
 	}
+	if ctx.Err() != nil {
+		finalErr = ctx.Err()
+		return
+	}
 	selfUID, selfRef := s.selfPane()
 	readOnly := turnMode == config.BotPermReadOnly
-	sysPrompt := buildSystemPrompt(promptContext{
+	pctx := promptContext{
 		BotID:           prof.ID,
 		BotName:         prof.Name,
 		PermissionMode:  turnMode,
@@ -37,9 +41,28 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 		SelfPaneRef:     selfRef,
 		ActiveWorkspace: req.Workspace,
 		Snapshot:        wsSnap,
-	})
+	}
+	sysPrompt := buildSystemPrompt(pctx)
+	workbenchCtx := buildWorkbenchContext(pctx)
 	toolSpecs := s.toolSpecs(readOnly)
 	maxSteps := cfg.EffectiveMaxSteps()
+
+	s.mu.Lock()
+	if s.sessionAffinity == "" {
+		s.sessionAffinity = newBotSessionAffinity(s.botID)
+	}
+	affinity := s.sessionAffinity
+	if workbenchCtx != "" && workbenchCtx != s.lastWorkbenchContext {
+		if n := len(s.llmHistory); n > 0 && s.llmHistory[n-1].Role == llm.RoleUser {
+			existing := s.llmHistory[n-1].Parts
+			parts := make([]llm.ContentPart, 0, len(existing)+1)
+			parts = append(parts, llm.ContentPart{Type: "text", Text: workbenchCtx})
+			parts = append(parts, existing...)
+			s.llmHistory[n-1].Parts = parts
+			s.lastWorkbenchContext = workbenchCtx
+		}
+	}
+	s.mu.Unlock()
 
 	for step := 0; step < maxSteps; step++ {
 		if ctx.Err() != nil {
@@ -65,13 +88,16 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 		var calls []pendingCall
 
 		streamReq := llm.StreamRequest{
-			Model:          strings.TrimSpace(cfg.Model),
-			SystemSections: []llm.SystemSection{{Text: sysPrompt, CachePoint: true}},
-			Messages:       histCopy,
-			Tools:          toolSpecs,
+			Model:           strings.TrimSpace(cfg.Model),
+			SystemSections:  []llm.SystemSection{{Text: sysPrompt, CachePoint: true}},
+			Messages:        histCopy,
+			Tools:           toolSpecs,
+			SessionAffinity: affinity,
+			CacheTTL:        cfg.PromptCacheTTL,
+			MessageCacheTTL: cfg.MessageCacheTTL,
 		}
 		streamStarted := false
-		_, _, err := provider.Stream(ctx, streamReq, func(ev llm.StreamEvent) {
+		stepUsage, _, err := provider.Stream(ctx, streamReq, func(ev llm.StreamEvent) {
 			switch ev.Kind {
 			case llm.EventTextDelta:
 				if ev.Text == "" {
@@ -104,6 +130,9 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 				})
 			}
 		})
+		s.mu.Lock()
+		s.recordUsageLocked(stepUsage)
+		s.mu.Unlock()
 		if err != nil {
 			finalErr = err
 			return
@@ -129,7 +158,7 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 			if len(assistParts) > 0 {
 				s.mu.Lock()
 				s.llmHistory = append(s.llmHistory, llm.Message{Role: llm.RoleAssistant, Parts: assistParts})
-				s.trimHistoryLocked()
+				s.trimHistoryLocked(maxLLMHistoryHardMsgs, targetLLMHistoryMsgs)
 				s.mu.Unlock()
 			}
 			return
@@ -169,7 +198,7 @@ func (s *Session) runTurn(ctx context.Context, done chan struct{}, provider llm.
 			llm.Message{Role: llm.RoleAssistant, Parts: assistParts},
 			llm.Message{Role: llm.RoleTool, Parts: resultParts},
 		)
-		s.trimHistoryLocked()
+		s.trimHistoryLocked(maxLLMHistoryHardMsgs, targetLLMHistoryMsgs)
 		s.mu.Unlock()
 		if finalErr != nil {
 			return
@@ -356,9 +385,28 @@ func (s *Session) trimMessagesLocked() {
 	}
 }
 
-func (s *Session) trimHistoryLocked() {
-	if len(s.llmHistory) <= maxLLMHistoryMsgs {
+func (s *Session) recordUsageLocked(u llm.Usage) {
+	if u.TotalPromptTokens() <= 0 && u.OutputTokens <= 0 && u.ReasoningTokens <= 0 {
 		return
+	}
+	s.usage.Requests++
+	s.usage.InputTokens += u.InputTokens
+	s.usage.OutputTokens += u.OutputTokens
+	s.usage.CacheReadTokens += u.CacheReadTokens
+	s.usage.CacheWriteTokens += u.CacheWriteTokens
+	s.usage.ReasoningTokens += u.ReasoningTokens
+	s.usage.LastInputTokens = u.InputTokens
+	s.usage.LastCacheReadTokens = u.CacheReadTokens
+	s.usage.LastCacheWriteTokens = u.CacheWriteTokens
+	s.revision++
+}
+
+func (s *Session) trimHistoryLocked(highWatermark, target int) {
+	if highWatermark <= 0 || len(s.llmHistory) <= highWatermark {
+		return
+	}
+	if target <= 0 || target > highWatermark {
+		target = highWatermark
 	}
 	lastUser := -1
 	for i := len(s.llmHistory) - 1; i >= 0; i-- {
@@ -370,11 +418,12 @@ func (s *Session) trimHistoryLocked() {
 	if lastUser <= 0 {
 		return // Never slice inside the active turn's tool_use/tool_result pairs.
 	}
-	cut := min(len(s.llmHistory)-maxLLMHistoryMsgs, lastUser)
+	cut := min(len(s.llmHistory)-target, lastUser)
 	for cut < lastUser && s.llmHistory[cut].Role != llm.RoleUser {
 		cut++
 	}
 	if cut > 0 && cut <= lastUser && s.llmHistory[cut].Role == llm.RoleUser {
 		s.llmHistory = append([]llm.Message(nil), s.llmHistory[cut:]...)
+		s.lastWorkbenchContext = ""
 	}
 }

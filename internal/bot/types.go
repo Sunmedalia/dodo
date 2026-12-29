@@ -259,6 +259,9 @@ func defaultProviderFactory(cfg config.BotConfig, apiKey string) (llm.Provider, 
 		AllowInsecureHTTP: cfg.AllowInsecureHTTP,
 		TimeoutSec:        cfg.EffectiveTimeoutSec(),
 		DefaultModel:      cfg.Model,
+		PromptCacheTTL:    cfg.PromptCacheTTL,
+		MessageCacheTTL:   cfg.MessageCacheTTL,
+		PromptCacheKey:    cfg.PromptCacheKey,
 		ExpandedSecrets:   expandedSecrets,
 	}
 	return llm.NewProvider("dodo-bot", pCfg, apiKey, "")

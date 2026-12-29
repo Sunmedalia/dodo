@@ -191,6 +191,22 @@ func (m *Model) renderTopBar(c *render.Canvas, rect layout.Rect, th theme.Theme,
 			rx = rx - 1 - bw
 		}
 	}
+	if !strings.EqualFold(m.snap.Driver, "harness") && m.snap.Usage != nil && m.snap.Usage.TotalPromptTokens() > 0 {
+		pct := int(m.snap.Usage.CacheHitRatio()*100 + 0.5)
+		cacheLbl := fmt.Sprintf("CACHE %d%%", pct)
+		cacheTone := kit.ToneNeutral
+		switch {
+		case pct >= 60:
+			cacheTone = kit.ToneSuccess
+		case pct >= 25:
+			cacheTone = kit.ToneWarning
+		}
+		bw := kit.MeasureBadge(cacheLbl)
+		if rx-1-bw > lx+12 {
+			kit.DrawBadge(c, rx-1-bw, rect.Y, bw, cacheLbl, cacheTone, th)
+			rx = rx - 1 - bw
+		}
+	}
 
 	// Left-aligned animated status glyph + title + concise subtitle.
 	ind := m.StatusIndicator()

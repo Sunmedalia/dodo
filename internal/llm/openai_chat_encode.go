@@ -243,20 +243,28 @@ func encodeOpenAIChatMessagesWithOptions(sections []SystemSection, msgs []Messag
 }
 
 func encodeOpenAIChatTools(tools []ToolSpec) []map[string]any {
+	return encodeOpenAIChatToolsWithOptions(tools, false)
+}
+
+func encodeOpenAIChatToolsWithOptions(tools []ToolSpec, enableOpenRouterCacheControl bool) []map[string]any {
 	out := make([]map[string]any, 0, len(tools))
-	for _, t := range tools {
+	for i, t := range tools {
 		schema := t.InputSchema
 		if len(bytes.TrimSpace(schema)) == 0 {
 			schema = json.RawMessage(`{"type":"object","properties":{}}`)
 		}
-		out = append(out, map[string]any{
+		entry := map[string]any{
 			"type": "function",
 			"function": map[string]any{
 				"name":        t.Name,
 				"description": t.Description,
 				"parameters":  json.RawMessage(schema),
 			},
-		})
+		}
+		if enableOpenRouterCacheControl && i == len(tools)-1 {
+			entry["cache_control"] = map[string]string{"type": "ephemeral"}
+		}
+		out = append(out, entry)
 	}
 	return out
 }

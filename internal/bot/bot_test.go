@@ -1131,3 +1131,303 @@ func TestBotHarnessDriverStreamCallbackHookReplyAndStartupFail(t *testing.T) {
 		t.Fatalf("expected non-empty fallback guidance on blank harness output, got %+v", emptySnap.Messages)
 	}
 }
+
+type dynamicWorkbenchOps struct {
+	*fakeOps
+	mu    sync.Mutex
+	snaps []appport.WorkspaceSnapshot
+	idx   int
+}
+
+func (d *dynamicWorkbenchOps) ListWorkspaces(context.Context) (appport.WorkspaceSnapshot, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.snaps) == 0 {
+		return d.fakeOps.ListWorkspaces(context.Background())
+	}
+	i := d.idx
+	if i >= len(d.snaps) {
+		i = len(d.snaps) - 1
+	}
+	d.idx++
+	return d.snaps[i], nil
+}
+
+func TestBotPromptCachePrefixStabilityAndWorkbenchContext(t *testing.T) {
+	snap1 := appport.WorkspaceSnapshot{
+		ActiveWorkspaceID: 1,
+		Workspaces:        []appport.WorkspaceInfo{{ID: 1, Ref: "w1", Title: "main", Root: "/repo", Branch: "main", Active: true}},
+		Panes:             []appport.PaneInfo{{WorkspaceID: 1, PaneID: 1, Ref: "w1:t1:p1", UID: "pn_1", Kind: "terminal", Title: "zsh", Focused: true, State: "idle"}},
+	}
+	snap2 := appport.WorkspaceSnapshot{
+		ActiveWorkspaceID: 1,
+		Workspaces:        []appport.WorkspaceInfo{{ID: 1, Ref: "w1", Title: "main", Root: "/repo", Branch: "main", Active: true}},
+		Panes: []appport.PaneInfo{
+			{WorkspaceID: 1, PaneID: 1, Ref: "w1:t1:p1", UID: "pn_1", Kind: "terminal", Title: "zsh", Focused: false, State: "running"},
+			{WorkspaceID: 1, PaneID: 2, Ref: "w1:t1:p2", UID: "pn_2", Kind: "terminal", Title: "codex", Focused: true, State: "idle", ExternalAgent: "codex", ExternalState: "idle"},
+		},
+	}
+	ops := &dynamicWorkbenchOps{
+		fakeOps: &fakeOps{},
+		snaps:   []appport.WorkspaceSnapshot{snap1, snap2, snap2, snap2},
+	}
+	prov := &scriptProvider{
+		handlers: []func(context.Context, llm.StreamRequest, func(llm.StreamEvent)) (llm.Usage, string, error){
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "turn 1"})
+				return llm.Usage{InputTokens: 200, CacheWriteTokens: 800, OutputTokens: 20}, "end_turn", nil
+			},
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "turn 2"})
+				return llm.Usage{InputTokens: 50, CacheReadTokens: 900, CacheWriteTokens: 100, OutputTokens: 30}, "end_turn", nil
+			},
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "turn 3"})
+				return llm.Usage{InputTokens: 20, CacheReadTokens: 1050, OutputTokens: 10}, "end_turn", nil
+			},
+			func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+				emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "turn 4"})
+				return llm.Usage{InputTokens: 100, CacheReadTokens: 800, OutputTokens: 15}, "end_turn", nil
+			},
+		},
+	}
+	sess := NewSession(Options{
+		Ops: ops,
+		ConfigProvider: func() (config.BotConfig, string) {
+			cfg := testBotCfg()
+			cfg.PromptCacheTTL = "1h"
+			cfg.MessageCacheTTL = "1h"
+			return cfg, "sk-test"
+		},
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return prov, nil },
+	})
+	defer sess.Close()
+
+	for _, prompt := range []string{"first", "second", "third"} {
+		if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: prompt}); err != nil {
+			t.Fatal(err)
+		}
+		if err := sess.WaitIdle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prov.mu.Lock()
+	reqs := append([]llm.StreamRequest(nil), prov.reqs...)
+	prov.mu.Unlock()
+	if len(reqs) != 3 {
+		t.Fatalf("expected 3 requests, got %d", len(reqs))
+	}
+	if reqs[0].SystemSections[0].Text != reqs[1].SystemSections[0].Text || reqs[1].SystemSections[0].Text != reqs[2].SystemSections[0].Text {
+		t.Fatalf("system prompt mutated across workbench changes:\nreq0=%s\nreq1=%s", reqs[0].SystemSections[0].Text, reqs[1].SystemSections[0].Text)
+	}
+	if strings.Contains(reqs[0].SystemSections[0].Text, "dodo_workbench_context") || strings.Contains(reqs[0].SystemSections[0].Text, "state=idle") {
+		t.Fatalf("dynamic workbench context leaked into system prompt:\n%s", reqs[0].SystemSections[0].Text)
+	}
+	if reqs[0].SessionAffinity == "" || reqs[0].SessionAffinity != reqs[1].SessionAffinity || reqs[1].SessionAffinity != reqs[2].SessionAffinity {
+		t.Fatalf("expected stable non-empty SessionAffinity across turns: %q / %q / %q", reqs[0].SessionAffinity, reqs[1].SessionAffinity, reqs[2].SessionAffinity)
+	}
+	if reqs[0].CacheTTL != "1h" || reqs[0].MessageCacheTTL != "1h" {
+		t.Fatalf("expected cache TTLs forwarded, got CacheTTL=%q MessageCacheTTL=%q", reqs[0].CacheTTL, reqs[0].MessageCacheTTL)
+	}
+
+	// Turn 1 user message carried snap1 and remained unchanged in Turn 2.
+	if len(reqs[0].Messages[0].Parts) != 2 || !strings.Contains(reqs[0].Messages[0].Parts[0].Text, "<dodo_workbench_context>") || !strings.Contains(reqs[0].Messages[0].Parts[0].Text, "state=idle") {
+		t.Fatalf("Turn 1 user message missing snap1 workbench context: %+v", reqs[0].Messages[0].Parts)
+	}
+	if reqs[1].Messages[0].Parts[0].Text != reqs[0].Messages[0].Parts[0].Text {
+		t.Fatal("Turn 1 user message mutated on Turn 2")
+	}
+	// Turn 2 user message carried updated snap2; Turn 3 with unchanged snap2 omitted duplicate context.
+	if len(reqs[1].Messages[2].Parts) != 2 || !strings.Contains(reqs[1].Messages[2].Parts[0].Text, "state=running") || !strings.Contains(reqs[1].Messages[2].Parts[0].Text, "w1:t1:p2") {
+		t.Fatalf("Turn 2 user message missing updated snap2 context: %+v", reqs[1].Messages[2].Parts)
+	}
+	if len(reqs[2].Messages[4].Parts) != 1 || reqs[2].Messages[4].Parts[0].Text != "third" {
+		t.Fatalf("expected Turn 3 unchanged workbench context deduplicated, got %+v", reqs[2].Messages[4].Parts)
+	}
+
+	snap := sess.Snapshot()
+	if snap.Usage == nil || snap.Usage.Requests != 3 || snap.Usage.TotalPromptTokens() != 3120 ||
+		snap.Usage.CacheReadTokens != 1950 || snap.Usage.CacheWriteTokens != 900 || snap.Usage.OutputTokens != 60 ||
+		snap.Usage.LastCacheReadTokens != 1050 {
+		t.Fatalf("unexpected aggregated BotUsage: %+v", snap.Usage)
+	}
+
+	// Clear resets usage, rotates SessionAffinity, and resets workbench dedup cache.
+	cleared, err := sess.Clear(t.Context())
+	if err != nil || cleared.Snapshot == nil || cleared.Snapshot.Usage != nil {
+		t.Fatalf("expected Clear to reset Usage, got %+v err=%v", cleared, err)
+	}
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "fourth"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	prov.mu.Lock()
+	req3 := prov.reqs[3]
+	prov.mu.Unlock()
+	if req3.SessionAffinity == "" || req3.SessionAffinity == reqs[0].SessionAffinity {
+		t.Fatalf("expected Clear to rotate SessionAffinity: old=%q new=%q", reqs[0].SessionAffinity, req3.SessionAffinity)
+	}
+	if len(req3.Messages) != 1 || len(req3.Messages[0].Parts) != 2 || !strings.Contains(req3.Messages[0].Parts[0].Text, "<dodo_workbench_context>") {
+		t.Fatalf("expected Turn 4 after Clear to re-inject workbench context, got %+v", req3.Messages)
+	}
+}
+
+func TestBotHysteresisHistoryTrimming(t *testing.T) {
+	ops := &fakeOps{}
+	prov := &scriptProvider{}
+	// Turns 1..40: plain replies (80 messages total == maxLLMHistoryMsgs, no trim).
+	for i := 0; i < 40; i++ {
+		prov.handlers = append(prov.handlers, func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "ok"})
+			return llm.Usage{}, "end_turn", nil
+		})
+	}
+	// Turn 41 triggers batch trim down to <= targetLLMHistoryMsgs (48), then performs 5 tool steps without re-trimming.
+	var turn41HeadMsgText string
+	for step := 0; step < 5; step++ {
+		idx := step
+		prov.handlers = append(prov.handlers, func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			if len(req.Messages) == 0 || req.Messages[0].Role != llm.RoleUser {
+				t.Fatalf("turn 41 step %d invalid head: %+v", idx, req.Messages)
+			}
+			headText := req.Messages[0].Parts[len(req.Messages[0].Parts)-1].Text
+			if idx == 0 {
+				if len(req.Messages) > targetLLMHistoryMsgs {
+					t.Fatalf("expected turn 41 trimmed to <= %d msgs, got %d", targetLLMHistoryMsgs, len(req.Messages))
+				}
+				lastMsg := req.Messages[len(req.Messages)-1]
+				if len(lastMsg.Parts) < 2 || !strings.Contains(lastMsg.Parts[0].Text, "<dodo_workbench_context>") {
+					t.Fatalf("expected trimmed turn 41 to re-inject workbench context, got %+v", lastMsg.Parts)
+				}
+				turn41HeadMsgText = headText
+			} else if headText != turn41HeadMsgText {
+				t.Fatalf("prefix head shifted mid-turn at step %d: want %q, got %q", idx, turn41HeadMsgText, headText)
+			}
+			emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "tc_h", ToolName: "dodo_list", Args: json.RawMessage(`{}`)})
+			return llm.Usage{}, "tool_use", nil
+		})
+	}
+	prov.handlers = append(prov.handlers, func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+		emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "done"})
+		return llm.Usage{}, "end_turn", nil
+	})
+
+	sess := NewSession(Options{
+		Ops:             ops,
+		ConfigProvider:  func() (config.BotConfig, string) { return testBotCfg(), "sk-test" },
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return prov, nil },
+	})
+	defer sess.Close()
+
+	for i := 0; i < 40; i++ {
+		if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "msg-" + string(rune('a'+i%26)) + string(rune('0'+i/26))}); err != nil {
+			t.Fatal(err)
+		}
+		if err := sess.WaitIdle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prov.mu.Lock()
+	turn40MsgCount := len(prov.reqs[39].Messages)
+	prov.mu.Unlock()
+	if turn40MsgCount != 79 {
+		t.Fatalf("expected 79 messages at turn 40 before trimming, got %d", turn40MsgCount)
+	}
+
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "turn 41"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBotMidTurnHardCapHistoryTrimming(t *testing.T) {
+	ops := &fakeOps{}
+	prov := &scriptProvider{}
+	// 37 plain turns => 74 msgs (< maxLLMHistoryMsgs 80).
+	for i := 0; i < 37; i++ {
+		prov.handlers = append(prov.handlers, func(_ context.Context, _ llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "ok"})
+			return llm.Usage{}, "end_turn", nil
+		})
+	}
+	// Turn 38 runs 25 tool steps (+50 msgs), crossing maxLLMHistoryHardMsgs (120) mid-turn.
+	var stepLens []int
+	for step := 0; step < 25; step++ {
+		idx := step
+		prov.handlers = append(prov.handlers, func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+			stepLens = append(stepLens, len(req.Messages))
+			if len(req.Messages) == 0 || req.Messages[0].Role != llm.RoleUser {
+				t.Fatalf("step %d: expected RoleUser head, got %+v", idx, req.Messages)
+			}
+			for mIdx, m := range req.Messages {
+				if m.Role == llm.RoleTool && (mIdx == 0 || req.Messages[mIdx-1].Role != llm.RoleAssistant) {
+					t.Fatalf("step %d: orphaned RoleTool at index %d", idx, mIdx)
+				}
+			}
+			emit(llm.StreamEvent{Kind: llm.EventToolCallDone, ToolCallID: "tc_hard", ToolName: "dodo_list", Args: json.RawMessage(`{}`)})
+			return llm.Usage{}, "tool_use", nil
+		})
+	}
+	prov.handlers = append(prov.handlers, func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+		stepLens = append(stepLens, len(req.Messages))
+		if len(req.Messages) == 0 || req.Messages[0].Role != llm.RoleUser {
+			t.Fatalf("final step invalid head: %+v", req.Messages)
+		}
+		headLast := req.Messages[0].Parts[len(req.Messages[0].Parts)-1].Text
+		if headLast != "turn-38" {
+			t.Fatalf("expected hard-cap mid-turn trim to keep turn-38 at index 0, got %q", headLast)
+		}
+		emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "done"})
+		return llm.Usage{}, "end_turn", nil
+	})
+	// Turn 39 must re-inject <dodo_workbench_context> because mid-turn hard trim cleared lastWorkbenchContext.
+	prov.handlers = append(prov.handlers, func(_ context.Context, req llm.StreamRequest, emit func(llm.StreamEvent)) (llm.Usage, string, error) {
+		last := req.Messages[len(req.Messages)-1]
+		if len(last.Parts) < 2 || !strings.Contains(last.Parts[0].Text, "<dodo_workbench_context>") {
+			t.Fatalf("expected Turn 39 after hard-cap trim to re-inject workbench context, got %+v", last.Parts)
+		}
+		emit(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "t39"})
+		return llm.Usage{}, "end_turn", nil
+	})
+
+	sess := NewSession(Options{
+		Ops: ops,
+		ConfigProvider: func() (config.BotConfig, string) {
+			cfg := testBotCfg()
+			cfg.MaxSteps = 30
+			return cfg, "sk-test"
+		},
+		ProviderFactory: func(config.BotConfig, string) (llm.Provider, error) { return prov, nil },
+	})
+	defer sess.Close()
+
+	for i := 0; i < 37; i++ {
+		if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "old"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := sess.WaitIdle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "turn-38"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Step 22 saw 119 msgs, appended 2 -> 121 > 120 -> trimmed 74 old msgs down to 47 at step 23.
+	if len(stepLens) != 26 || stepLens[22] != 119 || stepLens[23] != 47 {
+		t.Fatalf("expected hard-cap trim from 119+2 -> 47 between steps 22 and 23, got %v", stepLens)
+	}
+	if _, err := sess.Send(t.Context(), appport.BotSendRequest{Prompt: "turn-39"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -78,6 +78,10 @@ func TestSnapshotAndEventDTOJSONStability(t *testing.T) {
 	assertJSONRoundTrip(t, "BotSnapshot", BotSnapshot{
 		Configured: true, Enabled: true, Kind: "openai-chat", Model: "gpt-4o-mini",
 		Busy: true, LastError: "", Revision: 4,
+		Usage: &BotUsage{
+			Requests: 2, InputTokens: 100, OutputTokens: 30, CacheReadTokens: 800, CacheWriteTokens: 100,
+			LastInputTokens: 20, LastCacheReadTokens: 900,
+		},
 		Messages: []BotMessage{{
 			ID: "bm_1", Role: "assistant", Text: "Created workspace.", Finished: true, CreatedAt: ts,
 			Tools: []BotToolCall{{
@@ -131,6 +135,7 @@ func TestSnapshotAndEventDTOJSONStability(t *testing.T) {
 			Enabled: true, Kind: "openai-chat", BaseURL: "https://api.openai.com/v1",
 			Model: "gpt-4o-mini", HasAPIKey: true, KeySource: "env:OPENAI_API_KEY",
 			MaxSteps: 20, TimeoutSec: 120, ConfirmDestructive: true,
+			PromptCacheTTL: "1h", MessageCacheTTL: "5m", PromptCacheKey: boolPtr(true),
 		},
 	}, "userName", "availableThemes", "bot")
 }
@@ -150,8 +155,9 @@ func TestActionAndDomainDTOJSONStability(t *testing.T) {
 	}, "ok", "message")
 	assertJSONRoundTrip(t, "BotConfigUpdateRequest", BotConfigUpdateRequest{
 		Enabled: boolPtr(true), Kind: strPtr("anthropic"), Model: strPtr("claude-sonnet-4-5"),
-		MaxSteps: intPtr(25), ConfirmDestructive: boolPtr(true), Persist: true,
-	}, "enabled", "kind", "model", "maxSteps", "confirmDestructive", "persist")
+		MaxSteps: intPtr(25), ConfirmDestructive: boolPtr(true),
+		PromptCacheTTL: strPtr("1h"), MessageCacheTTL: strPtr("1h"), PromptCacheKey: boolPtr(true), Persist: true,
+	}, "enabled", "kind", "model", "maxSteps", "confirmDestructive", "promptCacheTtl", "messageCacheTtl", "promptCacheKey", "persist")
 
 	assertJSONRoundTrip(t, "NewTabRequest", NewTabRequest{
 		Workspace: "w1", Kind: "terminal", Title: "shell", Agent: "claude", Focus: boolPtr(true),
@@ -176,7 +182,7 @@ func TestAllWireDTOJSONTagsAreConsistent(t *testing.T) {
 
 	wireStructs := []any{
 		WorkspaceInfo{}, PaneInfo{}, WorkspaceSnapshot{},
-		BotToolCall{}, BotMessage{}, BotPendingConfirm{}, BotSnapshot{},
+		BotUsage{}, BotToolCall{}, BotMessage{}, BotPendingConfirm{}, BotSnapshot{},
 		BotSummary{}, BotListResult{}, BotSendRequest{}, BotConfirmRequest{},
 		BotActionRequest{}, BotSetModeRequest{}, BotBindPaneRequest{}, BotProfileUpsertRequest{},
 		BotActionResult{}, BotConfigInfo{}, BotConfigUpdateRequest{},

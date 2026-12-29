@@ -27,6 +27,23 @@ func TestBotConfigDefaultsAndValidation(t *testing.T) {
 	if bRO.EffectiveConfirmDestructive() || bRO.EffectivePermissionMode() != BotPermReadOnly {
 		t.Fatalf("expected read-only permission mode, got %+v", bRO)
 	}
+	if b.EffectivePromptCacheTTL() != "auto" || b.EffectiveMessageCacheTTL() != "5m" {
+		t.Fatalf("unexpected cache TTL defaults: prompt=%q msg=%q", b.EffectivePromptCacheTTL(), b.EffectiveMessageCacheTTL())
+	}
+	cacheKey := true
+	bCache := BotConfig{PromptCacheTTL: "1h", MessageCacheTTL: "1h", PromptCacheKey: &cacheKey}
+	bClone := bCache.Clone()
+	*bClone.PromptCacheKey = false
+	if !*bCache.PromptCacheKey {
+		t.Fatal("Clone shared PromptCacheKey pointer")
+	}
+	profCache := bCache.ToProfile("ops")
+	if profCache.EffectivePromptCacheTTL() != "1h" || profCache.EffectiveMessageCacheTTL() != "1h" || profCache.PromptCacheKey == nil || !*profCache.PromptCacheKey {
+		t.Fatalf("ToProfile lost cache fields: %+v", profCache)
+	}
+	if roundTrip := profCache.ToBotConfig(); roundTrip.PromptCacheTTL != "1h" || roundTrip.MessageCacheTTL != "1h" || roundTrip.PromptCacheKey == nil || !*roundTrip.PromptCacheKey {
+		t.Fatalf("ToBotConfig lost cache fields: %+v", roundTrip)
+	}
 
 	cases := []struct {
 		name string
@@ -38,6 +55,8 @@ func TestBotConfigDefaultsAndValidation(t *testing.T) {
 		{"badTimeout", `{"bot":{"timeoutSec":9999}}`},
 		{"badDriver", `{"bot":{"driver":"unknown"}}`},
 		{"badPermMode", `{"bot":{"permissionMode":"yolo-invalid"}}`},
+		{"badPromptCacheTTL", `{"bot":{"promptCacheTTL":"2h"}}`},
+		{"badMessageCacheTTL", `{"bot":{"messageCacheTTL":"24h"}}`},
 		{"harnessMissingID", `{"bot":{"driver":"harness"}}`},
 		{"dupBotID", `{"bots":[{"id":"ops","driver":"harness","harness":"claude"},{"id":"OPS","driver":"harness","harness":"codex"}]}`},
 		{"badBotID", `{"bots":[{"id":"!!!","driver":"harness","harness":"claude"}]}`},

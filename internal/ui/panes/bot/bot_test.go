@@ -623,4 +623,31 @@ func TestPaneBotRuntimeStatusSpinnerPhaseAndElapsed(t *testing.T) {
 	if !strings.Contains(surfBusy.String(), "^C stop") {
 		t.Fatalf("expected running strip shown when busy:\n%s", surfBusy.String())
 	}
+
+	// 3. LLM Bot with Usage renders CACHE XX% badge in top bar.
+	mLLM := New("pn_cache", 1, &fakeBotPort{
+		snap: appport.BotSnapshot{
+			BotID:          "default",
+			Name:           "Dodo Bot",
+			Driver:         "llm",
+			Kind:           "anthropic",
+			Model:          "claude-sonnet-4-5",
+			Configured:     true,
+			Enabled:        true,
+			PermissionMode: appport.BotPermBypass,
+			Usage: &appport.BotUsage{
+				Requests:         2,
+				InputTokens:      150,
+				CacheReadTokens:  800,
+				CacheWriteTokens: 50,
+				OutputTokens:     40,
+			},
+		},
+	})
+	runBatchCmd(mLLM, mLLM.Update(runtime.ResizeMsg{Width: 84, Height: 24}, ctx), ctx)
+	surfCache := render.NewBufferSurface(84, 24)
+	mLLM.View(render.NewCanvas(surfCache), render.NewHitMap(), ctx)
+	if !strings.Contains(surfCache.String(), "CACHE 80%") {
+		t.Fatalf("expected CACHE 80%% badge in LLM PaneBot top bar:\n%s", surfCache.String())
+	}
 }

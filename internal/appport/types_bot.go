@@ -85,6 +85,47 @@ type BotListResult struct {
 	Bots         []BotSummary `json:"bots"`
 }
 
+// BotUsage tracks cumulative and latest-request prompt cache and token counts for an LLM Bot session.
+type BotUsage struct {
+	Requests             int `json:"requests,omitempty"`
+	InputTokens          int `json:"inputTokens,omitempty"`
+	OutputTokens         int `json:"outputTokens,omitempty"`
+	CacheReadTokens      int `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens     int `json:"cacheWriteTokens,omitempty"`
+	ReasoningTokens      int `json:"reasoningTokens,omitempty"`
+	LastInputTokens      int `json:"lastInputTokens,omitempty"`
+	LastCacheReadTokens  int `json:"lastCacheReadTokens,omitempty"`
+	LastCacheWriteTokens int `json:"lastCacheWriteTokens,omitempty"`
+}
+
+// TotalPromptTokens returns the cumulative prompt tokens processed across all requests.
+func (u BotUsage) TotalPromptTokens() int {
+	return u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+}
+
+// CacheHitRatio returns the cumulative cache-read share of total prompt tokens in [0, 1].
+func (u BotUsage) CacheHitRatio() float64 {
+	total := u.TotalPromptTokens()
+	if total <= 0 || u.CacheReadTokens <= 0 {
+		return 0
+	}
+	return float64(u.CacheReadTokens) / float64(total)
+}
+
+// LastPromptTokens returns the prompt tokens processed in the most recent request.
+func (u BotUsage) LastPromptTokens() int {
+	return u.LastInputTokens + u.LastCacheReadTokens + u.LastCacheWriteTokens
+}
+
+// LastCacheHitRatio returns the cache-read share of the most recent request in [0, 1].
+func (u BotUsage) LastCacheHitRatio() float64 {
+	total := u.LastPromptTokens()
+	if total <= 0 || u.LastCacheReadTokens <= 0 {
+		return 0
+	}
+	return float64(u.LastCacheReadTokens) / float64(total)
+}
+
 // BotSnapshot is an immutable point-in-time view of a Dodo Operator Bot session.
 type BotSnapshot struct {
 	BotID          string             `json:"botId,omitempty"`
@@ -103,6 +144,7 @@ type BotSnapshot struct {
 	SelfPaneRef    string             `json:"selfPaneRef,omitempty"`
 	BackingPaneUID string             `json:"backingPaneUid,omitempty"`
 	BackingPaneRef string             `json:"backingPaneRef,omitempty"`
+	Usage          *BotUsage          `json:"usage,omitempty"`
 	Messages       []BotMessage       `json:"messages,omitempty"`
 	PendingConfirm *BotPendingConfirm `json:"pendingConfirm,omitempty"`
 }
@@ -167,6 +209,9 @@ type BotProfileUpsertRequest struct {
 	TimeoutSec        int               `json:"timeoutSec,omitempty"`
 	Headers           map[string]string `json:"headers,omitempty"`
 	HeadersSet        bool              `json:"headersSet,omitempty"`
+	PromptCacheTTL    string            `json:"promptCacheTtl,omitempty"`
+	MessageCacheTTL   string            `json:"messageCacheTtl,omitempty"`
+	PromptCacheKey    *bool             `json:"promptCacheKey,omitempty"`
 	Default           bool              `json:"default,omitempty"`
 }
 
@@ -193,6 +238,9 @@ type BotConfigInfo struct {
 	TimeoutSec         int               `json:"timeoutSec"`
 	PermissionMode     string            `json:"permissionMode,omitempty"` // "bypass" | "confirm" | "read-only"
 	ConfirmDestructive bool              `json:"confirmDestructive"`
+	PromptCacheTTL     string            `json:"promptCacheTtl,omitempty"`
+	MessageCacheTTL    string            `json:"messageCacheTtl,omitempty"`
+	PromptCacheKey     *bool             `json:"promptCacheKey,omitempty"`
 }
 
 // BotConfigUpdateRequest updates Dodo Bot settings (and optionally its sidecar API key).
@@ -211,6 +259,9 @@ type BotConfigUpdateRequest struct {
 	TimeoutSec         *int              `json:"timeoutSec,omitempty"`
 	PermissionMode     *string           `json:"permissionMode,omitempty"`
 	ConfirmDestructive *bool             `json:"confirmDestructive,omitempty"`
+	PromptCacheTTL     *string           `json:"promptCacheTtl,omitempty"`
+	MessageCacheTTL    *string           `json:"messageCacheTtl,omitempty"`
+	PromptCacheKey     *bool             `json:"promptCacheKey,omitempty"`
 	Persist            bool              `json:"persist,omitempty"`
 }
 
