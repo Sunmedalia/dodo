@@ -556,6 +556,8 @@ func (m *Model) resetSelectedSetting(ctx pane.Context) runtime.Cmd {
 		"bot:maxSteps":               "bot.maxSteps",
 		"bot:timeoutSec":             "bot.timeoutSec",
 		"bot:allowInsecureHttp":      "bot.allowInsecureHTTP",
+		"bot:promptCacheTtl":         "bot.promptCacheTTL",
+		"bot:messageCacheTtl":        "bot.messageCacheTTL",
 	}
 	key, ok := resetMap[row.id]
 	if !ok {

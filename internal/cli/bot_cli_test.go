@@ -574,6 +574,23 @@ func TestBotCLIMultiBotListModeRestartAndIsolation(t *testing.T) {
 			},
 		},
 		snapshots: map[string]appport.BotSnapshot{
+			"default": {
+				BotID:          "default",
+				Name:           "Dodo Bot",
+				Driver:         "llm",
+				Kind:           "openai-chat",
+				Model:          "gpt-4o-mini",
+				PermissionMode: appport.BotPermBypass,
+				Enabled:        true,
+				Configured:     true,
+				Usage: &appport.BotUsage{
+					Requests:         2,
+					InputTokens:      150,
+					OutputTokens:     40,
+					CacheReadTokens:  800,
+					CacheWriteTokens: 50,
+				},
+			},
 			"claude-ops": {
 				BotID:          "claude-ops",
 				Name:           "Claude Ops",
@@ -629,6 +646,14 @@ func TestBotCLIMultiBotListModeRestartAndIsolation(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("expected %q in --status output:\n%s", want, out.String())
 		}
+	}
+	out.Reset()
+	code, err = newApp(&out, &errBuf).Run([]string{"bot", "--bot", "default", "--status"})
+	if code != 0 || err != nil {
+		t.Fatalf("default bot --status failed: code=%d err=%v", code, err)
+	}
+	if !strings.Contains(out.String(), "Usage:      2 req · prompt 1000 (cache 80%, read 800, write 50) · out 40") {
+		t.Fatalf("expected Usage cache hit rate in --status output:\n%s", out.String())
 	}
 
 	// 3. --bot claude-ops --mode confirm persists mode, and invalid mode errors cleanly.

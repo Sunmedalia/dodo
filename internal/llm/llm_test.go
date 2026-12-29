@@ -274,3 +274,89 @@ func TestKeylessLocalLoopbackAllowedForAnthropicAndGemini(t *testing.T) {
 		t.Fatal("expected ErrAuth for keyless remote Gemini endpoint")
 	}
 }
+
+func TestOpenRouterAnthropicToolsCacheControlAndUsageParsing(t *testing.T) {
+	p, err := NewOpenAIChatProvider("openrouter", ProviderConfig{
+		Kind:    "openai-chat",
+		BaseURL: "https://openrouter.ai/api/v1",
+	}, "or-key", "")
+	if err != nil {
+		t.Fatalf("NewOpenAIChatProvider: %v", err)
+	}
+	var gotPayload map[string]any
+	p.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(r.Body).Decode(&gotPayload); err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		body := strings.Join([]string{
+			`data: {"choices":[{"delta":{"content":"ok"}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":25,"prompt_tokens_details":{"cached_tokens":700,"cache_write_tokens":200}}}`,
+			`data: [DONE]`,
+		}, "\n\n") + "\n\n"
+		return sseResponse(body), nil
+	})
+
+	usage, stop, err := p.Stream(context.Background(), StreamRequest{
+		Model:          "anthropic/claude-sonnet-4-5",
+		SystemSections: []SystemSection{{Text: "static system", CachePoint: true}},
+		Messages:       []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+		Tools: []ToolSpec{
+			{Name: "t1", Description: "first", InputSchema: json.RawMessage(`{"type":"object"}`)},
+			{Name: "t2", Description: "second", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		},
+	}, nil)
+	if err != nil || stop != "end_turn" {
+		t.Fatalf("Stream stop=%q err=%v", stop, err)
+	}
+	tools, ok := gotPayload["tools"].([]any)
+	if !ok || len(tools) != 2 {
+		t.Fatalf("unexpected tools payload: %#v", gotPayload["tools"])
+	}
+	firstTool := tools[0].(map[string]any)
+	if _, hasCC := firstTool["cache_control"]; hasCC {
+		t.Fatalf("unexpected cache_control on first tool: %#v", firstTool)
+	}
+	lastTool := tools[1].(map[string]any)
+	cc, _ := lastTool["cache_control"].(map[string]any)
+	if cc["type"] != "ephemeral" {
+		t.Fatalf("expected ephemeral cache_control on last tool, got %#v", lastTool)
+	}
+	if usage.CacheReadTokens != 700 || usage.CacheWriteTokens != 200 || usage.InputTokens != 100 || usage.TotalPromptTokens() != 1000 {
+		t.Fatalf("unexpected usage breakdown: %+v", usage)
+	}
+	if usage.CacheHitRatio() != 0.7 {
+		t.Fatalf("CacheHitRatio = %v, want 0.7", usage.CacheHitRatio())
+	}
+}
+
+func TestOpenAIChatPromptCacheKeyAnd24hRetention(t *testing.T) {
+	p, err := NewOpenAIChatProvider("openai", ProviderConfig{
+		Kind:    "openai-chat",
+		BaseURL: "https://api.openai.com/v1",
+	}, "sk-test", "")
+	if err != nil {
+		t.Fatalf("NewOpenAIChatProvider: %v", err)
+	}
+	var gotPayload map[string]any
+	p.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(r.Body).Decode(&gotPayload); err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		return sseResponse("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":80}}}\n\ndata: [DONE]\n\n"), nil
+	})
+	usage, _, err := p.Stream(context.Background(), StreamRequest{
+		Model:           "gpt-5.2",
+		Messages:        []Message{{Role: RoleUser, Parts: []ContentPart{{Type: "text", Text: "hi"}}}},
+		SessionAffinity: "dodo-bot:default:abc123",
+		CacheTTL:        "24h",
+	}, nil)
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if gotPayload["prompt_cache_key"] != "dodo-bot:default:abc123" || gotPayload["prompt_cache_retention"] != "24h" {
+		t.Fatalf("unexpected prompt cache payload fields: key=%v retention=%v", gotPayload["prompt_cache_key"], gotPayload["prompt_cache_retention"])
+	}
+	if usage.CacheReadTokens != 80 || usage.InputTokens != 20 {
+		t.Fatalf("unexpected usage: %+v", usage)
+	}
+}

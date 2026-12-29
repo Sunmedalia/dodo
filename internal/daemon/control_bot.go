@@ -25,6 +25,7 @@ type (
 	MuxBotToolCall             = appport.BotToolCall
 	MuxBotMessage              = appport.BotMessage
 	MuxBotPendingConfirm       = appport.BotPendingConfirm
+	MuxBotUsage                = appport.BotUsage
 	MuxBotSummary              = appport.BotSummary
 	MuxBotListResult           = appport.BotListResult
 	MuxBotSnapshot             = appport.BotSnapshot

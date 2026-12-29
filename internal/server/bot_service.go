@@ -403,6 +403,12 @@ func (s *BotService) BotUpsertProfile(ctx context.Context, req appport.BotProfil
 	if !config.ValidBotProviderKind(req.Kind) {
 		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("invalid LLM provider kind %q", req.Kind))
 	}
+	if !config.ValidBotPromptCacheTTL(req.PromptCacheTTL) {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("bot promptCacheTTL must be auto, 5m, 1h, or 24h (got %q)", req.PromptCacheTTL))
+	}
+	if !config.ValidBotMessageCacheTTL(req.MessageCacheTTL) {
+		return appport.BotListResult{}, appport.NewError(appport.CodeInvalidArgument, fmt.Sprintf("bot messageCacheTTL must be 5m or 1h (got %q)", req.MessageCacheTTL))
+	}
 
 	existing := config.DefaultBotConfig().ToProfile(id)
 	for _, p := range cfg.EffectiveBots() {
@@ -454,6 +460,16 @@ func (s *BotService) BotUpsertProfile(ctx context.Context, req appport.BotProfil
 		}
 		if req.HeadersSet || req.Headers != nil {
 			existing.Headers = mergeRedactedMapUpdate(existing.Headers, req.Headers)
+		}
+		if strings.TrimSpace(req.PromptCacheTTL) != "" {
+			existing.PromptCacheTTL = strings.ToLower(strings.TrimSpace(req.PromptCacheTTL))
+		}
+		if strings.TrimSpace(req.MessageCacheTTL) != "" {
+			existing.MessageCacheTTL = strings.ToLower(strings.TrimSpace(req.MessageCacheTTL))
+		}
+		if req.PromptCacheKey != nil {
+			v := *req.PromptCacheKey
+			existing.PromptCacheKey = &v
 		}
 	}
 	patch(&existing)

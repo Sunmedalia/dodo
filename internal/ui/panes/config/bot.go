@@ -169,6 +169,30 @@ func (m *Model) appendBotRows(rows []settingRow, srcBadge func(string) string) [
 			badge:       srcBadge("bot.allowInsecureHTTP"),
 			sourceTag:   srcBadge("bot.allowInsecureHTTP"),
 		},
+		settingRow{
+			id:          "bot:promptCacheTtl",
+			section:     secBot,
+			label:       "Prompt Cache TTL",
+			description: "Static prefix cache TTL for Bot LLM calls (auto | 5m | 1h | 24h)",
+			value:       nonEmpty(b.PromptCacheTTL, "auto"),
+			options:     []string{"auto", "5m", "1h", "24h"},
+			kind:        rowEnum,
+			modified:    b.PromptCacheTTL != "" && b.PromptCacheTTL != "auto",
+			badge:       srcBadge("bot.promptCacheTTL"),
+			sourceTag:   srcBadge("bot.promptCacheTTL"),
+		},
+		settingRow{
+			id:          "bot:messageCacheTtl",
+			section:     secBot,
+			label:       "Message Cache TTL",
+			description: "Rolling history cache TTL for Anthropic Bot calls (5m | 1h)",
+			value:       nonEmpty(b.MessageCacheTTL, "5m"),
+			options:     []string{"5m", "1h"},
+			kind:        rowEnum,
+			modified:    b.MessageCacheTTL != "" && b.MessageCacheTTL != "5m",
+			badge:       srcBadge("bot.messageCacheTTL"),
+			sourceTag:   srcBadge("bot.messageCacheTTL"),
+		},
 	)
 	return rows
 }
@@ -248,6 +272,26 @@ func (m *Model) activateBotRow(row settingRow, _ pane.Context) (runtime.Cmd, boo
 		}
 		nextVal := row.options[(curIdx+1)%len(row.options)]
 		return m.updateBotConfigCmd(appport.BotConfigUpdateRequest{Kind: &nextVal, Persist: true}), true
+	case "bot:promptCacheTtl":
+		curIdx := 0
+		for i, opt := range row.options {
+			if strings.EqualFold(opt, row.value) {
+				curIdx = i
+				break
+			}
+		}
+		nextVal := row.options[(curIdx+1)%len(row.options)]
+		return m.updateBotConfigCmd(appport.BotConfigUpdateRequest{PromptCacheTTL: &nextVal, Persist: true}), true
+	case "bot:messageCacheTtl":
+		curIdx := 0
+		for i, opt := range row.options {
+			if strings.EqualFold(opt, row.value) {
+				curIdx = i
+				break
+			}
+		}
+		nextVal := row.options[(curIdx+1)%len(row.options)]
+		return m.updateBotConfigCmd(appport.BotConfigUpdateRequest{MessageCacheTTL: &nextVal, Persist: true}), true
 	}
 	return nil, false
 }

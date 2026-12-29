@@ -182,7 +182,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 		}
 	}
 	if len(req.Tools) > 0 {
-		payload["tools"] = encodeOpenAIChatTools(req.Tools)
+		payload["tools"] = encodeOpenAIChatToolsWithOptions(req.Tools, openRouterAnthropic)
 	}
 	applyOpenAIPromptCachePayload(payload, p.baseURL, cfg, req)
 	if effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort)); effort != "" && effort != "off" && modelInfo.SupportsThinking {
@@ -304,7 +304,8 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 				CompletionTokens     int `json:"completion_tokens"`
 				PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
 				PromptTokensDetails  *struct {
-					CachedTokens int `json:"cached_tokens"`
+					CachedTokens     int `json:"cached_tokens"`
+					CacheWriteTokens int `json:"cache_write_tokens"`
 				} `json:"prompt_tokens_details"`
 				CompletionTokensDetails *struct {
 					ReasoningTokens int `json:"reasoning_tokens"`
@@ -330,14 +331,17 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req StreamRequest, onEv
 		if chunk.Usage != nil {
 			touch()
 			cached := 0
+			cacheWrite := 0
 			if chunk.Usage.PromptTokensDetails != nil {
 				cached = chunk.Usage.PromptTokensDetails.CachedTokens
+				cacheWrite = chunk.Usage.PromptTokensDetails.CacheWriteTokens
 			}
 			if cached == 0 && chunk.Usage.PromptCacheHitTokens > 0 {
 				cached = chunk.Usage.PromptCacheHitTokens
 			}
 			usage.CacheReadTokens = cached
-			usage.InputTokens = max(0, chunk.Usage.PromptTokens-cached)
+			usage.CacheWriteTokens = cacheWrite
+			usage.InputTokens = max(0, chunk.Usage.PromptTokens-cached-cacheWrite)
 			usage.OutputTokens = chunk.Usage.CompletionTokens
 			if chunk.Usage.CompletionTokensDetails != nil {
 				usage.ReasoningTokens = chunk.Usage.CompletionTokensDetails.ReasoningTokens

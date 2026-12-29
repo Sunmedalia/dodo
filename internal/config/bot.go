@@ -191,6 +191,9 @@ type BotConfig struct {
 	MaxSteps           int               `json:"maxSteps,omitempty"`           // default 20, cap 50
 	TimeoutSec         int               `json:"timeoutSec,omitempty"`         // default 120
 	ConfirmDestructive *bool             `json:"confirmDestructive,omitempty"` // legacy alias; permissionMode defaults to bypass
+	PromptCacheTTL     string            `json:"promptCacheTTL,omitempty"`     // "" | "auto" | "5m" | "1h" | "24h"
+	MessageCacheTTL    string            `json:"messageCacheTTL,omitempty"`    // "" | "5m" | "1h"
+	PromptCacheKey     *bool             `json:"promptCacheKey,omitempty"`     // nil = auto, true/false = override
 	Harness            string            `json:"harness,omitempty"`            // external CLI ID when driver=="harness"
 	ReasoningEffort    string            `json:"reasoningEffort,omitempty"`    // optional reasoning effort for harness
 	ExtraArgs          []string          `json:"extraArgs,omitempty"`          // optional extra CLI flags for harness
@@ -214,6 +217,9 @@ type BotProfile struct {
 	MaxSteps           int               `json:"maxSteps,omitempty"`
 	TimeoutSec         int               `json:"timeoutSec,omitempty"`
 	ConfirmDestructive *bool             `json:"confirmDestructive,omitempty"`
+	PromptCacheTTL     string            `json:"promptCacheTTL,omitempty"`
+	MessageCacheTTL    string            `json:"messageCacheTTL,omitempty"`
+	PromptCacheKey     *bool             `json:"promptCacheKey,omitempty"`
 	Harness            string            `json:"harness,omitempty"`
 	ReasoningEffort    string            `json:"reasoningEffort,omitempty"`
 	ExtraArgs          []string          `json:"extraArgs,omitempty"`
@@ -398,6 +404,44 @@ func (b BotConfig) EffectiveTimeoutSec() int {
 	return b.TimeoutSec
 }
 
+// ValidBotPromptCacheTTL reports whether ttl is empty or a supported prompt cache TTL.
+func ValidBotPromptCacheTTL(ttl string) bool {
+	switch strings.ToLower(strings.TrimSpace(ttl)) {
+	case "", "auto", "5m", "1h", "24h":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidBotMessageCacheTTL reports whether ttl is empty or a supported message cache TTL.
+func ValidBotMessageCacheTTL(ttl string) bool {
+	switch strings.ToLower(strings.TrimSpace(ttl)) {
+	case "", "5m", "1h":
+		return true
+	default:
+		return false
+	}
+}
+
+// EffectivePromptCacheTTL returns the normalized prompt cache TTL (default "auto").
+func (b BotConfig) EffectivePromptCacheTTL() string {
+	ttl := strings.ToLower(strings.TrimSpace(b.PromptCacheTTL))
+	if ttl == "" {
+		return "auto"
+	}
+	return ttl
+}
+
+// EffectiveMessageCacheTTL returns the normalized message cache TTL (default "5m").
+func (b BotConfig) EffectiveMessageCacheTTL() string {
+	ttl := strings.ToLower(strings.TrimSpace(b.MessageCacheTTL))
+	if ttl == "" {
+		return "5m"
+	}
+	return ttl
+}
+
 func (b BotConfig) Clone() BotConfig {
 	cp := b
 	if b.Enabled != nil {
@@ -407,6 +451,10 @@ func (b BotConfig) Clone() BotConfig {
 	if b.ConfirmDestructive != nil {
 		v := *b.ConfirmDestructive
 		cp.ConfirmDestructive = &v
+	}
+	if b.PromptCacheKey != nil {
+		v := *b.PromptCacheKey
+		cp.PromptCacheKey = &v
 	}
 	if len(b.Headers) > 0 {
 		cp.Headers = maps.Clone(b.Headers)
@@ -443,6 +491,9 @@ func (b BotConfig) ToProfile(id string) BotProfile {
 		MaxSteps:           cp.MaxSteps,
 		TimeoutSec:         cp.TimeoutSec,
 		ConfirmDestructive: cp.ConfirmDestructive,
+		PromptCacheTTL:     cp.PromptCacheTTL,
+		MessageCacheTTL:    cp.MessageCacheTTL,
+		PromptCacheKey:     cp.PromptCacheKey,
 		Harness:            cp.Harness,
 		ReasoningEffort:    cp.ReasoningEffort,
 		ExtraArgs:          cp.ExtraArgs,
@@ -468,6 +519,9 @@ func (p BotProfile) ToBotConfig() BotConfig {
 		MaxSteps:           cp.MaxSteps,
 		TimeoutSec:         cp.TimeoutSec,
 		ConfirmDestructive: cp.ConfirmDestructive,
+		PromptCacheTTL:     cp.PromptCacheTTL,
+		MessageCacheTTL:    cp.MessageCacheTTL,
+		PromptCacheKey:     cp.PromptCacheKey,
 		Harness:            cp.Harness,
 		ReasoningEffort:    cp.ReasoningEffort,
 		ExtraArgs:          cp.ExtraArgs,
@@ -481,10 +535,12 @@ func (p BotProfile) EffectiveHarness() string { return p.ToBotConfig().Effective
 func (p BotProfile) EffectivePermissionMode() string {
 	return p.ToBotConfig().EffectivePermissionMode()
 }
-func (p BotProfile) EffectiveKind() string    { return p.ToBotConfig().EffectiveKind() }
-func (p BotProfile) EffectiveBaseURL() string { return p.ToBotConfig().EffectiveBaseURL() }
-func (p BotProfile) EffectiveMaxSteps() int   { return p.ToBotConfig().EffectiveMaxSteps() }
-func (p BotProfile) EffectiveTimeoutSec() int { return p.ToBotConfig().EffectiveTimeoutSec() }
+func (p BotProfile) EffectiveKind() string            { return p.ToBotConfig().EffectiveKind() }
+func (p BotProfile) EffectiveBaseURL() string         { return p.ToBotConfig().EffectiveBaseURL() }
+func (p BotProfile) EffectiveMaxSteps() int           { return p.ToBotConfig().EffectiveMaxSteps() }
+func (p BotProfile) EffectiveTimeoutSec() int         { return p.ToBotConfig().EffectiveTimeoutSec() }
+func (p BotProfile) EffectivePromptCacheTTL() string  { return p.ToBotConfig().EffectivePromptCacheTTL() }
+func (p BotProfile) EffectiveMessageCacheTTL() string { return p.ToBotConfig().EffectiveMessageCacheTTL() }
 
 // EffectiveName returns the display name of p.
 func (p BotProfile) EffectiveName() string {
@@ -509,6 +565,10 @@ func (p BotProfile) Clone() BotProfile {
 	if p.ConfirmDestructive != nil {
 		v := *p.ConfirmDestructive
 		cp.ConfirmDestructive = &v
+	}
+	if p.PromptCacheKey != nil {
+		v := *p.PromptCacheKey
+		cp.PromptCacheKey = &v
 	}
 	if len(p.Headers) > 0 {
 		cp.Headers = maps.Clone(p.Headers)
@@ -604,6 +664,14 @@ func normalizeSingleBotConfig(prefix string, b *BotConfig) error {
 	if b.Driver == BotDriverHarness && b.Harness == "" {
 		return fmt.Errorf("%s.harness is required when driver is harness", prefix)
 	}
+	if !ValidBotPromptCacheTTL(b.PromptCacheTTL) {
+		return fmt.Errorf("%s.promptCacheTTL must be auto, 5m, 1h, or 24h (got %q)", prefix, b.PromptCacheTTL)
+	}
+	b.PromptCacheTTL = strings.ToLower(strings.TrimSpace(b.PromptCacheTTL))
+	if !ValidBotMessageCacheTTL(b.MessageCacheTTL) {
+		return fmt.Errorf("%s.messageCacheTTL must be 5m or 1h (got %q)", prefix, b.MessageCacheTTL)
+	}
+	b.MessageCacheTTL = strings.ToLower(strings.TrimSpace(b.MessageCacheTTL))
 	if b.MaxSteps < 0 || b.MaxSteps > MaxBotStepsLimit {
 		return fmt.Errorf("%s.maxSteps must be between 0 and %d", prefix, MaxBotStepsLimit)
 	}

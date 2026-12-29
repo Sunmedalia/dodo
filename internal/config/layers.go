@@ -259,6 +259,7 @@ var (
 		"id", "name", "enabled", "driver", "permissionMode", "systemPrompt",
 		"kind", "baseURL", "apiKeyEnv", "model", "headers",
 		"allowInsecureHTTP", "maxSteps", "timeoutSec", "confirmDestructive",
+		"promptCacheTTL", "messageCacheTTL", "promptCacheKey",
 		"harness", "reasoningEffort", "extraArgs", "workspace",
 	}
 	acpAgentCanonicalKeys = []string{

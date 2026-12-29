@@ -2,6 +2,8 @@ package bot
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,9 +17,11 @@ import (
 )
 
 const (
-	maxStoredMessages  = 80
-	maxLLMHistoryMsgs  = 40
-	maxToolResultBytes = 16 * 1024
+	maxStoredMessages     = 80
+	maxLLMHistoryMsgs     = 80  // turn-start high watermark
+	targetLLMHistoryMsgs  = 48  // batch trim target (leaves 32+ msg immutable prefix runway)
+	maxLLMHistoryHardMsgs = 120 // mid-turn emergency cap to avoid mid-loop cache busts
+	maxToolResultBytes    = 16 * 1024
 )
 
 // ProviderFactory constructs an llm.Provider from BotConfig and resolved API key.
@@ -46,11 +50,14 @@ type Session struct {
 
 	idSeq atomic.Uint64
 
-	mu              sync.Mutex
-	messages        []appport.BotMessage
-	llmHistory      []llm.Message
-	busy            bool
-	lastError       string
+	mu                   sync.Mutex
+	messages             []appport.BotMessage
+	llmHistory           []llm.Message
+	sessionAffinity      string
+	lastWorkbenchContext string
+	usage                appport.BotUsage
+	busy                 bool
+	lastError            string
 	revision        uint64
 	permissionMode  string // "" means inherit from profile.EffectivePermissionMode() (default bypass)
 	selfPaneUID     string
@@ -92,6 +99,7 @@ func NewSession(opts Options) *Session {
 	if s.botID == "" {
 		s.botID = config.DefaultBotID
 	}
+	s.sessionAffinity = newBotSessionAffinity(s.botID)
 	if s.providerFactory == nil {
 		s.providerFactory = defaultProviderFactory
 	}
@@ -109,10 +117,30 @@ func NewSession(opts Options) *Session {
 	return s
 }
 
+func newBotSessionAffinity(botID string) string {
+	slug := strings.TrimSpace(botID)
+	if slug == "" {
+		slug = config.DefaultBotID
+	}
+	if len(slug) > 32 {
+		slug = slug[:32]
+	}
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Sprintf("dodo-bot:%s:%x", slug, time.Now().UnixNano())
+	}
+	return fmt.Sprintf("dodo-bot:%s:%s", slug, hex.EncodeToString(raw[:]))
+}
+
 func profileFromLegacyBotConfig(botID string, cfg config.BotConfig) config.BotProfile {
 	id := strings.TrimSpace(botID)
 	if id == "" {
 		id = config.DefaultBotID
+	}
+	var cacheKey *bool
+	if cfg.PromptCacheKey != nil {
+		v := *cfg.PromptCacheKey
+		cacheKey = &v
 	}
 	return config.BotProfile{
 		ID:                 id,
@@ -129,6 +157,9 @@ func profileFromLegacyBotConfig(botID string, cfg config.BotConfig) config.BotPr
 		TimeoutSec:         cfg.TimeoutSec,
 		PermissionMode:     cfg.EffectivePermissionMode(),
 		ConfirmDestructive: cfg.ConfirmDestructive,
+		PromptCacheTTL:     cfg.PromptCacheTTL,
+		MessageCacheTTL:    cfg.MessageCacheTTL,
+		PromptCacheKey:     cacheKey,
 	}
 }
 
@@ -240,6 +271,11 @@ func (s *Session) snapshotLocked(prof config.BotProfile, cfg config.BotConfig, c
 		cp := *s.pendingConfirm
 		pc = &cp
 	}
+	var usageCopy *appport.BotUsage
+	if s.usage.Requests > 0 {
+		u := s.usage
+		usageCopy = &u
+	}
 	return appport.BotSnapshot{
 		BotID:          prof.ID,
 		Name:           prof.Name,
@@ -257,6 +293,7 @@ func (s *Session) snapshotLocked(prof config.BotProfile, cfg config.BotConfig, c
 		SelfPaneRef:    s.selfPaneRef,
 		BackingPaneUID: s.backingPaneUID,
 		BackingPaneRef: s.backingPaneRef,
+		Usage:          usageCopy,
 		Messages:       msgs,
 		PendingConfirm: pc,
 	}
@@ -412,7 +449,7 @@ func (s *Session) Send(ctx context.Context, req appport.BotSendRequest) (appport
 			Role:  llm.RoleUser,
 			Parts: []llm.ContentPart{{Type: "text", Text: prompt}},
 		})
-		s.trimHistoryLocked()
+		s.trimHistoryLocked(maxLLMHistoryMsgs, targetLLMHistoryMsgs)
 	}
 	s.revision++
 	snap := s.snapshotLocked(prof, cfg, configured)
@@ -513,6 +550,9 @@ func (s *Session) stopAndReset(ctx context.Context, clearHistory bool) error {
 				s.messages = nil
 			}
 			s.llmHistory = nil
+			s.lastWorkbenchContext = ""
+			s.sessionAffinity = newBotSessionAffinity(s.botID)
+			s.usage = appport.BotUsage{}
 			s.lastError = ""
 			s.pendingConfirm = nil
 			s.confirmCh = nil

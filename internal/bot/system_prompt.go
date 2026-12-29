@@ -54,26 +54,37 @@ func buildSystemPrompt(pctx promptContext) string {
 	if pctx.SelfPaneRef != "" || pctx.SelfPaneUID != "" {
 		fmt.Fprintf(&b, "\nSelf Bot Pane (DO NOT send/kill): ref=%q uid=%q", pctx.SelfPaneRef, pctx.SelfPaneUID)
 	}
-	if strings.TrimSpace(pctx.ActiveWorkspace) != "" {
-		fmt.Fprintf(&b, "\nRequested workspace context: %s", strings.TrimSpace(pctx.ActiveWorkspace))
-	}
+	return b.String()
+}
+
+func buildWorkbenchContext(pctx promptContext) string {
+	ws := strings.TrimSpace(pctx.ActiveWorkspace)
 	snap := pctx.Snapshot
-	if snap != nil && len(snap.Workspaces) > 0 {
-		b.WriteString("\n\nCurrent workbench summary:")
-		for _, ws := range snap.Workspaces {
+	hasSnap := snap != nil && len(snap.Workspaces) > 0
+	if ws == "" && !hasSnap {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<dodo_workbench_context>\n")
+	if ws != "" {
+		fmt.Fprintf(&b, "Requested workspace context: %s\n", ws)
+	}
+	if hasSnap {
+		b.WriteString("Current workbench summary:")
+		for _, wsInfo := range snap.Workspaces {
 			marker := " "
-			if ws.Active {
+			if wsInfo.Active {
 				marker = "*"
 			}
 			wt := ""
-			if ws.IsWorktree {
+			if wsInfo.IsWorktree {
 				wt = " [worktree]"
 			}
 			branch := ""
-			if ws.Branch != "" {
-				branch = " (" + ws.Branch + ")"
+			if wsInfo.Branch != "" {
+				branch = " (" + wsInfo.Branch + ")"
 			}
-			fmt.Fprintf(&b, "\n%s %s %q%s%s root=%s", marker, ws.Ref, ws.Title, branch, wt, ws.Root)
+			fmt.Fprintf(&b, "\n%s %s %q%s%s root=%s", marker, wsInfo.Ref, wsInfo.Title, branch, wt, wsInfo.Root)
 		}
 		if len(snap.Panes) > 0 {
 			b.WriteString("\nPanes:")
@@ -103,6 +114,8 @@ func buildSystemPrompt(pctx promptContext) string {
 				fmt.Fprintf(&b, "\n  ... and %d more panes (call dodo_list for full details)", len(snap.Panes)-limit)
 			}
 		}
+		b.WriteByte('\n')
 	}
+	b.WriteString("</dodo_workbench_context>")
 	return b.String()
 }

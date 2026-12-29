@@ -67,6 +67,11 @@ func (s *WorkbenchDomainService) deleteStoredBotAPIKey(cfgPath string, persist b
 func (s *WorkbenchDomainService) buildBotConfigInfo(cfg config.Config) appport.BotConfigInfo {
 	storedKey := s.storedBotAPIKey(cfg.FilePath)
 	resolvedKey, keySrc := config.ResolveBotAPIKey(cfg.Bot, storedKey)
+	var cacheKey *bool
+	if cfg.Bot.PromptCacheKey != nil {
+		v := *cfg.Bot.PromptCacheKey
+		cacheKey = &v
+	}
 	return appport.BotConfigInfo{
 		Enabled:            cfg.Bot.IsEnabled(),
 		Kind:               cfg.Bot.EffectiveKind(),
@@ -81,6 +86,9 @@ func (s *WorkbenchDomainService) buildBotConfigInfo(cfg config.Config) appport.B
 		TimeoutSec:         cfg.Bot.EffectiveTimeoutSec(),
 		PermissionMode:     cfg.Bot.EffectivePermissionMode(),
 		ConfirmDestructive: cfg.Bot.EffectiveConfirmDestructive(),
+		PromptCacheTTL:     cfg.Bot.EffectivePromptCacheTTL(),
+		MessageCacheTTL:    cfg.Bot.EffectiveMessageCacheTTL(),
+		PromptCacheKey:     cacheKey,
 	}
 }
 
@@ -154,6 +162,24 @@ func applyBotConfigPatch(dst *config.BotConfig, req appport.BotConfigUpdateReque
 				dst.PermissionMode = config.BotPermBypass
 			}
 		}
+	}
+	if req.PromptCacheTTL != nil {
+		ttl := strings.ToLower(strings.TrimSpace(*req.PromptCacheTTL))
+		if !config.ValidBotPromptCacheTTL(ttl) {
+			return fmt.Errorf("bot.promptCacheTTL must be auto, 5m, 1h, or 24h (got %q)", *req.PromptCacheTTL)
+		}
+		dst.PromptCacheTTL = ttl
+	}
+	if req.MessageCacheTTL != nil {
+		ttl := strings.ToLower(strings.TrimSpace(*req.MessageCacheTTL))
+		if !config.ValidBotMessageCacheTTL(ttl) {
+			return fmt.Errorf("bot.messageCacheTTL must be 5m or 1h (got %q)", *req.MessageCacheTTL)
+		}
+		dst.MessageCacheTTL = ttl
+	}
+	if req.PromptCacheKey != nil {
+		v := *req.PromptCacheKey
+		dst.PromptCacheKey = &v
 	}
 	return nil
 }
